@@ -21,6 +21,7 @@ Requires Node.js 20 or newer. No npm runtime dependencies are needed.
 ```sh
 npm install
 npm run check
+npm test
 npm run package
 npm run dev
 ```
