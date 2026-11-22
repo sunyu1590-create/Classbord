@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c0f14">
+  <title>ClassNote · 教室大屏</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/styles.css">
+  <link rel="stylesheet" href="/assets/display.css">
+</head>
+<body class="display-page">
+  <header class="display-header">
+    <a class="display-brand" href="/display.html" aria-label="ClassNote 首页"><span class="brand-mark">C</span><span>ClassNote</span></a>
+    <div class="display-clock"><time id="clock-date"></time><span class="clock-separator">/</span><span id="clock-weekday"></span><time id="clock-time"></time></div>
+  </header>
+
+  <main class="display-layout">
+    <section class="note-card" id="note-card" aria-live="polite" aria-atomic="true">
+      <div class="note-card-inner" id="note-content">
+        <div class="display-empty"><span class="eyebrow">CLASSNOTE</span><h1>正在载入知识点</h1><p>请稍候</p></div>
+      </div>
+    </section>
+    <aside class="history-panel" aria-label="历史知识点">
+      <div class="history-heading"><h2>知识库</h2><span class="history-count" id="history-count">0</span></div>
+      <div class="history-list" id="history-list" role="listbox" aria-label="选择知识点"></div>
+      <div class="history-empty" id="history-empty" hidden>还没有已发布的知识点</div>
+    </aside>
+  </main>
+
+  <footer class="display-footer" id="display-footer">
+    <div class="display-controls">
+      <button class="button button-quiet" id="today-button" type="button" title="回到最新内容 (Home)">回到今日</button>
+      <div class="transport-controls" aria-label="历史浏览控制">
+        <button class="icon-button" id="prev-button" type="button" aria-label="上一条（更早）" title="上一条（←）">←</button>
+        <button class="icon-button" id="next-button" type="button" aria-label="下一条（更新）" title="下一条（→）">→</button>
+      </div>
+      <label class="play-control"><input id="autoplay-toggle" type="checkbox"><span class="switch" aria-hidden="true"></span><span>自动播放</span></label>
+      <label class="interval-control"><span class="sr-only">自动播放间隔</span><select id="interval-select"><option value="5">5 秒</option><option value="8" selected>8 秒</option><option value="12">12 秒</option><option value="20">20 秒</option></select></label>
+    </div>
+    <div class="footer-meta">
+      <div class="sync-state" id="sync-state"><span class="sync-dot"></span><span id="sync-text">连接中</span></div>
+      <div class="font-controls" aria-label="底栏字号">
+        <button class="text-button" id="font-down" type="button" aria-label="减小底栏字号">A−</button>
+        <button class="text-button" id="font-up" type="button" aria-label="增大底栏字号">A+</button>
+      </div>
+      <button class="icon-button fullscreen-button" id="fullscreen-button" type="button" aria-label="切换全屏" title="全屏 (F)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg>
+      </button>
+    </div>
+  </footer>
+
+  <script src="/vendor/markdown-it.min.js"></script>
+  <script src="/assets/display.js"></script>
+</body>
+</html>

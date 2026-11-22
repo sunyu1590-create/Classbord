@@ -1,0 +1,9 @@
+dist/
+.wrangler/
+.sites-runtime/
+.env
+.dev.vars
+.dev.vars.*
+node_modules/
+outputs/
+classnote-site.tar.gz

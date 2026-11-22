@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c0f14">
+  <title>ClassNote · 管理工作台</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body class="admin-page">
+  <div class="admin-shell">
+    <aside class="sidebar" aria-label="主导航">
+      <a href="/admin.html" class="app-brand"><span class="brand-mark">C</span><span><strong>ClassNote</strong><small>2.0 WORKSPACE</small></span></a>
+      <nav class="side-nav">
+        <button class="nav-item is-active" data-view="dashboard"><span class="nav-icon">01</span>仪表板</button>
+        <button class="nav-item" data-view="library"><span class="nav-icon">02</span>知识库</button>
+        <button class="nav-item" data-view="editor"><span class="nav-icon">03</span>编辑器</button>
+        <button class="nav-item" data-view="trash"><span class="nav-icon">04</span>回收站</button>
+        <button class="nav-item" data-view="settings"><span class="nav-icon">05</span>系统设置</button>
+      </nav>
+      <div class="sidebar-bottom"><span class="status-led"></span><span>站点服务正常</span><a href="/display.html" target="_blank" rel="noopener">打开大屏 ↗</a></div>
+    </aside>
+
+    <main class="admin-main">
+      <header class="workspace-header">
+        <div><p class="eyebrow" id="view-eyebrow">OVERVIEW</p><h1 id="view-title">仪表板</h1></div>
+        <div class="header-actions"><span class="header-date" id="header-date"></span><button class="button button-primary" id="quick-create" type="button">＋ 新建知识点</button></div>
+      </header>
+
+      <section class="view-panel is-visible" data-panel="dashboard">
+        <div class="metric-grid">
+          <article class="metric-card metric-featured"><span class="metric-label">今日知识点</span><strong id="metric-today">—</strong><small id="metric-today-title">今天还没有发布内容</small></article>
+          <article class="metric-card"><span class="metric-label">正式知识点</span><strong id="metric-total">0</strong><small>知识库记录</small></article>
+          <article class="metric-card"><span class="metric-label">草稿</span><strong id="metric-drafts">0</strong><small>按日期保存</small></article>
+        </div>
+        <div class="dashboard-grid">
+          <section class="surface-card quick-card">
+            <div class="section-heading"><div><p class="eyebrow">QUICK CAPTURE</p><h2>快速录入</h2></div><span class="mono-note">自动保存草稿</span></div>
+            <form id="quick-form" class="stack-form">
+              <div class="field-row"><label class="field"><span>日期</span><input type="date" name="date" required></label><label class="field"><span>标题 <i>可选</i></span><input type="text" name="title" maxlength="300" placeholder="输入标题"></label></div>
+              <label class="field"><span>知识内容</span><textarea name="content" rows="5" maxlength="100000" placeholder="用 Markdown 记录今天的知识点…"></textarea></label>
+              <div class="form-actions"><button class="button button-secondary" type="button" data-quick-draft>保存草稿</button><button class="button button-primary" type="submit">发布知识点</button></div>
+            </form>
+          </section>
+          <section class="surface-card recent-card">
+            <div class="section-heading"><div><p class="eyebrow">RECENT</p><h2>最近记录</h2></div><button class="text-link" data-go-view="library">查看全部 ↗</button></div>
+            <div class="compact-list" id="recent-list"></div>
+          </section>
+        </div>
+      </section>
+
+      <section class="view-panel" data-panel="library" hidden>
+        <div class="surface-card library-card">
+          <div class="library-toolbar">
+            <div class="segmented" role="tablist" aria-label="知识点类型">
+              <button class="segment is-active" data-library-mode="published" type="button">正式记录</button>
+              <button class="segment" data-library-mode="drafts" type="button">草稿</button>
+            </div>
+            <div class="library-filters">
+              <label class="search-field"><span class="sr-only">搜索知识点</span><input id="library-search" type="search" placeholder="搜索标题和正文"></label>
+              <label class="date-filter"><span class="sr-only">开始日期</span><input id="filter-from" type="date"></label><span class="filter-dash">—</span><label class="date-filter"><span class="sr-only">结束日期</span><input id="filter-to" type="date"></label>
+              <button class="button button-quiet view-toggle" id="calendar-toggle" type="button">日历视图</button>
+            </div>
+          </div>
+          <div id="entry-list" class="entry-list"></div>
+          <div id="calendar-view" class="calendar-view" hidden>
+            <div class="calendar-toolbar"><button class="icon-button" id="calendar-prev" type="button" aria-label="上个月">←</button><h2 id="calendar-month"></h2><button class="icon-button" id="calendar-next" type="button" aria-label="下个月">→</button></div>
+            <div class="calendar-grid" id="calendar-grid"></div>
+          </div>
+          <div class="empty-state" id="library-empty" hidden><span class="empty-mark">∅</span><h3>没有找到记录</h3><p>调整搜索或日期范围，或者新建一条知识点。</p></div>
+        </div>
+      </section>
+
+      <section class="view-panel" data-panel="editor" hidden>
+        <div class="editor-toolbar"><div><p class="eyebrow" id="editor-state">NEW ENTRY</p><h2 id="editor-heading">编写知识点</h2></div><div class="editor-toolbar-actions"><span class="autosave-state" id="autosave-state">草稿按日期自动保存</span><button class="button button-secondary" id="save-draft" type="button">保存草稿</button><button class="button button-primary" id="publish-entry" type="button">发布</button></div></div>
+        <div class="editor-grid">
+          <section class="surface-card editor-form-card">
+            <form id="editor-form" class="stack-form">
+              <input type="hidden" name="id">
+              <label class="field"><span>日期</span><input type="date" name="date" required></label>
+              <label class="field"><span>标题 <i>可选</i></span><input type="text" name="title" maxlength="300" placeholder="给知识点一个清楚的标题"></label>
+              <label class="field content-field"><span>正文 <small id="word-count">0 / 100000</small></span><textarea name="content" rows="20" maxlength="100000" placeholder="# 知识点\n\n在这里写 Markdown 内容…"></textarea></label>
+            </form>
+          </section>
+          <section class="surface-card preview-card"><div class="preview-heading"><span>实时预览</span><span class="preview-dot"></span></div><div class="markdown-body" id="markdown-preview"><p class="preview-placeholder">输入内容后将在这里显示预览。</p></div></section>
+        </div>
+        <section class="surface-card version-card" id="version-card" hidden><div class="section-heading"><div><p class="eyebrow">VERSION HISTORY</p><h2>历史版本</h2></div></div><div id="version-list" class="version-list"></div><div id="version-compare" class="version-compare" hidden></div></section>
+      </section>
+
+      <section class="view-panel" data-panel="trash" hidden>
+        <div class="surface-card library-card"><div class="section-heading"><div><p class="eyebrow">RECYCLE BIN</p><h2>回收站</h2></div><span class="mono-note">恢复会重新进入大屏列表</span></div><div id="trash-list" class="entry-list"></div><div id="trash-empty" class="empty-state" hidden><span class="empty-mark">✓</span><h3>回收站是空的</h3><p>已删除的知识点会显示在这里。</p></div></div>
+      </section>
+
+      <section class="view-panel" data-panel="settings" hidden>
+        <div class="settings-grid">
+          <section class="surface-card settings-card"><div class="section-heading"><div><p class="eyebrow">BACKUP</p><h2>备份管理</h2></div><button class="button button-primary" id="create-backup" type="button">立即备份</button></div><p class="muted-copy">系统每天、每周和每月自动备份。保留最近 <span id="backup-retention">20</span> 份计划与手动备份；恢复前会自动创建快照。</p><div id="backup-list" class="backup-list"></div></section>
+          <section class="surface-card settings-card"><div class="section-heading"><div><p class="eyebrow">DATA</p><h2>数据导入与导出</h2></div></div><div class="settings-actions"><a class="button button-secondary" href="/api/admin/export.json">导出 JSON</a><a class="button button-secondary" href="/api/admin/export.txt">导出 TXT</a><label class="button button-secondary file-button">导入 JSON / TXT<input id="import-file" type="file" accept=".json,.txt,application/json,text/plain"></label></div><p class="muted-copy">导入只新增没有冲突日期的记录；冲突会列出并跳过。</p></section>
+          <section class="surface-card settings-card"><div class="section-heading"><div><p class="eyebrow">HEALTH</p><h2>数据库状态</h2></div><button class="button button-secondary" id="check-integrity" type="button">完整性检查</button></div><dl class="system-stats" id="system-stats"></dl><div class="integrity-result" id="integrity-result" aria-live="polite"></div></section>
+          <section class="surface-card settings-card"><div class="section-heading"><div><p class="eyebrow">ACTIVITY</p><h2>最近操作</h2></div><button class="text-link" id="refresh-logs" type="button">刷新</button></div><div id="log-list" class="log-list"></div></section>
+        </div>
+      </section>
+
+      <footer class="workspace-footer"><span>ClassNote 2.0</span><span>无需账号 · 通过可信网络访问管理工作台</span></footer>
+    </main>
+  </div>
+  <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="false"></div>
+  <script src="/vendor/markdown-it.min.js"></script>
+  <script src="/assets/admin.js"></script>
+</body>
+</html>
