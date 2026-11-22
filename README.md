@@ -10,7 +10,7 @@ ClassNote is a daily knowledge manager for teachers and classroom displays. This
 
 ## Hosting
 
-The tracked `.openai/hosting.json` declares the Site project ID and D1 (`DB`) and R2 (`BUCKET`) bindings. The deployment artifact is a Worker ES module at `dist/server/index.js`, with the local frontend assets embedded at build time. D1 schema is in `migrations/0001_initial.sql`; the Sites deployment workflow applies it before uploading the Worker.
+The tracked `.openai/hosting.json` declares the Site project ID and D1 (`DB`) and R2 (`BUCKET`) bindings. The deployment artifact is a Worker ES module at `dist/server/index.js`, with the local frontend assets embedded at build time. The D1 schema and Drizzle journal live in `drizzle/`; the build copies them to `dist/.openai/drizzle/`, where the Sites deployment workflow reads and applies them.
 
 Set the `SESSION_SECRET` runtime variable in Sites to a stable random value of at least 32 bytes and mark it secret. The management API creates HttpOnly, Secure, SameSite Strict session cookies and checks a session-bound CSRF token on each write. The secret is never stored in this source tree. The Site also uses a Content Security Policy and does not render user supplied raw HTML.
 
@@ -25,7 +25,7 @@ npm run package
 npm run dev
 ```
 
-`npm run build` embeds the files in `public/` and emits `dist/server/index.js`, `dist/.openai/hosting.json`, and the D1 migration. `npm run package` creates `classnote-site.tar.gz` from that artifact. `npm run dev` rebuilds first and serves the Worker with temporary local SQLite/R2 adapters for UI/API checks; it does not use hosted data. The source workflow pushes the tracked source; publishing uses the exact pushed commit and this artifact.
+`npm run build` embeds the files in `public/` and emits `dist/server/index.js`, `dist/.openai/hosting.json`, and the D1 migration bundle. `npm run package` creates `classnote-site.tar.gz` with the manifest, Worker output, and Drizzle migration source. `npm run dev` rebuilds first and serves the Worker with temporary local SQLite/R2 adapters for UI/API checks; it does not use hosted data. The source workflow pushes the tracked source; publishing uses the exact pushed commit and this artifact.
 
 ## Data, backups, and limits
 

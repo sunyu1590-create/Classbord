@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
 const Database = require('better-sqlite3');
 const temporaryDir = await mkdtemp(path.join(tmpdir(), 'classnote-site-preview-'));
 const sqlite = new Database(path.join(temporaryDir, 'preview.sqlite'));
-sqlite.exec(await readFile(new URL('../migrations/0001_initial.sql', import.meta.url), 'utf8'));
+sqlite.exec((await readFile(new URL('../drizzle/0000_classnote_initial.sql', import.meta.url), 'utf8')).replace(/--> statement-breakpoint/g, ''));
 sqlite.pragma('foreign_keys = ON');
 
 class D1Statement {

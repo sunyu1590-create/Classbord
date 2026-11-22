@@ -26,7 +26,7 @@ const mimeTypes = {
 await rm(dist, { recursive: true, force: true });
 const serverDir = path.join(dist, 'server');
 const metadataDir = path.join(dist, '.openai');
-const migrationsDir = path.join(dist, 'migrations');
+const migrationsDir = path.join(metadataDir, 'drizzle');
 await Promise.all([mkdir(serverDir, { recursive: true }), mkdir(metadataDir, { recursive: true }), mkdir(migrationsDir, { recursive: true })]);
 
 const assets = {};
@@ -41,8 +41,10 @@ const assetToken = "'__CLASSNOTE_ASSET_JSON__'";
 if (!source.includes(assetToken)) throw new Error('Worker asset insertion point was not found.');
 await writeFile(path.join(serverDir, 'index.js'), source.replace(assetToken, JSON.stringify(JSON.stringify(assets))));
 await cp(path.join(root, '.openai', 'hosting.json'), path.join(metadataDir, 'hosting.json'));
-for (const file of await listFiles(path.join(root, 'migrations'))) {
-  await cp(path.join(root, 'migrations', file), path.join(migrationsDir, file));
+for (const file of await listFiles(path.join(root, 'drizzle'))) {
+  const target = path.join(migrationsDir, file);
+  await mkdir(path.dirname(target), { recursive: true });
+  await cp(path.join(root, 'drizzle', file), target);
 }
 
 console.log(`Built Worker and embedded ${Object.keys(assets).length} local assets.`);
