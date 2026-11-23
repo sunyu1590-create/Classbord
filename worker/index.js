@@ -296,6 +296,7 @@ async function createBackup(env, kind = 'manual') {
     created_at: timestamp(),
     kind,
     entries: await all(db, 'SELECT * FROM knowledge_entries ORDER BY id'),
+    display_queue: await all(db, 'SELECT * FROM display_queue ORDER BY position'),
     versions: await all(db, 'SELECT * FROM knowledge_versions ORDER BY id'),
     drafts: await all(db, 'SELECT * FROM knowledge_drafts ORDER BY id'),
     logs: await all(db, 'SELECT * FROM system_logs ORDER BY id'),
@@ -350,7 +351,7 @@ async function restoreSnapshot(db, snapshot) {
     error(400, '备份格式不受支持或文件已损坏。');
   }
   const statements = [
-    db.prepare('DELETE FROM knowledge_versions'), db.prepare('DELETE FROM knowledge_entries'),
+    db.prepare('DELETE FROM display_queue'), db.prepare('DELETE FROM knowledge_versions'), db.prepare('DELETE FROM knowledge_entries'),
     db.prepare('DELETE FROM knowledge_drafts'), db.prepare('DELETE FROM system_logs'),
     db.prepare('DELETE FROM migration_history')
   ];
@@ -364,6 +365,8 @@ async function restoreSnapshot(db, snapshot) {
   for (let index = 0; index < entryStatements.length; index += 80) await db.batch(entryStatements.slice(index, index + 80));
 
   const entryIds = new Set(entryRows.map(row => Number(row.id)));
+  const queueRows = (Array.isArray(snapshot.display_queue) ? snapshot.display_queue : []).filter(row => entryIds.has(Number(row.entry_id)) && Number.isSafeInteger(Number(row.position)));
+  if (queueRows.length) await db.batch(queueRows.map(row => db.prepare('INSERT INTO display_queue(entry_id,position) VALUES(?,?)').bind(Number(row.entry_id), Number(row.position))));
   const versionRows = snapshot.versions.filter(row => row && entryIds.has(Number(row.entry_id)) &&
     Number.isSafeInteger(Number(row.id)) && Number.isSafeInteger(Number(row.version_number)) &&
     typeof row.title === 'string' && typeof row.content === 'string');
@@ -427,6 +430,9 @@ async function routeApi(request, env, url) {
   const path = url.pathname;
   const method = request.method.toUpperCase();
 
+  if (path === '/api/queue' && method === 'GET') {
+    return json(await all(db, `SELECT e.id,e.date,e.title,e.content,e.source,e.created_at,e.updated_at FROM display_queue q JOIN knowledge_entries e ON e.id=q.entry_id WHERE e.status='published' ORDER BY q.position`));
+  }
   if (path === '/api/knowledge' && method === 'GET') {
     return json(await all(db, "SELECT id,date,title,content,source,created_at,updated_at FROM knowledge_entries WHERE status='published' ORDER BY date DESC,id DESC"));
   }
@@ -448,6 +454,19 @@ async function routeApi(request, env, url) {
 
   let session = null;
   if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) session = await requireCsrf(request, db, env);
+
+  if (path === '/api/admin/queue' && method === 'GET') {
+    return json(await all(db, `SELECT e.id,e.date,e.title,e.content FROM display_queue q JOIN knowledge_entries e ON e.id=q.entry_id WHERE e.status='published' ORDER BY q.position`));
+  }
+  if (path === '/api/admin/queue' && method === 'PUT') {
+    const body = await readJson(request);
+    if (!Array.isArray(body.ids) || body.ids.length > 500 || body.ids.some(id => !validId(id)) || new Set(body.ids.map(Number)).size !== body.ids.length) error(400, '队列内容无效。');
+    const ids = body.ids.map(Number);
+    for (const id of ids) if (!await first(db, "SELECT id FROM knowledge_entries WHERE id=? AND status='published'", id)) error(400, '队列中包含不存在或未发布的知识点。');
+    await db.batch([db.prepare('DELETE FROM display_queue'), ...ids.map((id, position) => db.prepare('INSERT INTO display_queue(entry_id,position) VALUES(?,?)').bind(id, position))]);
+    await logAction(db, 'queue.update', null, { count: ids.length });
+    return json({ ids }, 200, '展示队列已保存。');
+  }
 
   if (path === '/api/admin/dashboard' && method === 'GET') {
     const [total, drafts, todayEntry, recent] = await Promise.all([

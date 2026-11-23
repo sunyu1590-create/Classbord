@@ -53,8 +53,8 @@
       const empty = document.createElement('div');
       empty.className = 'display-empty';
       const label = document.createElement('span'); label.className = 'eyebrow'; label.textContent = 'CLASSNOTE';
-      const heading = document.createElement('h1'); heading.textContent = '今天还没有知识点';
-      const body = document.createElement('p'); body.textContent = '已发布的内容会显示在这里';
+      const heading = document.createElement('h1'); heading.textContent = $('#display-mode').value === 'queue' ? '展示队列为空' : '今天还没有知识点';
+      const body = document.createElement('p'); body.textContent = $('#display-mode').value === 'queue' ? '请在管理工作台添加知识点' : '已发布的内容会显示在这里';
       empty.append(label, heading, body); noteContent.append(empty);
       renderHistory();
       updateControls();
@@ -122,10 +122,12 @@
   async function refresh() {
     if (pollBusy) return;
     pollBusy = true;
+    const requestedMode = $('#display-mode').value;
     try {
-      const response = await fetch('/api/knowledge', { headers: { Accept: 'application/json' }, cache: 'no-store' });
+      const response = await fetch(requestedMode === 'queue' ? '/api/queue' : '/api/knowledge', { headers: { Accept: 'application/json' }, cache: 'no-store' });
       const result = await response.json();
       if (!response.ok || !result.success || !Array.isArray(result.data)) throw new Error(result.message || '同步失败');
+      if (requestedMode !== $('#display-mode').value) return;
       const previousHead = entries[0];
       const oldSelected = selectedId;
       entries = result.data;
@@ -153,7 +155,7 @@
     } finally {
       pollBusy = false;
       window.clearTimeout(pollTimer);
-      pollTimer = window.setTimeout(refresh, 5000);
+      pollTimer = window.setTimeout(refresh, requestedMode !== $('#display-mode').value ? 0 : 5000);
     }
   }
 
@@ -201,6 +203,7 @@
   $('#today-button').addEventListener('click', goToday);
   $('#prev-button').addEventListener('click', () => move(1));
   $('#next-button').addEventListener('click', () => move(-1));
+  $('#display-mode').addEventListener('change', () => { followsLatest = true; selectedId = null; refresh(); });
   $('#autoplay-toggle').addEventListener('change', startAutoplay);
   $('#interval-select').addEventListener('change', startAutoplay);
   $('#fullscreen-button').addEventListener('click', toggleFullscreen);

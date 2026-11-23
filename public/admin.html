@@ -15,6 +15,7 @@
       <nav class="side-nav">
         <button class="nav-item is-active" data-view="dashboard"><span class="nav-icon">01</span>仪表板</button>
         <button class="nav-item" data-view="library"><span class="nav-icon">02</span>知识库</button>
+        <button class="nav-item" data-view="queue"><span class="nav-icon">03</span>展示队列</button>
         <button class="nav-item" data-view="editor"><span class="nav-icon">03</span>编辑器</button>
         <button class="nav-item" data-view="trash"><span class="nav-icon">04</span>回收站</button>
         <button class="nav-item" data-view="settings"><span class="nav-icon">05</span>系统设置</button>
@@ -63,7 +64,7 @@
               <button class="button button-quiet view-toggle" id="calendar-toggle" type="button">日历视图</button>
             </div>
           </div>
-          <div id="entry-list" class="entry-list"></div>
+          <p class="muted-copy" id="search-count" aria-live="polite"></p><div id="entry-list" class="entry-list"></div>
           <div id="calendar-view" class="calendar-view" hidden>
             <div class="calendar-toolbar"><button class="icon-button" id="calendar-prev" type="button" aria-label="上个月">←</button><h2 id="calendar-month"></h2><button class="icon-button" id="calendar-next" type="button" aria-label="下个月">→</button></div>
             <div class="calendar-grid" id="calendar-grid"></div>
@@ -72,6 +73,9 @@
         </div>
       </section>
 
+      <section class="view-panel" data-panel="queue" hidden>
+        <div class="surface-card library-card"><div class="section-heading"><div><p class="eyebrow">DISPLAY QUEUE</p><h2>展示队列</h2></div><button class="button button-quiet" id="queue-clear" type="button">清空队列</button></div><p class="muted-copy">在知识库中添加已发布的知识点，调整顺序后可在大屏选择队列播放。</p><div id="queue-list" class="entry-list"></div></div>
+      </section>
       <section class="view-panel" data-panel="editor" hidden>
         <div class="editor-toolbar"><div><p class="eyebrow" id="editor-state">NEW ENTRY</p><h2 id="editor-heading">编写知识点</h2></div><div class="editor-toolbar-actions"><span class="autosave-state" id="autosave-state">草稿按日期自动保存</span><button class="button button-secondary" id="save-draft" type="button">保存草稿</button><button class="button button-primary" id="publish-entry" type="button">发布</button></div></div>
         <div class="editor-grid">

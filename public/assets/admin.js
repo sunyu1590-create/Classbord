@@ -12,7 +12,7 @@
   };
   const headings = {
     dashboard: ['OVERVIEW', '仪表板'], library: ['KNOWLEDGE BASE', '知识库'],
-    editor: ['EDITOR', '编辑器'], trash: ['RECYCLE BIN', '回收站'], settings: ['SYSTEM', '系统设置']
+    queue: ['DISPLAY QUEUE', '展示队列'], editor: ['EDITOR', '编辑器'], trash: ['RECYCLE BIN', '回收站'], settings: ['SYSTEM', '系统设置']
   };
   let csrfToken = '';
   let libraryMode = 'published';
@@ -21,6 +21,7 @@
   let autosaveTimer = 0;
   let pendingAutosave = Promise.resolve();
   let searchTimer = 0;
+  let libraryRequest = 0;
   let lastEditorDate = '';
 
   const localDate = () => {
@@ -51,10 +52,10 @@
     if (action) {
       const button = element('button', 'text-link', action.label);
       button.type = 'button'; button.classList.add('toast-action');
-      button.addEventListener('click', action.run); item.append(button);
+      button.addEventListener('click', () => { button.disabled = true; item.remove(); action.run(); }); item.append(button);
     }
     region.append(item);
-    window.setTimeout(() => item.remove(), 4600);
+    window.setTimeout(() => item.remove(), action ? 12000 : 4600);
   }
 
   class ApiError extends Error {
@@ -86,6 +87,7 @@
     $('#view-title').textContent = headings[view][1];
     if (view === 'dashboard') loadDashboard();
     if (view === 'library') loadLibrary();
+    if (view === 'queue') loadQueue();
     if (view === 'trash') loadTrash();
     if (view === 'settings') loadSettings();
   }
@@ -135,16 +137,19 @@
 
   async function loadLibrary() {
     const list = $('#entry-list');
+    const requestId = ++libraryRequest;
     list.replaceChildren(element('p', 'muted-copy', '正在载入…'));
     try {
       const params = queryParams();
       const data = await api(`/api/admin/${libraryMode === 'drafts' ? 'drafts' : 'entries'}${params ? `?${params}` : ''}`);
+      $('#search-count').textContent = params ? `找到 ${data.length} 条记录` : `共 ${data.length} 条记录`;
+      if (requestId !== libraryRequest) return;
       const calendarVisible = !$('#calendar-view').hidden;
       $('#library-empty').hidden = data.length > 0 || calendarVisible;
       list.hidden = calendarVisible;
       if (!data.length) { list.replaceChildren(); return; }
       renderEntryRows(data, libraryMode === 'drafts');
-    } catch (error) { list.replaceChildren(); $('#library-empty').hidden = false; toast(error.message, 'error'); }
+    } catch (error) { if (requestId !== libraryRequest) return; list.replaceChildren(); $('#library-empty').hidden = false; toast(error.message, 'error'); }
   }
 
   function renderEntryRows(entries, isDraft) {
@@ -161,10 +166,13 @@
       const actions = element('div', 'entry-actions');
       actions.append(actionButton(isDraft ? '继续编辑' : '编辑', () => isDraft ? openDraft(entry.date) : openEditor(entry.id), 'button button-quiet'));
       if (!isDraft) {
+        actions.append(actionButton('加入队列', async () => {
+          try { const queue = await api('/api/admin/queue'); if (queue.some(item => item.id === entry.id)) { toast('该知识点已在队列中。', 'info'); return; } await api('/api/admin/queue', { method: 'PUT', body: { ids: [...queue.map(item => item.id), entry.id] } }); toast('已加入展示队列。'); } catch (error) { toast(error.message, 'error'); }
+        }));
         actions.append(actionButton('版本', () => openEditor(entry.id, true), 'button button-secondary'));
         actions.append(actionButton('移除', async () => {
           if (!window.confirm(`将“${entry.title || '无标题知识点'}”移入回收站？`)) return;
-          try { await api(`/api/admin/entries/${entry.id}`, { method: 'DELETE' }); toast('知识点已移入回收站。'); loadLibrary(); loadDashboard(); }
+          try { await api(`/api/admin/entries/${entry.id}`, { method: 'DELETE' }); toast('知识点已移入回收站。', 'success', { label: '撤销', run: async () => { try { await api(`/api/admin/trash/${entry.id}/restore`, { method: 'POST', body: {} }); toast('已撤销删除。'); loadLibrary(); loadDashboard(); } catch (error) { toast(error.message, 'error'); } } }); loadLibrary(); loadDashboard(); }
           catch (error) { toast(error.message, 'error'); }
         }, 'button button-danger'));
       }
@@ -173,6 +181,41 @@
     }
     list.replaceChildren(fragment);
   }
+
+  async function saveQueue(ids) {
+    await api('/api/admin/queue', { method: 'PUT', body: { ids } });
+    await loadQueue();
+  }
+  async function loadQueue() {
+    const list = $('#queue-list');
+    list.replaceChildren(element('p', 'muted-copy', '正在载入…'));
+    try {
+      const queue = await api('/api/admin/queue');
+      list.replaceChildren();
+      if (!queue.length) { list.append(element('p', 'muted-copy', '队列为空。请在知识库中添加知识点。')); return; }
+      queue.forEach((entry, index) => {
+        const row = element('article', 'entry-row');
+        row.append(element('time', 'entry-date', formatDate(entry.date)));
+        const summary = element('div', 'entry-summary');
+        summary.append(element('h3', '', entry.title || '无标题知识点'), element('p', '', previewText(entry.content)));
+        const actions = element('div', 'entry-actions');
+        const change = async (kind) => {
+          const ids = queue.map(item => item.id);
+          if (kind === 'remove') ids.splice(index, 1);
+          else { const target = index + kind; [ids[index], ids[target]] = [ids[target], ids[index]]; }
+          try { await saveQueue(ids); toast('展示队列已更新。'); } catch (error) { toast(error.message, 'error'); }
+        };
+        const up = actionButton('上移', () => change(-1)); up.disabled = index === 0;
+        const down = actionButton('下移', () => change(1)); down.disabled = index === queue.length - 1;
+        actions.append(up, down, actionButton('移出', () => change('remove'), 'button button-danger'));
+        row.append(summary, actions); list.append(row);
+      });
+    } catch (error) { list.replaceChildren(); toast(error.message, 'error'); }
+  }
+  $('#queue-clear').addEventListener('click', async () => {
+    if (!window.confirm('清空展示队列？知识点本身会保留。')) return;
+    try { await saveQueue([]); toast('展示队列已清空。'); } catch (error) { toast(error.message, 'error'); }
+  });
 
   function actionButton(label, callback, className = 'button button-secondary') {
     const button = element('button', className, label); button.type = 'button'; button.addEventListener('click', callback); return button;
@@ -266,11 +309,20 @@
     const values = draftValues();
     const id = $('#editor-form').elements.id.value;
     try {
+      const previous = id ? await api(`/api/admin/entries/${id}`) : null;
       const result = id
         ? await api(`/api/admin/entries/${id}`, { method: 'PUT', body: values })
         : await api('/api/admin/entries', { method: 'POST', body: values });
       await api(`/api/admin/drafts/${values.date}`, { method: 'DELETE' }).catch(() => {});
-      toast(id ? (result.changed ? `已保存新版本 v${result.version}。` : '内容没有变化。') : '知识点已发布。');
+      const undo = id && result.changed ? { label: '撤销', run: async () => {
+        try {
+          const current = await api(`/api/admin/entries/${id}`);
+          if (current.updated_at !== result.entry.updated_at) throw new Error('内容已被再次修改，请在历史版本中恢复。');
+          await api(`/api/admin/entries/${id}`, { method: 'PUT', body: { date: previous.date, title: previous.title, content: previous.content } });
+          toast('已撤销修改，并保留版本记录。'); await openEditor(id, true); loadDashboard();
+        } catch (error) { toast(error.message, 'error'); }
+      } } : null;
+      toast(id ? (result.changed ? `已保存新版本 v${result.version}。` : '内容没有变化。') : '知识点已发布。', 'success', undo);
       if (id) await openEditor(id, true);
       else await openEditor(result.id);
       loadDashboard();

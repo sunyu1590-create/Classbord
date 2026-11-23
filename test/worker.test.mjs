@@ -59,6 +59,7 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
   const migration = (await readFile(new URL('../drizzle/0000_classnote_initial.sql', import.meta.url), 'utf8'))
     .replace(/--> statement-breakpoint/g, '');
   sqlite.exec(migration);
+  sqlite.exec(await readFile(new URL('../drizzle/0001_display_queue.sql', import.meta.url), 'utf8'));
   const env = {
     DB: makeD1(sqlite),
     BUCKET: makeR2(),
@@ -114,6 +115,13 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(result.result.data.existing_entry.id, entryId);
     assert.equal(result.result.data.edit_path, `/admin.html?edit=${entryId}`);
 
+    result = await call('/api/admin/queue', { method: 'PUT', body: { ids: [entryId] }, cookie, csrf });
+    assert.equal(result.response.status, 200);
+    result = await call('/api/queue');
+    assert.deepEqual(result.result.data.map(item => item.id), [entryId]);
+    assert.equal((await call('/api/admin/queue', { method: 'PUT', body: { ids: [999999] }, cookie, csrf })).response.status, 400);
+    assert.equal((await call('/api/admin/queue', { method: 'PUT', body: { ids: [] } })).response.status, 403);
+
     await call('/api/admin/drafts/2026-10-02', {
       method: 'PUT', body: { title: 'Private draft', content: 'Not public.' }, cookie, csrf
     });
@@ -132,10 +140,14 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     await call(`/api/admin/entries/${entryId}`, { method: 'DELETE', body: {}, cookie, csrf });
     result = await call('/api/knowledge');
     assert.deepEqual(result.result.data, []);
+    result = await call('/api/queue');
+    assert.deepEqual(result.result.data, []);
     result = await call('/api/admin/trash');
     assert.equal(result.result.data[0].id, entryId);
     await call(`/api/admin/trash/${entryId}/restore`, { method: 'POST', body: {}, cookie, csrf });
     result = await call('/api/knowledge');
+    assert.equal(result.result.data[0].id, entryId);
+    result = await call('/api/queue');
     assert.equal(result.result.data[0].id, entryId);
 
     result = await call('/api/admin/import', {
