@@ -26,7 +26,7 @@ npm run package
 npm run dev
 ```
 
-`npm run build` embeds the files in `public/` and emits `dist/server/index.js`, `dist/.openai/hosting.json`, and the D1 migration bundle. `npm run package` creates `classnote-site.tar.gz` with the manifest, Worker output, and Drizzle migration source. `npm run dev` rebuilds first and serves the Worker with temporary local SQLite/R2 adapters for UI/API checks; it does not use hosted data. The source workflow pushes the tracked source; publishing uses the exact pushed commit and this artifact.
+`npm run build` embeds the files in `public/`, bundles official Lucide SVGs from the `lucide-static` build dependency, and emits `dist/server/index.js`, `dist/.openai/hosting.json`, and the D1 migration bundle. The Worker API adds optional bounded `limit`/`offset` parameters to existing admin entry and draft list routes; requests without pagination keep their previous response shape. `npm run package` creates `classnote-site.tar.gz` with the manifest, Worker output, and Drizzle migration source. `npm run dev` rebuilds first and serves the Worker with temporary local SQLite/R2 adapters for UI/API checks; it does not use hosted data. The source workflow pushes the tracked source; publishing uses the exact pushed commit and this artifact.
 
 ## Data, backups, and limits
 

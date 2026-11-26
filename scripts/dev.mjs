@@ -11,6 +11,7 @@ const temporaryDir = await mkdtemp(path.join(tmpdir(), 'classnote-site-preview-'
 const sqlite = new Database(path.join(temporaryDir, 'preview.sqlite'));
 sqlite.exec((await readFile(new URL('../drizzle/0000_classnote_initial.sql', import.meta.url), 'utf8')).replace(/--> statement-breakpoint/g, ''));
 sqlite.exec(await readFile(new URL('../drizzle/0001_display_queue.sql', import.meta.url), 'utf8'));
+sqlite.exec((await readFile(new URL('../drizzle/0002_scheduled_entries.sql', import.meta.url), 'utf8')).replace(/--> statement-breakpoint/g, ''));
 sqlite.pragma('foreign_keys = ON');
 
 class D1Statement {

@@ -265,6 +265,18 @@ function searchParts(url) {
   return { where, values };
 }
 
+function pageParts(url) {
+  const rawLimit = url.searchParams.get('limit');
+  const rawOffset = url.searchParams.get('offset');
+  if (rawLimit === null && rawOffset === null) return { sql: '', values: [] };
+  const limit = rawLimit === null ? 40 : Number(rawLimit);
+  const offset = rawOffset === null ? 0 : Number(rawOffset);
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(offset) || offset < 0 || offset > 1000000) {
+    error(400, '分页参数无效。');
+  }
+  return { sql: ' LIMIT ? OFFSET ?', values: [limit, offset] };
+}
+
 function parseTxt(text) {
   const records = [];
   const source = String(text).replace(/^\uFEFF/, '').trim();
@@ -625,8 +637,9 @@ async function routeApi(request, env, url) {
 
   if (path === '/api/admin/entries' && method === 'GET') {
     const { where, values } = searchParts(url);
-    const sql = `SELECT id,date,title,content,source,origin,created_at,updated_at FROM knowledge_entries WHERE status='published'${where.length ? ` AND ${where.join(' AND ')}` : ''} ORDER BY date DESC,id DESC`;
-    return json(await all(db, sql, ...values));
+    const page = pageParts(url);
+    const sql = `SELECT id,date,title,content,source,origin,created_at,updated_at FROM knowledge_entries WHERE status='published'${where.length ? ` AND ${where.join(' AND ')}` : ''} ORDER BY date DESC,id DESC${page.sql}`;
+    return json(await all(db, sql, ...values, ...page.values));
   }
   if (path === '/api/admin/entries' && method === 'POST') {
     const value = validateEntry(await readJson(request), true);
@@ -724,8 +737,9 @@ async function routeApi(request, env, url) {
 
   if (path === '/api/admin/drafts' && method === 'GET') {
     const { where, values } = searchParts(url);
-    const sql = `SELECT id,date,title,content,updated_at FROM knowledge_drafts${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY date DESC`;
-    return json(await all(db, sql, ...values));
+    const page = pageParts(url);
+    const sql = `SELECT id,date,title,content,updated_at FROM knowledge_drafts${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY date DESC${page.sql}`;
+    return json(await all(db, sql, ...values, ...page.values));
   }
   const draftPath = path.match(/^\/api\/admin\/drafts\/([^/]+)$/);
   if (draftPath) {

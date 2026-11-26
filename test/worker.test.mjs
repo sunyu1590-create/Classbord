@@ -118,6 +118,20 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(result.result.data.existing_entry.id, entryId);
     assert.equal(result.result.data.edit_path, `/admin.html?edit=${entryId}`);
 
+    const extraEntries = [];
+    for (const [date, title] of [['2026-10-02', 'Pagination two'], ['2026-10-03', 'Pagination three']]) {
+      const created = await call('/api/admin/entries', { method: 'POST', body: { date, title, content: 'Page test.' }, cookie, csrf });
+      assert.equal(created.response.status, 201);
+      extraEntries.push(created.result.data.id);
+    }
+    const pageOne = await call('/api/admin/entries?limit=1&offset=0');
+    const pageTwo = await call('/api/admin/entries?limit=1&offset=1');
+    assert.equal(pageOne.result.data.length, 1);
+    assert.equal(pageTwo.result.data.length, 1);
+    assert.notEqual(pageOne.result.data[0].id, pageTwo.result.data[0].id);
+    assert.equal((await call('/api/admin/entries?limit=101')).response.status, 400);
+    for (const extraId of extraEntries) await call(`/api/admin/entries/${extraId}`, { method: 'DELETE', cookie, csrf });
+
     result = await call('/api/admin/queue', { method: 'PUT', body: { ids: [entryId] }, cookie, csrf });
     assert.equal(result.response.status, 200);
     result = await call('/api/queue');

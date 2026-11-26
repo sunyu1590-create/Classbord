@@ -36,6 +36,19 @@ for (const file of await listFiles(publicDir)) {
   assets[urlPath] = { contentType: mimeTypes[path.extname(file).toLowerCase()] || 'application/octet-stream', body: contents };
 }
 
+const lucideIcons = [
+  'layout-dashboard', 'library-big', 'plus', 'monitor-play', 'ellipsis', 'file-pen', 'clock', 'trash-2', 'settings',
+  'search', 'calendar-days', 'list-video', 'refresh-cw', 'eye', 'wifi', 'wifi-off', 'chevron-left', 'chevron-right',
+  'pencil', 'save', 'rotate-ccw', 'sliders-horizontal', 'bold', 'italic', 'list', 'list-ordered', 'quote', 'heading-2',
+  'code', 'link', 'image', 'video', 'x', 'circle-alert', 'file-text', 'file-clock', 'database', 'download', 'upload',
+  'chevron-down', 'chevron-up', 'external-link', 'copy', 'rotate-cw', 'calendar-clock', 'circle-check', 'arrow-left', 'check', 'trash'
+];
+const lucideDir = path.join(root, 'node_modules', 'lucide-static', 'icons');
+for (const icon of lucideIcons) {
+  const contents = await readFile(path.join(lucideDir, `${icon}.svg`), 'utf8');
+  assets[`/assets/icons/${icon}.svg`] = { contentType: 'image/svg+xml', body: contents };
+}
+
 const source = await readFile(workerSource, 'utf8');
 const assetToken = "'__CLASSNOTE_ASSET_JSON__'";
 if (!source.includes(assetToken)) throw new Error('Worker asset insertion point was not found.');

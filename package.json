@@ -12,6 +12,7 @@
     "package": "npm run check && tar -czf classnote-site.tar.gz -C . .openai dist drizzle"
   },
   "devDependencies": {
-    "better-sqlite3": "^12.4.1"
+    "better-sqlite3": "^12.4.1",
+    "lucide-static": "^1.81.0"
   }
 }
