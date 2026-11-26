@@ -1,7 +1,6 @@
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
-import CloudBase from '@cloudbase/manager-node';
 import worker from './worker.bundle.js';
 
 const envId = process.env.CLOUDBASE_ENV_ID || process.env.TCB_ENV_ID;
@@ -18,20 +17,150 @@ if (typeof sessionSecret !== 'string' || Buffer.byteLength(sessionSecret) < 32) 
   throw new Error('SESSION_SECRET must contain at least 32 bytes.');
 }
 
-const secretId = process.env.TENCENTCLOUD_SECRETID;
-const secretKey = process.env.TENCENTCLOUD_SECRETKEY;
-if (!secretId || !secretKey) throw new Error('CloudBase Run Tencent Cloud credentials are unavailable.');
+class PostgresD1Adapter {
+  constructor({ apiBase, envId: environmentId, accessToken }) {
+    this.apiBase = apiBase;
+    this.environmentId = environmentId;
+    this.accessToken = accessToken;
+  }
 
-const cloudbase = new CloudBase({
-  secretId,
-  secretKey,
-  token: process.env.TENCENTCLOUD_SESSIONTOKEN || process.env.TENCENTCLOUD_TOKEN,
-  envId,
-  region
-});
+  prepare(sql) { return new PostgresD1Statement(this, sql); }
 
-const db = new PostgresD1Adapter(cloudbase.database, envId);
-const bucket = new CloudBaseStorageAdapter({ storage: cloudbase.storage, envId, bucketId, accessToken: storageKey });
+  async execute(sql) {
+    const response = await fetch(`${this.apiBase}/v1/rdb/exec-pgsql`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${this.accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sql, role: 'cloudbase_postgres' })
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(`CloudBase PostgreSQL HTTP ${response.status}: ${payload?.message || payload?.code || 'request failed'}`);
+    const result = Array.isArray(payload) ? payload : Array.isArray(payload?.data) ? payload.data : [];
+    const rows = result.map(normalizeRow);
+    return { rows, affectedRows: rows.length };
+  }
+
+  async batch(statements) {
+    if (!Array.isArray(statements) || statements.length === 0) return [];
+    const queries = JSON.stringify(statements.map(statement => compileSql(statement.sql, statement.values)));
+    const payload = toSqlLiteral(queries);
+    const result = await this.execute(`SELECT public.classnote_batch(${payload}::jsonb) AS statements_executed`);
+    return [{ meta: { changes: Number(result.rows[0]?.statements_executed || 0) } }];
+  }
+
+  async resetSequences() {
+    const tables = ['knowledge_entries', 'knowledge_versions', 'knowledge_drafts', 'scheduled_entries', 'system_logs', 'migration_history'];
+    for (const table of tables) {
+      await this.execute(`SELECT setval(pg_get_serial_sequence('public.${table}', 'id'),\n` +
+        ` GREATEST(COALESCE((SELECT MAX(id) FROM public.${table}), 1), 1),\n` +
+        ` EXISTS(SELECT 1 FROM public.${table}))`);
+    }
+  }
+}
+
+class PostgresD1Statement {
+  constructor(adapter, sql) {
+    this.adapter = adapter;
+    this.sql = sql;
+    this.values = [];
+  }
+
+  bind(...values) { this.values = values; return this; }
+  async first() { return (await this.adapter.execute(compileSql(this.sql, this.values))).rows[0] || null; }
+  async all() { return { results: (await this.adapter.execute(compileSql(this.sql, this.values))).rows }; }
+
+  async run() {
+    const sql = appendReturningId(this.sql);
+    const result = await this.adapter.execute(compileSql(sql, this.values));
+    const inserted = result.rows[0]?.id;
+    return { meta: { changes: result.affectedRows || result.rows.length, last_row_id: inserted === undefined ? undefined : Number(inserted) } };
+  }
+}
+
+class CloudBaseStorageAdapter {
+  constructor({ apiBase, envId: environmentId, bucketId: bucket, accessToken }) {
+    this.apiBase = apiBase;
+    this.envId = environmentId;
+    this.bucketId = bucket;
+    this.accessToken = accessToken;
+  }
+
+  async put(key, body, options = {}) {
+    const bytes = typeof body === 'string' ? Buffer.from(body) : Buffer.from(body);
+    const method = options.upsert === false ? 'POST' : 'PUT';
+    await this.requestObject(method, key, {
+      headers: {
+        'Content-Type': options.httpMetadata?.contentType || 'application/octet-stream',
+        'Cache-Control': options.httpMetadata?.cacheControl || 'private, no-store',
+        ...(options.customMetadata ? { 'x-metadata': Buffer.from(JSON.stringify(options.customMetadata)).toString('base64') } : {})
+      },
+      body: bytes
+    });
+  }
+
+  async get(key) {
+    const response = await this.requestObject('GET', key, {}, { allowNotFound: true });
+    if (!response) return null;
+    const body = response.body;
+    return {
+      body,
+      arrayBuffer: () => response.arrayBuffer(),
+      size: Number(response.headers.get('content-length') || 0),
+      httpMetadata: { contentType: response.headers.get('content-type') || '' },
+      customMetadata: {}
+    };
+  }
+
+  async list({ prefix = '', cursor, limit = 1000 }) {
+    const response = await fetch(`${this.apiBase}/v1/storages/object/list/${encodeURIComponent(this.bucketId)}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${this.accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prefix, cursor, limit: Math.max(1, Math.min(1000, limit)), withDelimiter: false, sortBy: { column: 'name', order: 'asc' } })
+    });
+    const page = await this.readJson(response);
+    return {
+      objects: (Array.isArray(page.objects) ? page.objects : []).map(item => ({
+        key: item.name,
+        size: Number(item.size || item.metadata?.size || 0),
+        uploaded: new Date(item.created_at || item.updated_at || Date.now()),
+        customMetadata: item.metadata || {}
+      })),
+      truncated: Boolean(page.hasNext),
+      cursor: page.nextCursor
+    };
+  }
+
+  async delete(key) {
+    await this.requestObject('DELETE', key, {}, { allowNotFound: true });
+  }
+
+  async requestObject(method, key, options = {}, { allowNotFound = false } = {}) {
+    const objectPath = String(key).split('/').map(encodeURIComponent).join('/');
+    const response = await fetch(`${this.apiBase}/v1/storages/object/${encodeURIComponent(this.bucketId)}/${objectPath}`, {
+      ...options,
+      method,
+      headers: { Authorization: `Bearer ${this.accessToken}`, ...options.headers }
+    });
+    if (allowNotFound && response.status === 404) return null;
+    if (!response.ok) {
+      const payload = await response.json().catch(() => null);
+      throw new Error(`CloudBase Storage HTTP ${response.status}: ${payload?.message || payload?.code || 'request failed'}`);
+    }
+    return response;
+  }
+
+  async readJson(response) {
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(`CloudBase Storage HTTP ${response.status}: ${payload?.message || payload?.code || 'request failed'}`);
+    return payload?.data || payload || {};
+  }
+}
+
+
+const integerColumns = new Set(['id', 'entry_id', 'version_number', 'position', 'count', 'imported_count', 'skipped_count', 'size']);
+
+const apiBase = `https://${envId}.api.tcloudbasegateway.com`;
+const db = new PostgresD1Adapter({ apiBase, envId, accessToken: storageKey });
+const bucket = new CloudBaseStorageAdapter({ apiBase, envId, bucketId, accessToken: storageKey });
 const env = {
   DB: db,
   BUCKET: bucket,
@@ -132,157 +261,6 @@ async function shutdown(signal) {
 process.on('SIGTERM', () => { void shutdown('SIGTERM'); });
 process.on('SIGINT', () => { void shutdown('SIGINT'); });
 
-class PostgresD1Adapter {
-  constructor(database, environmentId) {
-    this.database = database;
-    this.environmentId = environmentId;
-  }
-
-  prepare(sql) { return new PostgresD1Statement(this, sql); }
-
-  async execute(sql) {
-    const result = await this.database.executePGSql({ Sql: sql, EnvId: this.environmentId });
-    const columns = Array.isArray(result.Columns) ? result.Columns : [];
-    const rows = (Array.isArray(result.Rows) ? result.Rows : []).map(row => {
-      const values = typeof row === 'string' ? JSON.parse(row) : row;
-      if (values && !Array.isArray(values) && typeof values === 'object') return normalizeRow(values);
-      return Object.fromEntries(columns.map((column, index) => [column, normalizeColumn(column, values?.[index])]));
-    });
-    return { rows, affectedRows: Number(result.AffectedRows || 0) };
-  }
-
-  async batch(statements) {
-    if (!Array.isArray(statements) || statements.length === 0) return [];
-    const queries = statements.map(statement => compileSql(statement.sql, statement.values));
-    const result = await this.execute(`BEGIN;\n${queries.join(';\n')};\nCOMMIT`);
-    return [{ meta: { changes: result.affectedRows } }];
-  }
-
-  async resetSequences() {
-    const tables = ['knowledge_entries', 'knowledge_versions', 'knowledge_drafts', 'scheduled_entries', 'system_logs', 'migration_history'];
-    for (const table of tables) {
-      await this.execute(`SELECT setval(pg_get_serial_sequence('public.${table}', 'id'),\n` +
-        ` GREATEST(COALESCE((SELECT MAX(id) FROM public.${table}), 1), 1),\n` +
-        ` EXISTS(SELECT 1 FROM public.${table}))`);
-    }
-  }
-}
-
-class PostgresD1Statement {
-  constructor(adapter, sql) {
-    this.adapter = adapter;
-    this.sql = sql;
-    this.values = [];
-  }
-
-  bind(...values) { this.values = values; return this; }
-  async first() { return (await this.adapter.execute(compileSql(this.sql, this.values))).rows[0] || null; }
-  async all() { return { results: (await this.adapter.execute(compileSql(this.sql, this.values))).rows }; }
-
-  async run() {
-    const sql = appendReturningId(this.sql);
-    const result = await this.adapter.execute(compileSql(sql, this.values));
-    const inserted = result.rows[0]?.id;
-    return { meta: { changes: result.affectedRows || result.rows.length, last_row_id: inserted === undefined ? undefined : Number(inserted) } };
-  }
-}
-
-class CloudBaseStorageAdapter {
-  constructor({ storage, envId: environmentId, bucketId: bucket, accessToken }) {
-    this.storage = storage;
-    this.envId = environmentId;
-    this.bucketId = bucket;
-    this.accessToken = accessToken;
-  }
-
-  async put(key, body, options = {}) {
-    const bytes = typeof body === 'string' ? Buffer.from(body) : Buffer.from(body);
-    await this.retry(() => this.storage.uploadObject({
-      bucketId: this.bucketId,
-      objectName: key,
-      body: bytes,
-      contentType: options.httpMetadata?.contentType || 'application/octet-stream',
-      contentLength: bytes.length,
-      cacheControl: options.httpMetadata?.cacheControl || 'private, no-store',
-      metadata: options.customMetadata,
-      upsert: true,
-      accessToken: this.accessToken,
-      envId: this.envId
-    }));
-  }
-
-  async get(key) {
-    let response;
-    try {
-      response = await this.storage.downloadObject({ bucketId: this.bucketId, objectName: key, accessToken: this.accessToken, envId: this.envId });
-    } catch (cause) {
-      if (String(cause?.code || '').includes('404') || /HTTP_404|not found/i.test(String(cause?.message))) return null;
-      throw cause;
-    }
-    const headers = response.headers || {};
-    const nodeBody = response.body;
-    const body = nodeBody ? Readable.toWeb(nodeBody) : null;
-    return {
-      body,
-      arrayBuffer: async () => {
-        const chunks = [];
-        for await (const chunk of nodeBody || []) chunks.push(Buffer.from(chunk));
-        const bytes = Buffer.concat(chunks);
-        return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-      },
-      size: Number(headers['content-length'] || 0),
-      httpMetadata: { contentType: headers['content-type'] || '' },
-      customMetadata: {}
-    };
-  }
-
-  async list({ prefix = '', cursor, limit = 1000 }) {
-    const page = await this.retry(() => this.storage.listObjects({
-      bucketId: this.bucketId,
-      prefix,
-      cursor,
-      limit: Math.max(1, Math.min(1000, limit)),
-      withDelimiter: false,
-      sortBy: { column: 'name', order: 'asc' },
-      accessToken: this.accessToken,
-      envId: this.envId
-    }));
-    return {
-      objects: (Array.isArray(page.objects) ? page.objects : []).map(item => ({
-        key: item.name,
-        size: Number(item.size || item.metadata?.size || 0),
-        uploaded: new Date(item.created_at || item.updated_at || Date.now()),
-        customMetadata: item.metadata || {}
-      })),
-      truncated: Boolean(page.hasNext),
-      cursor: page.nextCursor
-    };
-  }
-
-  async delete(key) {
-    try {
-      await this.retry(() => this.storage.deleteObject({ bucketId: this.bucketId, objectName: key, accessToken: this.accessToken, envId: this.envId }));
-    } catch (cause) {
-      if (String(cause?.code || '').includes('404') || /HTTP_404|not found/i.test(String(cause?.message))) return;
-      throw cause;
-    }
-  }
-
-  async retry(operation) {
-    let lastError;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        return await operation();
-      } catch (cause) {
-        lastError = cause;
-        if (attempt === 2) throw cause;
-        await new Promise(resolve => setTimeout(resolve, 250 * (attempt + 1)));
-      }
-    }
-    throw lastError || new Error('CloudBase Storage request failed.');
-  }
-}
-
 function compileSql(source, values = []) {
   let sql = source
     .replaceAll('instr(lower(title),lower(?)) > 0', 'strpos(lower(title),lower(?)) > 0')
@@ -335,7 +313,6 @@ function appendReturningId(sql) {
     : sql;
 }
 
-const integerColumns = new Set(['id', 'entry_id', 'version_number', 'position', 'count', 'imported_count', 'skipped_count', 'size']);
 function normalizeColumn(column, value) {
   if (value === null || value === undefined) return null;
   if (integerColumns.has(column) && typeof value === 'string' && /^-?\d+$/.test(value)) return Number(value);

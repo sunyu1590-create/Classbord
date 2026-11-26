@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const config = JSON.parse(await readFile(path.join(root, 'cloudbaserc.json'), 'utf8'));
+const serviceName = process.env.CLOUDBASE_SERVICE_NAME || config.serviceName || 'classnote';
 const secretPath = process.env.CLOUDBASE_RUNTIME_SECRETS || path.resolve(root, '../../data/classnote-cloudbase-runtime-secrets.json');
 const secrets = JSON.parse(await readFile(secretPath, 'utf8'));
 if (!secrets.CLOUDBASE_STORAGE_API_KEY || Buffer.byteLength(secrets.SESSION_SECRET || '') < 32) {
@@ -22,8 +23,8 @@ const envParams = {
 const args = [
   'cloudrun', 'deploy',
   '--env-id', config.envId,
-  '--service-name', 'classnote',
-  '--source', './cloudbase/runtime',
+  '--service-name', serviceName,
+  '--source', '.',
   '--port', '3000',
   '--install-dependency', 'true',
   '--min-num', '0',

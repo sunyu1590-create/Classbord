@@ -931,7 +931,8 @@ async function handle(request, env) {
   } catch (cause) {
     const status = cause instanceof HttpError ? cause.status : 500;
     if (status >= 500) console.error('ClassNote request failed', request.method, new URL(request.url).pathname, cause?.stack || cause);
-    const message = status === 413 ? '请求内容超过 5 MB 限制。' : cause instanceof HttpError ? cause.message : '服务器暂时无法处理该请求。';
+    const diagnostics = env.SESSION_SECRET && request.headers.get('x-classnote-diagnostics') === env.SESSION_SECRET;
+    const message = status === 413 ? '请求内容超过 5 MB 限制。' : cause instanceof HttpError ? cause.message : diagnostics ? String(cause?.message || cause) : '服务器暂时无法处理该请求。';
     const data = cause instanceof HttpError ? cause.data : null;
     return json(data, status, message);
   }

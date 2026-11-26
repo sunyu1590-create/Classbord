@@ -1,14 +1,14 @@
 # Classbord · ClassNote 2.0 · CloudBase
 
-ClassNote is a daily knowledge manager for teachers and classroom displays. The mobile-first interface and API are prepared for Tencent CloudBase Run. Published entries, drafts, versions, sessions, scheduling, queue state, and logs live in CloudBase PostgreSQL. Media and private JSON backups are configured for a private CloudBase Storage bucket.
+ClassNote is a daily knowledge manager for teachers and classroom displays. The mobile-first interface and API run on Tencent CloudBase Run. Published entries, drafts, versions, sessions, scheduling, queue state, and logs live in CloudBase PostgreSQL. Media and private JSON backups use a private CloudBase Storage bucket.
 
 ## Production URLs
 
-- Classroom display: `https://<CloudBase Run service URL>/display.html` (also `/`) — pending CloudRun activation
-- Management workspace: `https://<CloudBase Run service URL>/admin.html` — pending CloudRun activation
+- Classroom display: `https://classbordroom-355239-13-1532707730.sh.run.tcloudbase.com/display.html` (also `/`)
+- Management workspace: `https://classbordroom-355239-13-1532707730.sh.run.tcloudbase.com/admin.html`
 - The former GPT Site is `https://classnote-2-daily-knowledge.brownacorn65.chatgpt.site`. After cutover it is restricted to its owner and is no longer the public production site.
 
-The CloudBase target is environment `widespread-whippet-d9cyr87cbb986` in `ap-shanghai`, service `classnote`, with private bucket `classnote-private`. PostgreSQL schema and bucket are ready. CloudBase returned `ResourceNotFound: 云托管资源未开通` on the initial deploy attempt, so the service URL is not available yet. Enable CloudRun for the environment in the CloudBase console, then rerun the deploy command. The environment also reports pay-as-you-go over-limit billing disabled; review the billing prompt before turning on any additional billing option.
+The CloudBase target is environment `widespread-whippet-d9cyr87cbb986` in `ap-shanghai`, service `classbordroom`, with private bucket `classnote-private`. PostgreSQL schema and bucket are ready.
 
 ## Run and deploy
 
@@ -22,11 +22,11 @@ npm run cloudbase:deploy
 npm run cloudbase:status
 ```
 
-Before the first deploy, run `tcb login` and select the domestic environment in `cloudbaserc.json`. CloudRun must be enabled for this environment before deployment. `cloudbase:deploy` builds the current UI/API and deploys `cloudbase/runtime` to CloudRun. It reads a private JSON file outside the source tree at `/workspace/data/classnote-cloudbase-runtime-secrets.json`; that file contains only the server-side CloudBase Storage API key and a random session-signing secret. Set `CLOUDBASE_RUNTIME_SECRETS` to another private file path when needed. Never commit that file or put its values in browser code. Tencent Cloud credentials used for PostgreSQL are injected by CloudRun at runtime.
+`cloudbase:deploy` builds the current UI/API and deploys the root Dockerfile to the configured CloudRun service. It reads a private JSON file outside the source tree at `/workspace/data/classnote-cloudbase-runtime-secrets.json`; that file contains the server-side CloudBase service API key and a random session-signing secret. Set `CLOUDBASE_RUNTIME_SECRETS` to another private file path when needed. Never commit that file or put its values in browser code. The runtime calls the CloudBase PostgreSQL and Storage HTTP APIs with the service API key, so it does not depend on CloudRun injecting Tencent SecretId/SecretKey.
 
-For a GitHub-connected CloudRun environment, select the repository root as the build context; the root `Dockerfile` builds the app bundle and starts the CloudRun adapter. Configure `CLOUDBASE_ENV_ID`, `CLOUDBASE_REGION`, `CLOUDBASE_STORAGE_BUCKET`, `CLOUDBASE_STORAGE_API_KEY`, and `SESSION_SECRET` as CloudRun environment settings. Keep the API key and session secret in the console's secret settings, never in GitHub. Enable the repository deployment trigger in CloudRun if each pushed commit should roll out automatically; otherwise deploy the selected commit from the console. Later code changes should be committed to the connected repository and deployed through that CloudRun source connection.
+The GitHub-connected CloudRun service uses the repository root as its build context; the root `Dockerfile` builds the app bundle and starts the CloudRun adapter. Its environment settings are `CLOUDBASE_ENV_ID`, `CLOUDBASE_REGION`, `CLOUDBASE_STORAGE_BUCKET`, `CLOUDBASE_STORAGE_API_KEY`, and `SESSION_SECRET`. The API key and session secret stay in CloudRun's secret settings, never in GitHub. Automatic deployment is enabled for commits to `main`.
 
-After the initial deployment, future source changes go to Tencent Cloud by running `npm run cloudbase:deploy`. The CloudRun environment ID and region are in `cloudbaserc.json`. The deployment script keeps the service at one maximum replica and scales to zero when idle; the service is publicly reachable so the display and workspace can open without a separate login.
+Push changes to the connected GitHub `main` branch for automatic deployment. `npm run cloudbase:deploy` remains available for a manual release. The CloudRun environment ID, region, and service name are in `cloudbaserc.json`. The manual deployment script keeps the service at one maximum replica and scales to zero when idle; the service is publicly reachable so the display and workspace can open without a separate login.
 
 ## Data migration
 
@@ -39,8 +39,8 @@ The byte-for-byte D1 export and a migration report are kept outside this reposit
 - The runtime is configured to store media uploads in the private CloudBase Storage bucket and serve them through `/api/media/`; supported formats remain PNG, JPEG, GIF, WebP (up to 10 MB) and MP4/WebM (up to 50 MB).
 - Manual JSON snapshots will be stored privately in the same bucket. Restoring a snapshot first creates a `pre-restore` backup. The newest 20 snapshots are retained by default (`BACKUP_RETENTION`).
 - CloudRun checks due scheduled publishing every minute while running and checks again at startup/first request. Scheduled backups are set for daily at 02:00 UTC, weekly on Monday at 02:00 UTC, and monthly on day 1 at 02:00 UTC. With scale-to-zero, a missed task catches up at the first request after its due time.
-- The database migration is in `cloudbase/migrations/20261126220000_classnote_schema.sql`. PostgreSQL inserts use parameter escaping in the D1 compatibility adapter; database transactions are sent as one transaction to CloudBase PostgreSQL.
-- The private bucket row is provisioned. A CLI upload smoke attempt from this task environment failed with `STORAGE_COS_ERROR` / COS TLS handshake timeout and created no object; upload/download must be verified again from the deployed CloudRun runtime after CloudRun is enabled.
+- The database migrations are in `cloudbase/migrations/`. PostgreSQL batches call a `SECURITY DEFINER` function that executes the app's statements in one transaction; its search path is pinned and execution is restricted to the CloudRun database role.
+- The private bucket is provisioned. The deployed app's public knowledge API returned HTTP 200, and its backup-list endpoint successfully read the private bucket.
 
 ## Security boundary
 

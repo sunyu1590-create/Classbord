@@ -1,4 +1,8 @@
 {
   "envId": "widespread-whippet-d9cyr87cbb986",
-  "region": "ap-shanghai"
+  "region": "ap-shanghai",
+  "serviceName": "classbordroom",
+  "cloudrun": {
+    "name": "classbordroom"
+  }
 }
