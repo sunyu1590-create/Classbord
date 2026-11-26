@@ -1,43 +1,49 @@
-# ClassNote 2.0 · Site
+# ClassNote 2.0 · CloudBase
 
-ClassNote is a daily knowledge manager for teachers and classroom displays. This Site build keeps the same static HTML/CSS/JavaScript interface and moves the API to a Cloudflare Worker with D1 and R2 storage.
+ClassNote is a daily knowledge manager for teachers and classroom displays. The mobile-first interface and API are prepared for Tencent CloudBase Run. Published entries, drafts, versions, sessions, scheduling, queue state, and logs live in CloudBase PostgreSQL. Media and private JSON backups are configured for a private CloudBase Storage bucket.
 
-## Open the site
+## Production URLs
 
-- `/` and `/display.html` open the classroom display.
-- `/admin.html` opens the management workspace.
-- The current Site is public. There is no additional ClassNote login screen; anyone who can access the Site can manage its content. Restrict platform access if editing should be limited to a trusted group.
+- Classroom display: `https://<CloudBase Run service URL>/display.html` (also `/`) — pending CloudRun activation
+- Management workspace: `https://<CloudBase Run service URL>/admin.html` — pending CloudRun activation
+- The former GPT Site is `https://classnote-2-daily-knowledge.brownacorn65.chatgpt.site`. After cutover it is restricted to its owner and is no longer the public production site.
 
-## Hosting
+The CloudBase target is environment `widespread-whippet-d9cyr87cbb986` in `ap-shanghai`, service `classnote`, with private bucket `classnote-private`. PostgreSQL schema and bucket are ready. CloudBase returned `ResourceNotFound: 云托管资源未开通` on the initial deploy attempt, so the service URL is not available yet. Enable CloudRun for the environment in the CloudBase console, then rerun the deploy command. The environment also reports pay-as-you-go over-limit billing disabled; review the billing prompt before turning on any additional billing option.
 
-The tracked `.openai/hosting.json` declares the Site project ID and D1 (`DB`) and R2 (`BUCKET`) bindings. The deployment artifact is a Worker ES module at `dist/server/index.js`, with the local frontend assets embedded at build time. The D1 schema and Drizzle journal live in `drizzle/`; the build copies them to `dist/.openai/drizzle/`, where the Sites deployment workflow reads and applies them.
+## Run and deploy
 
-Set the `SESSION_SECRET` runtime variable in Sites to a stable random value of at least 32 bytes and mark it secret. The management API creates HttpOnly, Secure, SameSite Strict session cookies and checks a session-bound CSRF token on each write. The secret is never stored in this source tree. The Site also uses a Content Security Policy and does not render user supplied raw HTML.
-
-## Build and package
-
-Requires Node.js 20 or newer. No npm runtime dependencies are needed.
+Requires Node.js 20.19+ and the CloudBase CLI. The source is built as a native HTML/CSS/JavaScript bundle; CloudRun serves that bundle and the API on port 3000 (or the injected `PORT`).
 
 ```sh
 npm install
 npm run check
-npm test
-npm run package
-npm run dev
+npm run cloudbase:build
+npm run cloudbase:deploy
+npm run cloudbase:status
 ```
 
-`npm run build` embeds the files in `public/`, bundles official Lucide SVGs from the `lucide-static` build dependency, and emits `dist/server/index.js`, `dist/.openai/hosting.json`, and the D1 migration bundle. The Worker API adds optional bounded `limit`/`offset` parameters to existing admin entry and draft list routes; requests without pagination keep their previous response shape. `npm run package` creates `classnote-site.tar.gz` with the manifest, Worker output, and Drizzle migration source. `npm run dev` rebuilds first and serves the Worker with temporary local SQLite/R2 adapters for UI/API checks; it does not use hosted data. The source workflow pushes the tracked source; publishing uses the exact pushed commit and this artifact.
+Before the first deploy, run `tcb login` and select the domestic environment in `cloudbaserc.json`. CloudRun must be enabled for this environment before deployment. `cloudbase:deploy` builds the current UI/API and deploys `cloudbase/runtime` to CloudRun. It reads a private JSON file outside the source tree at `/workspace/data/classnote-cloudbase-runtime-secrets.json`; that file contains only the server-side CloudBase Storage API key and a random session-signing secret. Set `CLOUDBASE_RUNTIME_SECRETS` to another private file path when needed. Never commit that file or put its values in browser code. Tencent Cloud credentials used for PostgreSQL are injected by CloudRun at runtime.
 
-## Data, backups, and limits
+For a GitHub-connected CloudRun environment, select the repository root as the build context; the root `Dockerfile` builds the app bundle and starts the CloudRun adapter. Configure `CLOUDBASE_ENV_ID`, `CLOUDBASE_REGION`, `CLOUDBASE_STORAGE_BUCKET`, `CLOUDBASE_STORAGE_API_KEY`, and `SESSION_SECRET` as CloudRun environment settings. Keep the API key and session secret in the console's secret settings, never in GitHub. Enable the repository deployment trigger in CloudRun if each pushed commit should roll out automatically; otherwise deploy the selected commit from the console. Later code changes should be committed to the connected repository and deployed through that CloudRun source connection.
 
-- Published content, drafts, scheduled entries, versions, sessions, the display queue, and operation logs are stored in D1. Editor image and video uploads are stored privately in R2 and served through `/api/media/` URLs. Supported formats are PNG, JPEG, GIF, WebP (up to 10 MB) and MP4, WebM (up to 50 MB). Uploaded media remains in R2 if its Markdown reference is removed.
-- Scheduled entries are published on the first classroom `/api/knowledge` or `/api/queue` request after their due time. The display polls every five seconds while open. The Worker cron handler also publishes due entries if the host attaches a Cron Trigger; without traffic or an attached trigger, publication can be late. A same-date conflict remains visible under 待发布.
-- Manual JSON snapshots are stored in private R2. The workspace can list, download, and restore them. Restore creates a `pre-restore` snapshot first. By default, the newest 20 backups are retained; Sites can set `BACKUP_RETENTION` to change that count.
-- The Worker includes a scheduled backup handler for daily, weekly, and monthly Cloudflare Cron Trigger events. The Sites hosting manifest does not declare Cron Triggers, so scheduled backups are not active unless the host attaches those trigger expressions. Use the manual backup action until then.
-- The integrity screen checks D1 date, duplicate publication, and version-reference consistency. It does not expose D1's internal file-level SQLite `PRAGMA integrity_check`.
-- This Site deployment does not import a local `knowledge.json` or the local SQLite database automatically. Use the management workspace's JSON import after publishing if you need to bring in entries.
-- D1/R2 are hosted resources managed by Sites. Local `npm run build` does not connect to or modify production data.
+After the initial deployment, future source changes go to Tencent Cloud by running `npm run cloudbase:deploy`. The CloudRun environment ID and region are in `cloudbaserc.json`. The deployment script keeps the service at one maximum replica and scales to zero when idle; the service is publicly reachable so the display and workspace can open without a separate login.
+
+## Data migration
+
+The source of truth before cutover was the live GPT Site D1 database (`DB`). A final bounded read of all eight application tables found zero rows in `knowledge_entries`, `knowledge_versions`, `knowledge_drafts`, `admin_sessions`, `system_logs`, `migration_history`, `display_queue`, and `scheduled_entries`. There were no content records or sessions to copy. CloudBase PostgreSQL now has the compatible schema and a migration-history record for the source snapshot hash.
+
+The byte-for-byte D1 export and a migration report are kept outside this repository under `/workspace/data/migrations/` and `/workspace/data/reports/`. The migration report records the source project, table counts, target environment, and snapshot hash. No local SQLite database file was present in the workspace at cutover.
+
+## Storage and backups
+
+- The runtime is configured to store media uploads in the private CloudBase Storage bucket and serve them through `/api/media/`; supported formats remain PNG, JPEG, GIF, WebP (up to 10 MB) and MP4/WebM (up to 50 MB).
+- Manual JSON snapshots will be stored privately in the same bucket. Restoring a snapshot first creates a `pre-restore` backup. The newest 20 snapshots are retained by default (`BACKUP_RETENTION`).
+- CloudRun checks due scheduled publishing every minute while running and checks again at startup/first request. Scheduled backups are set for daily at 02:00 UTC, weekly on Monday at 02:00 UTC, and monthly on day 1 at 02:00 UTC. With scale-to-zero, a missed task catches up at the first request after its due time.
+- The database migration is in `cloudbase/migrations/20261126220000_classnote_schema.sql`. PostgreSQL inserts use parameter escaping in the D1 compatibility adapter; database transactions are sent as one transaction to CloudBase PostgreSQL.
+- The private bucket row is provisioned. A CLI upload smoke attempt from this task environment failed with `STORAGE_COS_ERROR` / COS TLS handshake timeout and created no object; upload/download must be verified again from the deployed CloudRun runtime after CloudRun is enabled.
 
 ## Security boundary
 
-There is no per-user ClassNote account or password. Platform Site access is the access boundary. The current public Site allows every visitor to create, edit, delete, import, and restore knowledge records.
+There is no per-user ClassNote login or password. Anyone who can reach the public management URL can manage content. Write requests still require a server-issued HttpOnly session and matching CSRF token, but that is request forgery protection, not user authorization. Keep the service on a trusted network or behind a controlled reverse proxy if the editor should be limited to teachers. CloudBase Storage is private, and its server API key and session secret are not shipped to the browser.
+
+The former GPT Site source is retained for reference but its public access is restricted. It is not the deployment target for future changes.

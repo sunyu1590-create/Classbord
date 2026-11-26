@@ -7,3 +7,4 @@ dist/
 node_modules/
 outputs/
 classnote-site.tar.gz
+cloudbase/runtime/worker.bundle.js

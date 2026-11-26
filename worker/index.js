@@ -371,7 +371,7 @@ async function createBackup(env, kind = 'manual') {
   const filename = `classnote-${Date.now()}-${randomToken(8)}.json`;
   await env.BUCKET.put(`backups/${filename}`, body, {
     httpMetadata: { contentType: 'application/json; charset=utf-8' },
-    customMetadata: { created_at: snapshot.created_at, kind }
+    customMetadata: { created_at: snapshot.created_at, kind, size: String(encoder.encode(body).length) }
   });
   await logAction(db, 'backup.create', filename, { kind, size: encoder.encode(body).length });
   await pruneBackups(env);
@@ -466,6 +466,7 @@ async function restoreSnapshot(db, snapshot) {
   for (let index = 0; index < historyStatements.length; index += 80) await db.batch(historyStatements.slice(index, index + 80));
 
   await logAction(db, 'backup.restore', null, { entries: entryRows.length, drafts: draftRows.length });
+  if (typeof db.resetSequences === 'function') await db.resetSequences();
   return { entries: entryRows.length, drafts: draftRows.length, integrity: 'ok' };
 }
 
@@ -876,15 +877,19 @@ async function routeApi(request, env, url) {
     return json({ integrity, foreign_key_violations: foreignKeyViolations, violations });
   }
   if (path === '/api/admin/status' && method === 'GET') {
-    const [published, drafts, trash, backupObjects] = await Promise.all([
+    const [published, drafts, trash, backupObjects, databaseSize] = await Promise.all([
       first(db, "SELECT COUNT(*) AS count FROM knowledge_entries WHERE status='published'"),
       first(db, 'SELECT COUNT(*) AS count FROM knowledge_drafts'),
       first(db, "SELECT COUNT(*) AS count FROM knowledge_entries WHERE status='trash'"),
-      env.BUCKET ? listBackupObjects(env) : Promise.resolve([])
+      env.BUCKET ? listBackupObjects(env) : Promise.resolve([]),
+      env.RUNTIME_PLATFORM ? first(db, 'SELECT pg_database_size(current_database()) AS size_bytes') : Promise.resolve(null)
     ]);
     return json({
-      node: 'Cloudflare Workers', uptime_seconds: null, database_size_bytes: null,
-      data_dir: '托管的私有 D1 / R2 存储', published_count: Number(published?.count || 0),
+      node: env.RUNTIME_PLATFORM || 'Cloudflare Workers',
+      uptime_seconds: typeof env.UPTIME_SECONDS === 'function' ? env.UPTIME_SECONDS() : null,
+      database_size_bytes: databaseSize ? Number(databaseSize.size_bytes || 0) : null,
+      data_dir: env.RUNTIME_PLATFORM ? '腾讯云 CloudBase PostgreSQL / 私有对象存储' : '托管的私有 D1 / R2 存储',
+      published_count: Number(published?.count || 0),
       draft_count: Number(drafts?.count || 0), trash_count: Number(trash?.count || 0),
       backup_retention: Math.max(1, Number.parseInt(env.BACKUP_RETENTION || '20', 10) || 20),
       backup_count: backupObjects.length, secure_cookie: true
@@ -942,10 +947,16 @@ export default {
       const cron = String(event?.cron || '');
       if (['0 2 * * *', '0 2 * * 1', '0 2 1 * *'].includes(cron)) {
         const kind = cron === '0 2 * * 1' ? 'weekly' : cron === '0 2 1 * *' ? 'monthly' : 'daily';
-        await createBackup(env, kind);
+        const today = dateToday();
+        const alreadyCreated = (await listBackupObjects(env)).some(object =>
+          object.customMetadata?.kind === kind && String(object.customMetadata?.created_at || '').slice(0, 10) === today
+        );
+        if (!alreadyCreated) await createBackup(env, kind);
       }
+      return true;
     } catch (cause) {
       console.error('ClassNote scheduled backup failed', cause?.stack || cause);
+      return false;
     }
   }
 };

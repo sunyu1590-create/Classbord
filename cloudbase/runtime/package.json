@@ -1,0 +1,15 @@
+{
+  "name": "classnote-cloudbase-runtime",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "@cloudbase/manager-node": "5.10.6"
+  }
+}

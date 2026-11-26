@@ -5,9 +5,12 @@
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
+    "cloudbase:build": "npm run build && node scripts/prepare-cloudbase.mjs",
+    "cloudbase:deploy": "npm run cloudbase:build && node scripts/deploy-cloudbase.mjs",
+    "cloudbase:status": "tcb cloudrun list --env-id widespread-whippet-d9cyr87cbb986 --json",
     "predev": "npm run build",
     "dev": "node scripts/dev.mjs",
-    "check": "node --check worker/index.js && node --check scripts/build.mjs && node --check scripts/dev.mjs && npm run build && node --check dist/server/index.js",
+    "check": "node --check worker/index.js && node --check cloudbase/runtime/index.js && node --check scripts/build.mjs && node --check scripts/dev.mjs && node --check scripts/prepare-cloudbase.mjs && node --check scripts/deploy-cloudbase.mjs && npm run build && node --check dist/server/index.js",
     "test": "npm run build && node --test",
     "package": "npm run check && tar -czf classnote-site.tar.gz -C . .openai dist drizzle"
   },

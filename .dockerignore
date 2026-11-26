@@ -1,0 +1,17 @@
+.git
+.openai
+.wrangler
+.sites-runtime
+dist
+node_modules
+outputs
+classnote-site.tar.gz
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+data
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
