@@ -1,5 +1,4 @@
 .git
-.openai
 .wrangler
 .sites-runtime
 dist
