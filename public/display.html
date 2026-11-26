@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0c0f14">
+  <meta name="theme-color" content="#f5f5f7">
   <title>ClassNote · 教室大屏</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/assets/styles.css">
@@ -40,6 +40,7 @@
       <label class="interval-control"><span class="sr-only">自动播放间隔</span><select id="interval-select"><option value="5">5 秒</option><option value="8" selected>8 秒</option><option value="12">12 秒</option><option value="20">20 秒</option></select></label>
     </div>
     <div class="footer-meta">
+      <span class="queue-progress" id="queue-progress" aria-live="polite" hidden></span>
       <div class="sync-state" id="sync-state"><span class="sync-dot"></span><span id="sync-text">连接中</span></div>
       <div class="font-controls" aria-label="底栏字号">
         <button class="text-button" id="font-down" type="button" aria-label="减小底栏字号">A−</button>

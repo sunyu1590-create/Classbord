@@ -21,7 +21,7 @@ function responseHeaders(extra = {}) {
     'Referrer-Policy': 'strict-origin-when-cross-origin',
     'X-Frame-Options': 'DENY',
     'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
-    'Content-Security-Policy': "default-src 'self'; base-uri 'self'; connect-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'; img-src 'self' data:; object-src 'none'; script-src 'self'; style-src 'self'",
+    'Content-Security-Policy': "default-src 'self'; base-uri 'self'; connect-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'; img-src 'self' data:; media-src 'self'; object-src 'none'; script-src 'self'; style-src 'self'",
     ...extra
   });
 }
@@ -179,6 +179,38 @@ async function readJson(request) {
   return parsed;
 }
 
+async function readMedia(request, maxBytes) {
+  const length = Number(request.headers.get('Content-Length') || 0);
+  if (length > maxBytes) error(413, '媒体文件过大。');
+  if (!request.body) error(400, '请选择媒体文件。');
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) { await reader.cancel(); error(413, '媒体文件过大。'); }
+    chunks.push(value);
+  }
+  if (!total) error(400, '媒体文件为空。');
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  return bytes;
+}
+
+function mediaType(bytes, declared) {
+  const ascii = (start, end) => String.fromCharCode(...bytes.slice(start, end));
+  if (declared === 'image/png' && bytes[0] === 137 && ascii(1, 4) === 'PNG') return ['image', 'image/png'];
+  if (declared === 'image/jpeg' && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return ['image', 'image/jpeg'];
+  if (declared === 'image/gif' && (ascii(0, 6) === 'GIF87a' || ascii(0, 6) === 'GIF89a')) return ['image', 'image/gif'];
+  if (declared === 'image/webp' && ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return ['image', 'image/webp'];
+  if (declared === 'video/mp4' && ascii(4, 8) === 'ftyp') return ['video', 'video/mp4'];
+  if (declared === 'video/webm' && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return ['video', 'video/webm'];
+  error(400, '仅支持 PNG、JPEG、GIF、WebP、MP4 和 WebM 文件。');
+}
+
 function isValidDate(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const [year, month, day] = value.split('-').map(Number);
@@ -288,6 +320,26 @@ async function addEntry(db, value, changeType = 'create', origin = 'native') {
   return first(db, 'SELECT id,date,title,content,source,created_at,updated_at FROM knowledge_entries WHERE id=?', id);
 }
 
+async function publishDue(db) {
+  const due = await all(db, "SELECT id,date,title,content FROM scheduled_entries WHERE status='pending' AND publish_at<=? ORDER BY publish_at,id LIMIT 20", timestamp());
+  for (const item of due) {
+    const claim = await run(db, "UPDATE scheduled_entries SET status='publishing',updated_at=? WHERE id=? AND status='pending'", timestamp(), item.id);
+    if (!claim?.meta?.changes) continue;
+    try {
+      await addEntry(db, item, 'scheduled', 'schedule');
+      await run(db, "UPDATE scheduled_entries SET status='published',updated_at=? WHERE id=?", timestamp(), item.id);
+    } catch (cause) {
+      if (cause instanceof HttpError && cause.status === 409) {
+        await run(db, "UPDATE scheduled_entries SET status='conflict',updated_at=? WHERE id=?", timestamp(), item.id);
+        await logAction(db, 'schedule.conflict', item.id, { date: item.date });
+      } else {
+        await run(db, "UPDATE scheduled_entries SET status='pending',updated_at=? WHERE id=?", timestamp(), item.id);
+        throw cause;
+      }
+    }
+  }
+}
+
 async function createBackup(env, kind = 'manual') {
   if (!env.BUCKET) error(503, '备份存储尚未连接。');
   const db = getDb(env);
@@ -297,6 +349,7 @@ async function createBackup(env, kind = 'manual') {
     kind,
     entries: await all(db, 'SELECT * FROM knowledge_entries ORDER BY id'),
     display_queue: await all(db, 'SELECT * FROM display_queue ORDER BY position'),
+    scheduled_entries: await all(db, 'SELECT * FROM scheduled_entries ORDER BY id'),
     versions: await all(db, 'SELECT * FROM knowledge_versions ORDER BY id'),
     drafts: await all(db, 'SELECT * FROM knowledge_drafts ORDER BY id'),
     logs: await all(db, 'SELECT * FROM system_logs ORDER BY id'),
@@ -351,7 +404,7 @@ async function restoreSnapshot(db, snapshot) {
     error(400, '备份格式不受支持或文件已损坏。');
   }
   const statements = [
-    db.prepare('DELETE FROM display_queue'), db.prepare('DELETE FROM knowledge_versions'), db.prepare('DELETE FROM knowledge_entries'),
+    db.prepare('DELETE FROM display_queue'), db.prepare('DELETE FROM scheduled_entries'), db.prepare('DELETE FROM knowledge_versions'), db.prepare('DELETE FROM knowledge_entries'),
     db.prepare('DELETE FROM knowledge_drafts'), db.prepare('DELETE FROM system_logs'),
     db.prepare('DELETE FROM migration_history')
   ];
@@ -379,6 +432,14 @@ async function restoreSnapshot(db, snapshot) {
   const draftStatements = draftRows.map(row => db.prepare(`INSERT INTO knowledge_drafts(id,date,title,content,updated_at)
     VALUES(?,?,?,?,?)`).bind(Number(row.id) || null, row.date, row.title, row.content, String(row.updated_at || timestamp())));
   for (let index = 0; index < draftStatements.length; index += 80) await db.batch(draftStatements.slice(index, index + 80));
+
+  const scheduledRows = (Array.isArray(snapshot.scheduled_entries) ? snapshot.scheduled_entries : []).filter(row =>
+    row && isValidDate(row.date) && typeof row.title === 'string' && typeof row.content === 'string' &&
+    ['pending', 'published', 'conflict'].includes(row.status) && Number.isFinite(Date.parse(row.publish_at)));
+  for (let index = 0; index < scheduledRows.length; index += 80) {
+    await db.batch(scheduledRows.slice(index, index + 80).map(row => db.prepare(`INSERT INTO scheduled_entries(id,date,title,content,publish_at,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`)
+      .bind(Number(row.id) || null, row.date, row.title, row.content, row.publish_at, row.status, row.created_at || timestamp(), row.updated_at || timestamp())));
+  }
 
   const logRows = (snapshot.logs || []).filter(row => row && typeof row.action === 'string');
   const logStatements = logRows.map(row => db.prepare('INSERT INTO system_logs(id,action,target,details,created_at) VALUES(?,?,?,?,?)')
@@ -430,10 +491,37 @@ async function routeApi(request, env, url) {
   const path = url.pathname;
   const method = request.method.toUpperCase();
 
+  const publicMedia = path.match(/^\/api\/media\/(image|video)\/([A-Za-z0-9_-]{20,80})$/);
+  if (publicMedia && (method === 'GET' || method === 'HEAD')) {
+    const object = await env.BUCKET?.get(`media/${publicMedia[1]}/${publicMedia[2]}`);
+    if (!object) error(404, '找不到媒体文件。');
+    const type = object.httpMetadata?.contentType || object.customMetadata?.type;
+    if (!type || !type.startsWith(`${publicMedia[1]}/`)) error(404, '找不到媒体文件。');
+    const headers = responseHeaders({ 'Content-Type': type, 'Cache-Control': 'public, max-age=31536000, immutable', 'Accept-Ranges': 'bytes' });
+    const range = request.headers.get('Range');
+    if (range && method === 'GET') {
+      const match = range.match(/^bytes=(\d*)-(\d*)$/);
+      if (!match) error(416, '媒体范围无效。');
+      const size = Number(object.size);
+      const suffix = !match[1] && match[2] ? Number(match[2]) : null;
+      const start = suffix !== null ? Math.max(0, size - suffix) : Number(match[1] || 0);
+      const end = match[1] && match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
+      if (start > end || start >= size) error(416, '媒体范围无效。');
+      const bytes = new Uint8Array(await object.arrayBuffer());
+      headers.set('Content-Range', `bytes ${start}-${end}/${size}`);
+      headers.set('Content-Length', String(end - start + 1));
+      return new Response(bytes.slice(start, end + 1), { status: 206, headers });
+    }
+    headers.set('Content-Length', String(object.size));
+    return new Response(method === 'HEAD' ? null : object.body, { headers });
+  }
+
   if (path === '/api/queue' && method === 'GET') {
+    await publishDue(db);
     return json(await all(db, `SELECT e.id,e.date,e.title,e.content,e.source,e.created_at,e.updated_at FROM display_queue q JOIN knowledge_entries e ON e.id=q.entry_id WHERE e.status='published' ORDER BY q.position`));
   }
   if (path === '/api/knowledge' && method === 'GET') {
+    await publishDue(db);
     return json(await all(db, "SELECT id,date,title,content,source,created_at,updated_at FROM knowledge_entries WHERE status='published' ORDER BY date DESC,id DESC"));
   }
   const publicEntry = path.match(/^\/api\/knowledge\/([^/]+)$/);
@@ -454,6 +542,63 @@ async function routeApi(request, env, url) {
 
   let session = null;
   if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) session = await requireCsrf(request, db, env);
+
+  if (path === '/api/admin/media' && method === 'POST') {
+    if (!env.BUCKET) error(503, '媒体存储尚未连接。');
+    const declared = (request.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
+    const max = declared.startsWith('image/') ? 10 * 1024 * 1024 : 50 * 1024 * 1024;
+    const bytes = await readMedia(request, max);
+    const [kind, type] = mediaType(bytes, declared);
+    const id = randomToken(24);
+    await env.BUCKET.put(`media/${kind}/${id}`, bytes, { httpMetadata: { contentType: type }, customMetadata: { type } });
+    await logAction(db, 'media.upload', id, { kind, bytes: bytes.length });
+    return json({ url: `/api/media/${kind}/${id}`, kind, bytes: bytes.length }, 201, '媒体已上传。');
+  }
+
+  if (path === '/api/admin/scheduled' && method === 'GET') {
+    return json(await all(db, "SELECT id,date,title,content,publish_at,status,created_at,updated_at FROM scheduled_entries WHERE status IN ('pending','conflict') ORDER BY publish_at,id"));
+  }
+  if (path === '/api/admin/scheduled' && method === 'POST') {
+    const body = await readJson(request);
+    const value = validateEntry(body, true);
+    if (typeof body.publish_at !== 'string' || !Number.isFinite(Date.parse(body.publish_at)) ||
+      new Date(body.publish_at).toISOString() !== body.publish_at || body.publish_at <= timestamp()) error(400, '请选择未来的发布时间。');
+    const duplicate = await duplicateForDate(db, value.date);
+    if (duplicate) error(409, '该日期已有正式知识点，请打开原条目编辑。', { existing_entry: duplicate, edit_path: `/admin.html?edit=${duplicate.id}` });
+    const occupied = await first(db, "SELECT id FROM scheduled_entries WHERE date=? AND status IN ('pending','publishing')", value.date);
+    if (occupied) error(409, '该日期已有待发布知识点。');
+    const now = timestamp();
+    const result = await run(db, "INSERT INTO scheduled_entries(date,title,content,publish_at,status,created_at,updated_at) VALUES(?,?,?,?,'pending',?,?)", value.date, value.title, value.content, body.publish_at, now, now);
+    await logAction(db, 'schedule.create', result.meta.last_row_id, { date: value.date, publish_at: body.publish_at });
+    return json({ id: Number(result.meta.last_row_id), ...value, publish_at: body.publish_at, status: 'pending' }, 201, '已设置定时发布。');
+  }
+  const scheduledRecord = path.match(/^\/api\/admin\/scheduled\/(\d+)$/);
+  if (scheduledRecord) {
+    const id = validId(scheduledRecord[1]);
+    const record = await first(db, 'SELECT * FROM scheduled_entries WHERE id=?', id);
+    if (!record) error(404, '找不到定时知识点。');
+    if (method === 'GET') return json(record);
+    if (method === 'DELETE') {
+      if (record.status !== 'pending' && record.status !== 'conflict') error(409, '该知识点已发布，无法取消。');
+      await run(db, 'DELETE FROM scheduled_entries WHERE id=?', id);
+      await logAction(db, 'schedule.cancel', id, { date: record.date });
+      return json({ id }, 200, '已取消定时发布。');
+    }
+    if (method === 'PUT') {
+      if (record.status !== 'pending' && record.status !== 'conflict') error(409, '该知识点已发布，无法修改。');
+      const body = await readJson(request);
+      const value = validateEntry(body, true);
+      if (typeof body.publish_at !== 'string' || !Number.isFinite(Date.parse(body.publish_at)) ||
+        new Date(body.publish_at).toISOString() !== body.publish_at || body.publish_at <= timestamp()) error(400, '请选择未来的发布时间。');
+      const duplicate = await duplicateForDate(db, value.date);
+      if (duplicate) error(409, '该日期已有正式知识点，请打开原条目编辑。', { existing_entry: duplicate });
+      const occupied = await first(db, "SELECT id FROM scheduled_entries WHERE date=? AND id<>? AND status IN ('pending','publishing')", value.date, id);
+      if (occupied) error(409, '该日期已有待发布知识点。');
+      await run(db, "UPDATE scheduled_entries SET date=?,title=?,content=?,publish_at=?,status='pending',updated_at=? WHERE id=?", value.date, value.title, value.content, body.publish_at, timestamp(), id);
+      await logAction(db, 'schedule.update', id, { date: value.date, publish_at: body.publish_at });
+      return json({ id, ...value, publish_at: body.publish_at, status: 'pending' }, 200, '定时发布已更新。');
+    }
+  }
 
   if (path === '/api/admin/queue' && method === 'GET') {
     return json(await all(db, `SELECT e.id,e.date,e.title,e.content FROM display_queue q JOIN knowledge_entries e ON e.id=q.entry_id WHERE e.status='published' ORDER BY q.position`));
@@ -779,9 +924,12 @@ export default {
     // A Cloudflare Cron Trigger can call daily, weekly, and monthly snapshots.
     // The hosting service must attach the corresponding cron expressions for this handler to run.
     try {
+      await publishDue(getDb(env));
       const cron = String(event?.cron || '');
-      const kind = cron === '0 2 * * 1' ? 'weekly' : cron === '0 2 1 * *' ? 'monthly' : 'daily';
-      await createBackup(env, kind);
+      if (['0 2 * * *', '0 2 * * 1', '0 2 1 * *'].includes(cron)) {
+        const kind = cron === '0 2 * * 1' ? 'weekly' : cron === '0 2 1 * *' ? 'monthly' : 'daily';
+        await createBackup(env, kind);
+      }
     } catch (cause) {
       console.error('ClassNote scheduled backup failed', cause?.stack || cause);
     }

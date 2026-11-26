@@ -3,7 +3,15 @@
   const $ = selector => document.querySelector(selector);
   const $$ = selector => [...document.querySelectorAll(selector)];
   const markdown = window.markdownit({ html: false, linkify: false, breaks: true, typographer: false });
-  markdown.disable('image');
+  const renderMedia = container => {
+    for (const link of container.querySelectorAll('a[href]')) {
+      const href = link.getAttribute('href');
+      if (!/^\/api\/media\/video\/[A-Za-z0-9_-]{20,80}$/.test(href || '')) continue;
+      const video = document.createElement('video'); video.controls = true; video.preload = 'metadata'; video.src = href;
+      video.setAttribute('aria-label', link.textContent || '视频'); link.replaceWith(video);
+    }
+    for (const image of container.querySelectorAll('img')) image.loading = 'lazy';
+  };
   const defaultLinkOpen = markdown.renderer.rules.link_open || ((tokens, index, options, env, self) => self.renderToken(tokens, index, options));
   markdown.renderer.rules.link_open = (tokens, index, options, env, self) => {
     tokens[index].attrSet('target', '_blank');
@@ -12,12 +20,13 @@
   };
   const headings = {
     dashboard: ['OVERVIEW', '仪表板'], library: ['KNOWLEDGE BASE', '知识库'],
-    queue: ['DISPLAY QUEUE', '展示队列'], editor: ['EDITOR', '编辑器'], trash: ['RECYCLE BIN', '回收站'], settings: ['SYSTEM', '系统设置']
+    queue: ['', '展示队列'], scheduled: ['', '待发布'], editor: ['', '编辑器'], trash: ['', '回收站'], settings: ['', '设置']
   };
   let csrfToken = '';
   let libraryMode = 'published';
   let calendarMonth = new Date().toISOString().slice(0, 7);
   let editorPublished = false;
+  let scheduledId = null;
   let autosaveTimer = 0;
   let pendingAutosave = Promise.resolve();
   let searchTimer = 0;
@@ -66,7 +75,7 @@
     const headers = new Headers(options.headers || {});
     headers.set('Accept', 'application/json');
     let body = options.body;
-    if (body !== undefined && !(body instanceof FormData) && typeof body !== 'string') {
+    if (body !== undefined && !(body instanceof FormData) && !(body instanceof Blob) && typeof body !== 'string') {
       headers.set('Content-Type', 'application/json'); body = JSON.stringify(body);
     }
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) headers.set('X-CSRF-Token', csrfToken);
@@ -88,6 +97,7 @@
     if (view === 'dashboard') loadDashboard();
     if (view === 'library') loadLibrary();
     if (view === 'queue') loadQueue();
+    if (view === 'scheduled') loadScheduled();
     if (view === 'trash') loadTrash();
     if (view === 'settings') loadSettings();
   }
@@ -158,8 +168,14 @@
       const row = element('article', 'entry-row');
       row.append(element('time', 'entry-date', formatDate(entry.date)));
       const summary = element('div', 'entry-summary'); summary.tabIndex = 0; summary.setAttribute('role', 'button');
-      summary.append(element('h3', '', entry.title || (isDraft ? '未命名草稿' : '无标题知识点')));
-      summary.append(element('p', '', previewText(entry.content) || (isDraft ? '还没有正文内容' : '')));
+      const title = element('h3', '', entry.title || (isDraft ? '未命名草稿' : '无标题知识点'));
+      const term = $('#library-search').value.trim();
+      const plain = previewText(entry.content);
+      const match = term ? plain.toLocaleLowerCase().indexOf(term.toLocaleLowerCase()) : -1;
+      const excerptText = match > 65 ? `…${plain.slice(Math.max(0, match - 28))}` : plain;
+      const excerpt = element('p', '', excerptText || (isDraft ? '还没有正文内容' : ''));
+      if (term) { highlight(title, term); highlight(excerpt, term); }
+      summary.append(title, excerpt);
       summary.addEventListener('click', () => isDraft ? openDraft(entry.date) : openEditor(entry.id));
       summary.addEventListener('keydown', event => { if (event.key === 'Enter') isDraft ? openDraft(entry.date) : openEditor(entry.id); });
       row.append(summary);
@@ -182,6 +198,14 @@
     list.replaceChildren(fragment);
   }
 
+  function highlight(node, term) {
+    const source = node.textContent;
+    const position = source.toLocaleLowerCase().indexOf(term.toLocaleLowerCase());
+    if (position < 0) return;
+    const mark = element('mark', '', source.slice(position, position + term.length));
+    node.replaceChildren(document.createTextNode(source.slice(0, position)), mark, document.createTextNode(source.slice(position + term.length)));
+  }
+
   async function saveQueue(ids) {
     await api('/api/admin/queue', { method: 'PUT', body: { ids } });
     await loadQueue();
@@ -195,7 +219,19 @@
       if (!queue.length) { list.append(element('p', 'muted-copy', '队列为空。请在知识库中添加知识点。')); return; }
       queue.forEach((entry, index) => {
         const row = element('article', 'entry-row');
-        row.append(element('time', 'entry-date', formatDate(entry.date)));
+        row.draggable = true; row.dataset.id = String(entry.id);
+        row.append(element('time', 'entry-date', `${index + 1} · ${formatDate(entry.date)}`));
+        row.addEventListener('dragstart', event => { event.dataTransfer.setData('text/plain', String(entry.id)); event.dataTransfer.effectAllowed = 'move'; });
+        row.addEventListener('dragover', event => { event.preventDefault(); row.classList.add('is-drag-over'); });
+        row.addEventListener('dragleave', () => row.classList.remove('is-drag-over'));
+        row.addEventListener('drop', async event => {
+          event.preventDefault(); row.classList.remove('is-drag-over');
+          const source = Number(event.dataTransfer.getData('text/plain'));
+          const ids = queue.map(item => item.id); const from = ids.indexOf(source);
+          if (from < 0 || from === index) return;
+          ids.splice(from, 1); ids.splice(index, 0, source);
+          try { await saveQueue(ids); } catch (error) { toast(error.message, 'error'); }
+        });
         const summary = element('div', 'entry-summary');
         summary.append(element('h3', '', entry.title || '无标题知识点'), element('p', '', previewText(entry.content)));
         const actions = element('div', 'entry-actions');
@@ -217,6 +253,40 @@
     try { await saveQueue([]); toast('展示队列已清空。'); } catch (error) { toast(error.message, 'error'); }
   });
 
+  async function loadScheduled() {
+    const list = $('#scheduled-list'); list.replaceChildren(element('p', 'muted-copy', '正在载入…'));
+    try {
+      const entries = await api('/api/admin/scheduled'); list.replaceChildren();
+      if (!entries.length) { list.append(element('p', 'muted-copy', '没有待发布的知识点。')); return; }
+      for (const entry of entries) {
+        const row = element('article', 'entry-row');
+        row.append(element('time', 'entry-date', formatTime(entry.publish_at)));
+        const summary = element('div', 'entry-summary');
+        summary.append(element('h3', '', entry.title || '无标题知识点'), element('p', '', `${entry.date} · ${entry.status === 'conflict' ? '日期冲突' : previewText(entry.content)}`));
+        const actions = element('div', 'entry-actions');
+        actions.append(actionButton('编辑', () => openScheduled(entry.id)), actionButton('取消', async () => {
+          if (!window.confirm('取消定时发布？')) return;
+          try { await api(`/api/admin/scheduled/${entry.id}`, { method: 'DELETE' }); await loadScheduled(); toast('已取消。'); }
+          catch (error) { toast(error.message, 'error'); }
+        }, 'button button-danger'));
+        row.append(summary, actions); list.append(row);
+      }
+    } catch (error) { list.replaceChildren(); toast(error.message, 'error'); }
+  }
+
+  async function openScheduled(id) {
+    try {
+      const entry = await api(`/api/admin/scheduled/${id}`);
+      await openEditor(); scheduledId = id;
+      const form = $('#editor-form'); form.elements.date.value = entry.date; form.elements.title.value = entry.title;
+      form.elements.content.value = entry.content; editorPublished = true;
+      $('#publish-at').value = new Date(entry.publish_at).toLocaleString('sv-SE', { hour12: false }).replace(' ', 'T').slice(0, 16);
+      $('#editor-heading').textContent = entry.title || '定时知识点'; $('#editor-state').textContent = '待发布';
+      $('#save-draft').hidden = true; $('#autosave-state').textContent = formatTime(entry.publish_at);
+      updatePreview();
+    } catch (error) { toast(error.message, 'error'); }
+  }
+
   function actionButton(label, callback, className = 'button button-secondary') {
     const button = element('button', className, label); button.type = 'button'; button.addEventListener('click', callback); return button;
   }
@@ -229,6 +299,7 @@
 
   async function openEditor(id = null, showVersions = false) {
     const form = $('#editor-form'); form.reset(); form.elements.id.value = '';
+    scheduledId = null; $('#publish-at').value = '';
     form.elements.date.value = localDate(); form.elements.title.value = ''; form.elements.content.value = '';
     editorPublished = false; lastEditorDate = form.elements.date.value;
     $('#save-draft').hidden = false; $('#publish-entry').textContent = '发布';
@@ -260,6 +331,7 @@
 
   async function openDraft(date) {
     const form = $('#editor-form'); form.reset(); form.elements.id.value = '';
+    scheduledId = null; $('#publish-at').value = '';
     editorPublished = false; lastEditorDate = date;
     $('#save-draft').hidden = false; $('#publish-entry').textContent = '发布';
     form.elements.date.value = date;
@@ -286,7 +358,7 @@
     const content = $('#editor-form').elements.content.value;
     const preview = $('#markdown-preview');
     if (!content.trim()) { preview.replaceChildren(element('p', 'preview-placeholder', '输入内容后将在这里显示预览。')); }
-    else preview.innerHTML = markdown.render(content);
+    else { preview.innerHTML = markdown.render(content); renderMedia(preview); }
     $('#word-count').textContent = `${content.length} / 100000`;
   }
 
@@ -313,6 +385,7 @@
       const result = id
         ? await api(`/api/admin/entries/${id}`, { method: 'PUT', body: values })
         : await api('/api/admin/entries', { method: 'POST', body: values });
+      if (scheduledId) await api(`/api/admin/scheduled/${scheduledId}`, { method: 'DELETE' });
       await api(`/api/admin/drafts/${values.date}`, { method: 'DELETE' }).catch(() => {});
       const undo = id && result.changed ? { label: '撤销', run: async () => {
         try {
@@ -330,6 +403,38 @@
       if (error.status === 409) showConflict(error);
       else toast(error.message, 'error');
     }
+  }
+
+  async function scheduleCurrent() {
+    if (editorPublished && !scheduledId) { toast('已发布内容可保存新版本。', 'info'); return; }
+    const local = $('#publish-at').value;
+    if (!local || !Number.isFinite(new Date(local).getTime())) { toast('请选择发布时间。', 'error'); return; }
+    window.clearTimeout(autosaveTimer); await pendingAutosave;
+    const values = { ...draftValues(), publish_at: new Date(local).toISOString() };
+    try {
+      const saved = await api(scheduledId ? `/api/admin/scheduled/${scheduledId}` : '/api/admin/scheduled', {
+        method: scheduledId ? 'PUT' : 'POST', body: values
+      });
+      await api(`/api/admin/drafts/${values.date}`, { method: 'DELETE' }).catch(() => {});
+      toast('已设置定时发布。'); switchView('scheduled');
+      return saved;
+    } catch (error) { if (error.status === 409) showConflict(error); else toast(error.message, 'error'); }
+  }
+
+  async function uploadMedia(file) {
+    if (!file) return;
+    const kind = file.type.startsWith('image/') ? 'image' : 'video';
+    const button = $(kind === 'image' ? '#add-image' : '#add-video');
+    button.disabled = true;
+    try {
+      const data = await api('/api/admin/media', { method: 'POST', headers: { 'Content-Type': file.type }, body: file });
+      const textarea = $('#editor-form').elements.content;
+      const label = file.name.replace(/[\[\]\\]/g, '').slice(0, 80) || (kind === 'image' ? '图片' : '视频');
+      const snippet = kind === 'image' ? `![${label}](${data.url})` : `[${label}](${data.url})`;
+      textarea.setRangeText(`${textarea.value && !textarea.value.endsWith('\n') ? '\n' : ''}${snippet}\n`, textarea.selectionStart, textarea.selectionEnd, 'end');
+      textarea.dispatchEvent(new Event('input', { bubbles: true })); textarea.focus(); toast('媒体已插入。');
+    } catch (error) { toast(error.message, 'error'); }
+    finally { button.disabled = false; }
   }
 
   async function loadVersions(id) {
@@ -582,6 +687,12 @@
     const { date, title, content } = draftValues(); saveDraft(date, title, content);
   });
   $('#publish-entry').addEventListener('click', publishCurrent);
+  $('#schedule-entry').addEventListener('click', scheduleCurrent);
+  $('[data-new-schedule]').addEventListener('click', () => openEditor());
+  $('#add-image').addEventListener('click', () => $('#image-file').click());
+  $('#add-video').addEventListener('click', () => $('#video-file').click());
+  $('#image-file').addEventListener('change', event => { uploadMedia(event.target.files?.[0]); event.target.value = ''; });
+  $('#video-file').addEventListener('change', event => { uploadMedia(event.target.files?.[0]); event.target.value = ''; });
   $('#refresh-logs').addEventListener('click', async () => { try { renderLogs(await api('/api/admin/logs')); } catch (error) { toast(error.message, 'error'); } });
   $('#create-backup').addEventListener('click', async () => {
     const button = $('#create-backup'); button.disabled = true;

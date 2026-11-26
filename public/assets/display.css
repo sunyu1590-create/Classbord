@@ -98,3 +98,18 @@
 @media (prefers-reduced-motion: reduce) {
   .note-card, .note-card-inner, .history-item, .switch, .switch::after { transition: none !important; }
 }
+
+.clock-separator { color: var(--line-strong); }
+.note-title.is-untitled { color: var(--muted); }
+.note-markdown { color: var(--text-2); }
+.note-markdown blockquote { color: var(--muted); }
+.note-markdown code { color: var(--blue-hi); background: var(--surface-2); border-color: var(--line); }
+.note-markdown pre { background: var(--surface-2); }
+.note-markdown a { color: var(--blue-hi); }
+.note-markdown img, .note-markdown video { display: block; max-width: 100%; max-height: min(48vh, 520px); margin: .6em 0; border-radius: 10px; object-fit: contain; }
+.note-markdown video { width: min(100%, 880px); background: #000; }
+.note-footer .meta-divider { color: var(--line-strong); }
+.history-list { scrollbar-color: var(--line-strong) transparent; }
+.switch { background: var(--surface-3); }
+.switch::after { background: var(--muted); }
+.queue-progress { color: var(--muted); font: .9em var(--mono); white-space: nowrap; }

@@ -6,7 +6,7 @@ ClassNote is a daily knowledge manager for teachers and classroom displays. This
 
 - `/` and `/display.html` open the classroom display.
 - `/admin.html` opens the management workspace.
-- The Site is private by default. Site visitors do not see an additional ClassNote login screen; anyone who can access the Site can manage its content. Keep the Site private or limit access to a trusted group.
+- The current Site is public. There is no additional ClassNote login screen; anyone who can access the Site can manage its content. Restrict platform access if editing should be limited to a trusted group.
 
 ## Hosting
 
@@ -30,7 +30,8 @@ npm run dev
 
 ## Data, backups, and limits
 
-- Published content, drafts, versions, sessions, and operation logs are stored in D1.
+- Published content, drafts, scheduled entries, versions, sessions, the display queue, and operation logs are stored in D1. Editor image and video uploads are stored privately in R2 and served through `/api/media/` URLs. Supported formats are PNG, JPEG, GIF, WebP (up to 10 MB) and MP4, WebM (up to 50 MB). Uploaded media remains in R2 if its Markdown reference is removed.
+- Scheduled entries are published on the first classroom `/api/knowledge` or `/api/queue` request after their due time. The display polls every five seconds while open. The Worker cron handler also publishes due entries if the host attaches a Cron Trigger; without traffic or an attached trigger, publication can be late. A same-date conflict remains visible under 待发布.
 - Manual JSON snapshots are stored in private R2. The workspace can list, download, and restore them. Restore creates a `pre-restore` snapshot first. By default, the newest 20 backups are retained; Sites can set `BACKUP_RETENTION` to change that count.
 - The Worker includes a scheduled backup handler for daily, weekly, and monthly Cloudflare Cron Trigger events. The Sites hosting manifest does not declare Cron Triggers, so scheduled backups are not active unless the host attaches those trigger expressions. Use the manual backup action until then.
 - The integrity screen checks D1 date, duplicate publication, and version-reference consistency. It does not expose D1's internal file-level SQLite `PRAGMA integrity_check`.
@@ -39,4 +40,4 @@ npm run dev
 
 ## Security boundary
 
-There is no per-user ClassNote account or password. Platform Site access is the access boundary. Do not make this Site public unless you intend every visitor to be able to create, edit, delete, import, and restore knowledge records.
+There is no per-user ClassNote account or password. Platform Site access is the access boundary. The current public Site allows every visitor to create, edit, delete, import, and restore knowledge records.

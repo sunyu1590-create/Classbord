@@ -34,14 +34,14 @@ function makeR2() {
   const objects = new Map();
   return {
     async put(key, body, options = {}) {
-      const text = String(body);
-      objects.set(key, { body: text, metadata: options.customMetadata || {}, uploaded: new Date(), size: Buffer.byteLength(text) });
+      const bytes = body instanceof Uint8Array ? body : new TextEncoder().encode(String(body));
+      objects.set(key, { bytes, metadata: options.customMetadata || {}, httpMetadata: options.httpMetadata || {}, uploaded: new Date(), size: bytes.byteLength });
     },
     async get(key) {
       const object = objects.get(key);
       if (!object) return null;
-      const bytes = new TextEncoder().encode(object.body);
-      return { body: new Response(object.body).body, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), size: object.size };
+      const bytes = object.bytes;
+      return { body: new Response(bytes).body, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), size: object.size, httpMetadata: object.httpMetadata, customMetadata: object.metadata };
     },
     async list({ prefix }) {
       return { objects: [...objects.entries()].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({
@@ -60,6 +60,7 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     .replace(/--> statement-breakpoint/g, '');
   sqlite.exec(migration);
   sqlite.exec(await readFile(new URL('../drizzle/0001_display_queue.sql', import.meta.url), 'utf8'));
+  sqlite.exec((await readFile(new URL('../drizzle/0002_scheduled_entries.sql', import.meta.url), 'utf8')).replace(/--> statement-breakpoint/g, ''));
   const env = {
     DB: makeD1(sqlite),
     BUCKET: makeR2(),
@@ -68,15 +69,17 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
   };
   const base = 'https://classnote.test';
 
-  async function call(route, { method = 'GET', body, cookie, csrf } = {}) {
+  async function call(route, { method = 'GET', body, raw, type, cookie, csrf, range } = {}) {
     const headers = new Headers();
     if (body !== undefined) headers.set('Content-Type', 'application/json');
+    if (raw !== undefined) headers.set('Content-Type', type);
     if (cookie) headers.set('Cookie', cookie);
     if (csrf) headers.set('X-CSRF-Token', csrf);
+    if (range) headers.set('Range', range);
     const request = new Request(`${base}${route}`, {
       method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body)
+      body: raw === undefined ? body === undefined ? undefined : JSON.stringify(body) : raw
     });
     const response = await worker.fetch(request, env);
     const text = await response.text();
@@ -121,6 +124,41 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.deepEqual(result.result.data.map(item => item.id), [entryId]);
     assert.equal((await call('/api/admin/queue', { method: 'PUT', body: { ids: [999999] }, cookie, csrf })).response.status, 400);
     assert.equal((await call('/api/admin/queue', { method: 'PUT', body: { ids: [] } })).response.status, 403);
+
+    const png = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2]);
+    assert.equal((await call('/api/admin/media', { method: 'POST', raw: png, type: 'image/png' })).response.status, 403);
+    result = await call('/api/admin/media', { method: 'POST', raw: png, type: 'image/png', cookie, csrf });
+    assert.equal(result.response.status, 201);
+    const imageUrl = result.result.data.url;
+    result = await call(imageUrl);
+    assert.equal(result.response.headers.get('Content-Type'), 'image/png');
+    assert.equal(Buffer.from(result.text).length > 0, true);
+    result = await call(imageUrl, { range: 'bytes=0-3' });
+    assert.equal(result.response.status, 206);
+    assert.equal(result.response.headers.get('Content-Range'), 'bytes 0-3/10');
+    assert.equal((await call('/api/admin/media', { method: 'POST', raw: new TextEncoder().encode('<svg>'), type: 'image/svg+xml', cookie, csrf })).response.status, 400);
+    const mp4 = Uint8Array.from([0, 0, 0, 12, 102, 116, 121, 112, 105, 115, 111, 109]);
+    result = await call('/api/admin/media', { method: 'POST', raw: mp4, type: 'video/mp4', cookie, csrf });
+    assert.equal(result.response.status, 201);
+    result = await call(result.result.data.url, { range: 'bytes=4-7' });
+    assert.equal(result.response.status, 206);
+    assert.equal(result.response.headers.get('Content-Type'), 'video/mp4');
+
+    const publishAt = new Date(Date.now() + 60000).toISOString();
+    assert.equal((await call('/api/admin/scheduled', { method: 'POST', body: { date: '2026-11-15', title: 'Scheduled', content: 'Later', publish_at: publishAt } })).response.status, 403);
+    result = await call('/api/admin/scheduled', { method: 'POST', body: { date: '2026-11-15', title: 'Scheduled', content: 'Later', publish_at: publishAt }, cookie, csrf });
+    assert.equal(result.response.status, 201);
+    const scheduleId = result.result.data.id;
+    result = await call(`/api/admin/scheduled/${scheduleId}`, { method: 'PUT', body: { date: '2026-11-15', title: 'Updated schedule', content: 'Later', publish_at: publishAt }, cookie, csrf });
+    assert.equal(result.response.status, 200);
+    assert.equal((await call('/api/knowledge')).result.data.some(entry => entry.date === '2026-11-15'), false);
+    assert.equal((await call('/api/admin/scheduled', { method: 'POST', body: { date: '2026-11-15', title: '', content: 'Duplicate', publish_at: publishAt }, cookie, csrf })).response.status, 409);
+    sqlite.prepare('UPDATE scheduled_entries SET publish_at=? WHERE id=?').run('2020-01-01T00:00:00.000Z', scheduleId);
+    result = await call('/api/knowledge');
+    assert.equal(result.result.data.some(entry => entry.date === '2026-11-15'), true);
+    assert.equal((await call('/api/admin/scheduled')).result.data.some(entry => entry.id === scheduleId), false);
+    const scheduledEntryId = sqlite.prepare('SELECT id FROM knowledge_entries WHERE date=?').get('2026-11-15').id;
+    await call(`/api/admin/entries/${scheduledEntryId}`, { method: 'DELETE', cookie, csrf });
 
     await call('/api/admin/drafts/2026-10-02', {
       method: 'PUT', body: { title: 'Private draft', content: 'Not public.' }, cookie, csrf

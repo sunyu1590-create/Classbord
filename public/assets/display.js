@@ -2,7 +2,15 @@
   'use strict';
   const $ = selector => document.querySelector(selector);
   const markdown = window.markdownit({ html: false, linkify: false, breaks: true, typographer: false });
-  markdown.disable('image');
+  function renderMedia(container) {
+    for (const link of container.querySelectorAll('a[href]')) {
+      const href = link.getAttribute('href');
+      if (!/^\/api\/media\/video\/[A-Za-z0-9_-]{20,80}$/.test(href || '')) continue;
+      const video = document.createElement('video'); video.controls = true; video.preload = 'metadata'; video.src = href;
+      video.setAttribute('aria-label', link.textContent || '视频'); link.replaceWith(video);
+    }
+    for (const image of container.querySelectorAll('img')) image.loading = 'lazy';
+  }
   const defaultLinkOpen = markdown.renderer.rules.link_open || ((tokens, index, options, env, self) => self.renderToken(tokens, index, options));
   markdown.renderer.rules.link_open = (tokens, index, options, env, self) => {
     tokens[index].attrSet('target', '_blank');
@@ -68,7 +76,7 @@
       else { title.textContent = '知识点'; title.classList.add('is-untitled'); }
       header.append(title);
 
-      const body = document.createElement('div'); body.className = 'note-markdown'; body.innerHTML = markdown.render(String(entry.content || ''));
+      const body = document.createElement('div'); body.className = 'note-markdown'; body.innerHTML = markdown.render(String(entry.content || '')); renderMedia(body);
       const footerLine = document.createElement('div'); footerLine.className = 'note-footer';
       const source = document.createElement('span'); source.className = 'source-name'; source.textContent = entry.source || 'Cici老师';
       const divider = document.createElement('span'); divider.className = 'meta-divider'; divider.textContent = '·';
@@ -117,6 +125,9 @@
     $('#prev-button').disabled = entries.length < 2 || index < 0 || index >= entries.length - 1;
     $('#next-button').disabled = entries.length < 2 || index <= 0;
     $('#today-button').disabled = entries.length === 0 || followsLatest && index === 0;
+    const progress = $('#queue-progress');
+    progress.hidden = $('#display-mode').value !== 'queue' || index < 0;
+    progress.textContent = index < 0 ? '' : `${index + 1} / ${entries.length}`;
   }
 
   async function refresh() {
