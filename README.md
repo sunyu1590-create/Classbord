@@ -1,4 +1,4 @@
-# ClassNote 2.0 · CloudBase
+# Classbord · ClassNote 2.0 · CloudBase
 
 ClassNote is a daily knowledge manager for teachers and classroom displays. The mobile-first interface and API are prepared for Tencent CloudBase Run. Published entries, drafts, versions, sessions, scheduling, queue state, and logs live in CloudBase PostgreSQL. Media and private JSON backups are configured for a private CloudBase Storage bucket.
 
