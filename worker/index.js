@@ -915,7 +915,15 @@ function assetPath(pathname) {
 function serveAsset(request, pathname) {
   const asset = ASSETS[pathname];
   if (!asset) return new Response('Not found', { status: 404, headers: responseHeaders({ 'Content-Type': 'text/plain; charset=utf-8' }) });
-  const headers = responseHeaders({ 'Content-Type': asset.contentType, 'Cache-Control': pathname.endsWith('.html') ? 'no-cache' : 'public, max-age=3600' });
+  const previewFramePolicy = pathname === '/display.html' ? {
+    'X-Frame-Options': 'SAMEORIGIN',
+    'Content-Security-Policy': "default-src 'self'; base-uri 'self'; connect-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'self'; img-src 'self' data:; media-src 'self'; object-src 'none'; script-src 'self'; style-src 'self'"
+  } : {};
+  const headers = responseHeaders({
+    'Content-Type': asset.contentType,
+    'Cache-Control': pathname.endsWith('.html') ? 'no-cache' : 'public, max-age=3600',
+    ...previewFramePolicy
+  });
   return new Response(request.method === 'HEAD' ? null : asset.body, { headers });
 }
 
