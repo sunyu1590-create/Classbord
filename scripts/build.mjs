@@ -52,7 +52,9 @@ for (const icon of lucideIcons) {
 const source = await readFile(workerSource, 'utf8');
 const assetToken = "'__CLASSNOTE_ASSET_JSON__'";
 if (!source.includes(assetToken)) throw new Error('Worker asset insertion point was not found.');
-await writeFile(path.join(serverDir, 'index.js'), source.replace(assetToken, JSON.stringify(JSON.stringify(assets))));
+// Use a replacement callback so `$` sequences in embedded assets (such as the
+// `$$` DOM helper in admin.js) are not interpreted as String.replace tokens.
+await writeFile(path.join(serverDir, 'index.js'), source.replace(assetToken, () => JSON.stringify(JSON.stringify(assets))));
 await cp(path.join(root, '.openai', 'hosting.json'), path.join(metadataDir, 'hosting.json'));
 for (const file of await listFiles(path.join(root, 'drizzle'))) {
   const target = path.join(migrationsDir, file);
