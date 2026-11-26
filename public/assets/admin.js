@@ -2,13 +2,7 @@
   'use strict';
   const $ = selector => document.querySelector(selector);
   const $$ = selector => [...document.querySelectorAll(selector)];
-  const markdown = window.markdownit({ html: false, linkify: false, breaks: true, typographer: false });
-  const defaultLinkOpen = markdown.renderer.rules.link_open || ((tokens, index, options, env, self) => self.renderToken(tokens, index, options));
-  markdown.renderer.rules.link_open = (tokens, index, options, env, self) => {
-    tokens[index].attrSet('target', '_blank');
-    tokens[index].attrSet('rel', 'noopener noreferrer');
-    return defaultLinkOpen(tokens, index, options, env, self);
-  };
+  const markdown = window.createClassNoteMarkdown();
 
   const titles = { dashboard: '总览', library: '知识库', queue: '展示', editor: '编辑器', drafts: '草稿', scheduled: '待发布', trash: '回收站', settings: '系统设置' };
   const buttonIcons = {
@@ -18,6 +12,12 @@
     '保存': 'save', '发布': 'monitor-play', '重试': 'refresh-cw', '上移': 'chevron-up', '下移': 'chevron-down'
   };
   const pageLimit = 40;
+  const defaultDisplaySettings = Object.freeze({
+    mode: 'standard', theme: 'dark', title_size: 58, body_size: 30, line_height: 1.7,
+    library_visible: true, library_width: 23, show_brand: true, show_clock: true,
+    hide_header_in_immersive: false, auto_standby: false, empty_strategy: 'latest',
+    wake_on_publish: true, auto_page_turn: false, page_interval: 12
+  });
   let csrfToken = '';
   let libraryMode = 'published';
   let calendarMonth = new Date().toISOString().slice(0, 7);
@@ -34,6 +34,13 @@
   let returnView = 'dashboard';
   let lastSyncAt = 0;
   let savedTheme = 'system';
+  let displaySettings = { ...defaultDisplaySettings };
+  let displayState = { control: { source: 'history', entry_id: null, page: 1, revision: 0 } };
+  let displayStatus = null;
+  let displayEntries = { history: [], queue: [] };
+  let displaySettingsTimer = 0;
+  let displayStatusTimer = 0;
+  let displayControlRequest = Promise.resolve();
   const loadedViews = new Set();
   const scrollPositions = new Map();
 
@@ -160,7 +167,13 @@
     if (view === 'scheduled' && !loadedViews.has('scheduled')) loadScheduled();
     if (view === 'trash' && !loadedViews.has('trash')) loadTrash();
     if (view === 'settings' && !loadedViews.has('settings')) loadSettings();
-    if (view === 'queue') ensurePreviewFrame('control-preview');
+    if (view === 'queue') {
+      ensurePreviewFrame('control-preview');
+      loadDisplayControl();
+      startDisplayStatusPolling();
+    } else {
+      window.clearInterval(displayStatusTimer);
+    }
     if (view !== 'editor') requestAnimationFrame(() => window.scrollTo({ top: scrollPositions.get(view) || 0, behavior: 'instant' }));
     return true;
   }
@@ -178,22 +191,36 @@
     const frame = document.getElementById(frameId);
     if (!frame || frame.dataset.loaded === 'true') return;
     frame.dataset.loaded = 'true';
-    frame.src = '/display.html';
+    frame.src = '/display.html?preview=1';
     updatePreviewFrameScale(frameId);
   }
   function setServiceState(ok, timestamp = Date.now()) {
-    const label = ok ? 'API 可用' : '连接失败';
-    for (const id of ['service-status', 'control-service-status']) {
-      const pill = document.getElementById(id);
-      if (!pill) continue;
-      pill.classList.toggle('is-connected', ok);
-      pill.classList.toggle('is-error', !ok);
-      pill.replaceChildren(icon(ok ? 'wifi' : 'wifi-off'), element('span', '', label));
-    }
     lastSyncAt = ok ? timestamp : lastSyncAt;
     const value = lastSyncAt ? `管理端读取于 ${formatClock(new Date(lastSyncAt))}` : '尚未读取';
     $('#display-last-sync').textContent = value;
     $('#control-last-sync').textContent = value;
+  }
+  function renderDisplayStatus(status) {
+    displayStatus = status;
+    const online = Boolean(status?.online);
+    const label = online ? '终端在线' : status?.last_seen ? '终端离线' : '未连接';
+    for (const id of ['service-status', 'control-service-status', 'display-terminal-status']) {
+      const pill = document.getElementById(id);
+      if (!pill) continue;
+      pill.classList.toggle('is-connected', online);
+      pill.classList.toggle('is-error', Boolean(status?.last_seen) && !online);
+      pill.replaceChildren(icon(online ? 'wifi' : 'wifi-off'), element('span', '', label));
+    }
+    const value = status?.last_seen
+      ? `${online ? '最后同步' : '最后在线'} ${formatTime(status.last_seen)}`
+      : '等待教室大屏连接';
+    $('#display-terminal-sync').textContent = value;
+    $('#display-last-sync').textContent = value;
+    $('#control-last-sync').textContent = value;
+    if (status?.entry_id) {
+      const current = [...displayEntries.history, ...displayEntries.queue].find(item => Number(item.id) === Number(status.entry_id));
+      if (current) showControlEntry(current);
+    }
   }
   function showControlEntry(entry) {
     const title = entry?.title || (entry ? '无标题知识点' : '暂无已发布内容');
@@ -201,20 +228,121 @@
     $('#control-current-title').textContent = title;
     $('#control-current-date').textContent = entry ? formatDate(entry.date) : '—';
   }
+  function syncDisplaySettingsForm() {
+    for (const input of $$('[data-display-setting]')) {
+      const key = input.dataset.displaySetting;
+      const value = displaySettings[key];
+      if (input.type === 'checkbox') input.checked = Boolean(value);
+      else input.value = String(value ?? '');
+      updateDisplaySettingOutput(key, value);
+    }
+    $('#display-settings-save-state').textContent = '设置已同步';
+  }
+  function updateDisplaySettingOutput(key, value) {
+    const output = document.getElementById(`display-${key.replaceAll('_', '-')}-value`);
+    if (!output) return;
+    output.textContent = key === 'line_height' ? Number(value).toFixed(2) : key === 'library_width' ? `${value}%` : `${value} px`;
+  }
+  function updateDisplayEntryOptions() {
+    const source = $('#display-source').value === 'queue' ? 'queue' : 'history';
+    const list = displayEntries[source] || [];
+    const select = $('#display-entry-select');
+    const selectedId = displayState.control?.entry_id;
+    select.replaceChildren(new Option(source === 'queue' ? '队列首条' : '最新内容', ''));
+    for (const entry of list) {
+      const label = `${formatDate(entry.date)} · ${entry.title || '无标题知识点'}`;
+      select.append(new Option(label, String(entry.id)));
+    }
+    select.value = selectedId == null ? '' : String(selectedId);
+    if (!select.value && selectedId != null) select.value = '';
+    $('#remote-page-label').textContent = `第 ${Math.max(1, Number(displayStatus?.page || displayState.control?.page || 1))} 页`;
+  }
+  async function loadDisplayControl() {
+    try {
+      const [state, status, history, queue] = await Promise.all([
+        api('/api/admin/display/settings'), api('/api/admin/display/status'), api('/api/knowledge'), api('/api/queue')
+      ]);
+      displayState = state;
+      displaySettings = { ...defaultDisplaySettings, ...(state.settings || {}) };
+      displayEntries = { history, queue };
+      syncDisplaySettingsForm();
+      $('#display-source').value = state.control?.source === 'queue' ? 'queue' : 'history';
+      updateDisplayEntryOptions();
+      renderDisplayStatus(status);
+    } catch (error) {
+      $('#display-settings-save-state').textContent = '设置读取失败';
+      setServiceState(false);
+      toast(error.message, 'error');
+    }
+  }
+  async function pollDisplayStatus() {
+    try { renderDisplayStatus(await api('/api/admin/display/status')); }
+    catch { renderDisplayStatus({ online: false, last_seen: displayStatus?.last_seen || null }); }
+  }
+  function startDisplayStatusPolling() {
+    window.clearInterval(displayStatusTimer);
+    displayStatusTimer = window.setInterval(pollDisplayStatus, 8000);
+  }
+  async function persistDisplaySettings() {
+    $('#display-settings-save-state').textContent = '正在保存…';
+    try {
+      displayState = await api('/api/admin/display/settings', { method: 'PUT', body: { settings: displaySettings } });
+      displaySettings = { ...defaultDisplaySettings, ...(displayState.settings || {}) };
+      syncDisplaySettingsForm();
+      $('#display-settings-save-state').textContent = '已保存至服务器';
+    } catch (error) {
+      $('#display-settings-save-state').textContent = '保存失败 · 点击重试';
+      toast(error.message, 'error');
+    }
+  }
+  function queueDisplaySettingsSave(delay = 250) {
+    window.clearTimeout(displaySettingsTimer);
+    displaySettingsTimer = window.setTimeout(persistDisplaySettings, delay);
+  }
+  async function saveDisplayControl(next) {
+    displayControlRequest = displayControlRequest.then(async () => {
+      const result = await api('/api/admin/display/control', { method: 'PUT', body: next });
+      displayState = result;
+      displayStatus = { ...(displayStatus || {}), display: result, page: result.control.page };
+      updateDisplayEntryOptions();
+      return result;
+    });
+    return displayControlRequest;
+  }
+  async function moveRemoteEntry(delta) {
+    const currentSource = $('#display-source').value === 'queue' ? 'queue' : 'history';
+    const list = displayEntries[currentSource] || [];
+    const currentId = displayState.control?.entry_id;
+    const index = currentId == null ? 0 : list.findIndex(item => Number(item.id) === Number(currentId));
+    const nextIndex = (index < 0 ? 0 : index) + delta;
+    if (nextIndex < 0 || nextIndex >= list.length) return;
+    try {
+      await saveDisplayControl({ source: currentSource, entry_id: list[nextIndex].id, page: 1 });
+      toast('大屏内容已切换。');
+    } catch (error) { toast(error.message, 'error'); }
+  }
+  async function moveRemotePage(delta) {
+    const current = Math.max(1, Number(displayStatus?.page || displayState.control?.page || 1));
+    const next = Math.max(1, current + delta);
+    try { await saveDisplayControl({ source: displayState.control?.source || 'history', entry_id: displayState.control?.entry_id ?? null, page: next }); }
+    catch (error) { toast(error.message, 'error'); }
+  }
   async function loadDashboard() {
     const skeleton = $('#dashboard-skeleton');
     const errorBox = $('#dashboard-error');
     skeleton.hidden = loadedViews.has('dashboard');
     errorBox.hidden = true;
     try {
-      const [data, scheduled, draftsToday] = await Promise.all([
+      const [data, scheduled, draftsToday, terminalStatus] = await Promise.all([
         api('/api/admin/dashboard'),
         api('/api/admin/scheduled'),
-        api(`/api/admin/drafts/${localDate()}`)
+        api(`/api/admin/drafts/${localDate()}`),
+        api('/api/admin/display/status')
       ]);
       loadedViews.add('dashboard');
       skeleton.hidden = true;
       setServiceState(true);
+      renderDisplayStatus(terminalStatus);
       $('#metric-total').textContent = String(data.total ?? 0);
       $('#metric-drafts').textContent = String(data.drafts ?? 0);
       $('#metric-scheduled').textContent = String(scheduled.length);
@@ -235,7 +363,7 @@
         $('#today-updated').textContent = `更新于 ${formatTime(today.updated_at)}`;
         const actions = $('#today-actions'); actions.replaceChildren();
         actions.append(actionButton('编辑', () => openEditor(today.id), 'button button-secondary', 'pencil'));
-        actions.append(actionButton('预览', () => { ensurePreviewFrame('dashboard-preview'); window.open('/display.html', '_blank', 'noopener'); }, 'button button-quiet', 'eye'));
+        actions.append(actionButton('预览', () => { ensurePreviewFrame('dashboard-preview'); window.open('/display.html?preview=1', '_blank', 'noopener'); }, 'button button-quiet', 'eye'));
       }
       const latest = [...data.recent].sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))[0] || null;
       showControlEntry(latest);
@@ -875,13 +1003,14 @@
     const buttons = [$('#sync-display'), $('#control-sync')].filter(Boolean);
     buttons.forEach(button => { button.disabled = true; button.classList.add('is-loading'); });
     try {
-      const [entries, queue] = await Promise.all([api('/api/knowledge'), api('/api/queue')]);
-      showControlEntry(entries[0] || queue[0] || null); setServiceState(true);
-      for (const id of ['dashboard-preview', 'control-preview']) {
-        const frame = document.getElementById(id);
-        if (frame?.dataset.loaded === 'true') frame.contentWindow.location.reload();
-      }
-      toast('已刷新大屏预览与最新内容。');
+      await loadDisplayControl();
+      await saveDisplayControl({
+        source: displayState.control?.source || 'history',
+        entry_id: displayState.control?.entry_id ?? null,
+        page: displayState.control?.page || 1
+      });
+      await pollDisplayStatus();
+      toast('已向教室大屏发送同步指令。');
     } catch (error) { setServiceState(false); toast(error.message, 'error'); }
     finally { buttons.forEach(button => { button.disabled = false; button.classList.remove('is-loading'); }); }
   }
@@ -966,6 +1095,39 @@
   $('#queue-add-entry').addEventListener('click', () => setView('library'));
   $('#sync-display').addEventListener('click', syncDisplay);
   $('#control-sync').addEventListener('click', syncDisplay);
+  $$('[data-display-setting]').forEach(input => {
+    const update = delay => {
+      const key = input.dataset.displaySetting;
+      const value = input.type === 'checkbox' ? input.checked : input.type === 'range' || input.type === 'number' ? Number(input.value) : input.value;
+      displaySettings = { ...displaySettings, [key]: value };
+      updateDisplaySettingOutput(key, value);
+      queueDisplaySettingsSave(delay);
+    };
+    input.addEventListener('input', () => update(input.type === 'range' ? 350 : 180));
+    input.addEventListener('change', () => update(0));
+  });
+  $('#display-source').addEventListener('change', async () => {
+    try {
+      await saveDisplayControl({ source: $('#display-source').value, entry_id: null, page: 1 });
+      updateDisplayEntryOptions();
+      toast('大屏内容来源已更新。');
+    } catch (error) { toast(error.message, 'error'); }
+  });
+  $('#display-entry-select').addEventListener('change', async () => {
+    const entryId = $('#display-entry-select').value ? Number($('#display-entry-select').value) : null;
+    try { await saveDisplayControl({ source: $('#display-source').value, entry_id: entryId, page: 1 }); toast('大屏内容已切换。'); }
+    catch (error) { toast(error.message, 'error'); }
+  });
+  $('#remote-entry-previous').addEventListener('click', () => moveRemoteEntry(-1));
+  $('#remote-entry-next').addEventListener('click', () => moveRemoteEntry(1));
+  $('#remote-page-previous').addEventListener('click', () => moveRemotePage(-1));
+  $('#remote-page-next').addEventListener('click', () => moveRemotePage(1));
+  $('#display-settings-reset').addEventListener('click', async () => {
+    displaySettings = { ...defaultDisplaySettings };
+    syncDisplaySettingsForm();
+    await persistDisplaySettings();
+    toast('已恢复大屏默认设置。');
+  });
   $('#refresh-logs').addEventListener('click', async () => {
     try { renderLogs(await api('/api/admin/logs')); } catch (error) { toast(error.message, 'error'); }
   });

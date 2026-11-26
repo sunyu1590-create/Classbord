@@ -8,6 +8,7 @@
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/assets/admin.css">
   <link rel="stylesheet" href="/assets/display.css">
+  <link rel="stylesheet" href="/vendor/katex/katex.min.css">
 </head>
 <body class="admin-page" data-theme="dark">
   <div class="admin-shell">
@@ -20,7 +21,7 @@
         <button class="nav-item" data-view="queue"><span data-lucide="monitor-play"></span><span>展示</span></button>
         <button class="nav-item" data-open-more><span data-lucide="ellipsis"></span><span>更多</span></button>
       </nav>
-      <a class="sidebar-display-link" href="/display.html" target="_blank" rel="noopener"><span data-lucide="external-link"></span>打开教室大屏</a>
+      <a class="sidebar-display-link" href="/display.html?preview=1" target="_blank" rel="noopener"><span data-lucide="external-link"></span>打开教室大屏</a>
     </aside>
 
     <main class="admin-main">
@@ -56,7 +57,7 @@
             <section class="display-overview">
               <div class="section-title-row"><div><p class="section-kicker">教室终端</p><h2>大屏状态</h2></div><span class="status-pill" id="service-status"><span data-lucide="wifi-off"></span>检查中</span></div>
               <div class="display-preview-frame"><iframe id="dashboard-preview" title="教室大屏实时预览" loading="lazy" tabindex="-1"></iframe></div>
-              <div class="display-overview-meta"><div><small>最近发布</small><strong id="display-current-title">正在读取内容</strong><span id="display-last-sync">—</span></div><div class="inline-actions"><button class="icon-button" id="sync-display" type="button" aria-label="同步内容"><span data-lucide="refresh-cw"></span></button><a class="button button-secondary" href="/display.html" target="_blank" rel="noopener"><span data-lucide="eye"></span>预览大屏</a></div></div>
+              <div class="display-overview-meta"><div><small>最近发布</small><strong id="display-current-title">正在读取内容</strong><span id="display-last-sync">—</span></div><div class="inline-actions"><button class="icon-button" id="sync-display" type="button" aria-label="同步内容"><span data-lucide="refresh-cw"></span></button><a class="button button-secondary" href="/display.html?preview=1" target="_blank" rel="noopener"><span data-lucide="eye"></span>预览大屏</a></div></div>
               <button class="text-row-link" type="button" data-view="queue"><span data-lucide="list-video"></span><span>管理展示队列</span><span data-lucide="chevron-right"></span></button>
             </section>
 
@@ -91,7 +92,55 @@
               <div class="section-title-row"><div><p class="section-kicker">教室终端</p><h2>展示控制</h2></div><span class="status-pill" id="control-service-status"><span data-lucide="wifi-off"></span>检查中</span></div>
               <div class="display-preview-frame control-preview-frame"><iframe id="control-preview" title="教室大屏预览" loading="lazy" tabindex="-1"></iframe></div>
               <div class="control-info"><div><small>最近发布</small><strong id="control-current-title">正在读取</strong><span id="control-current-date">—</span></div><span id="control-last-sync">—</span></div>
-              <div class="control-actions"><button class="button button-secondary" id="control-sync" type="button"><span data-lucide="refresh-cw"></span>同步内容</button><a class="button button-primary" href="/display.html" target="_blank" rel="noopener"><span data-lucide="monitor-play"></span>打开大屏</a></div>
+              <div class="control-actions"><button class="button button-secondary" id="control-sync" type="button"><span data-lucide="refresh-cw"></span>同步内容</button><a class="button button-primary" href="/display.html?preview=1" target="_blank" rel="noopener"><span data-lucide="monitor-play"></span>大屏预览</a></div>
+              <section class="display-settings-card" aria-labelledby="display-settings-heading">
+                <div class="section-title-row"><div><p class="section-kicker">远程设置</p><h2 id="display-settings-heading">大屏外观与展示</h2></div><span class="status-pill" id="display-terminal-status"><span data-lucide="wifi-off"></span>未连接</span></div>
+                <p class="display-terminal-sync" id="display-terminal-sync">等待教室大屏上报状态</p>
+                <details class="display-settings-group" open>
+                  <summary><span data-lucide="monitor-play"></span><span>展示模式</span></summary>
+                  <div class="display-settings-fields">
+                    <label>模式<select data-display-setting="mode"><option value="standard">标准展示</option><option value="immersive">沉浸全屏</option><option value="standby">待机时钟</option></select></label>
+                    <label>主题<select data-display-setting="theme"><option value="dark">暗色</option><option value="light">亮色</option><option value="system">跟随系统</option></select></label>
+                    <label>内容来源<select id="display-source"><option value="history">知识库</option><option value="queue">展示队列</option></select></label>
+                    <label class="display-entry-select">当前内容<select id="display-entry-select"><option value="">最新内容</option></select></label>
+                  </div>
+                  <div class="display-remote-actions">
+                    <button class="button button-secondary" id="remote-entry-previous" type="button"><span data-lucide="chevron-left"></span>较新</button>
+                    <button class="button button-secondary" id="remote-entry-next" type="button"><span data-lucide="chevron-right"></span>较早</button>
+                    <button class="icon-button" id="remote-page-previous" type="button" aria-label="上一页"><span data-lucide="chevron-up"></span></button>
+                    <span id="remote-page-label">第 1 页</span>
+                    <button class="icon-button" id="remote-page-next" type="button" aria-label="下一页"><span data-lucide="chevron-down"></span></button>
+                  </div>
+                </details>
+                <details class="display-settings-group" open>
+                  <summary><span data-lucide="sliders-horizontal"></span><span>排版与知识库</span></summary>
+                  <div class="display-range-grid">
+                    <label>标题字号 <output id="display-title-size-value">58 px</output><input data-display-setting="title_size" type="range" min="40" max="88" step="1"></label>
+                    <label>正文字号 <output id="display-body-size-value">30 px</output><input data-display-setting="body_size" type="range" min="20" max="54" step="1"></label>
+                    <label>正文行距 <output id="display-line-height-value">1.70</output><input data-display-setting="line_height" type="range" min="1.3" max="2.2" step="0.05"></label>
+                    <label>知识库宽度 <output id="display-library-width-value">23%</output><input data-display-setting="library_width" type="range" min="18" max="34" step="1"></label>
+                  </div>
+                  <div class="display-toggle-grid">
+                    <label><input data-display-setting="library_visible" type="checkbox"><span>显示知识库</span></label>
+                    <label><input data-display-setting="show_brand" type="checkbox"><span>显示 ClassNote 标识</span></label>
+                    <label><input data-display-setting="show_clock" type="checkbox"><span>显示日期和时间</span></label>
+                    <label><input data-display-setting="hide_header_in_immersive" type="checkbox"><span>沉浸模式隐藏顶部</span></label>
+                  </div>
+                </details>
+                <details class="display-settings-group">
+                  <summary><span data-lucide="clock"></span><span>待机与翻页</span></summary>
+                  <div class="display-settings-fields">
+                    <label>没有今日内容时<select data-display-setting="empty_strategy"><option value="latest">显示最近知识点</option><option value="standby">进入待机时钟</option></select></label>
+                    <label>自动翻页间隔（秒）<input data-display-setting="page_interval" type="number" min="5" max="180" step="1"></label>
+                  </div>
+                  <div class="display-toggle-grid">
+                    <label><input data-display-setting="auto_standby" type="checkbox"><span>无今日内容时自动待机</span></label>
+                    <label><input data-display-setting="wake_on_publish" type="checkbox"><span>收到新内容时唤醒大屏</span></label>
+                    <label><input data-display-setting="auto_page_turn" type="checkbox"><span>自动翻页</span></label>
+                  </div>
+                </details>
+                <div class="display-settings-footer"><button class="text-button" id="display-settings-reset" type="button"><span data-lucide="rotate-ccw"></span>恢复默认</button><span id="display-settings-save-state" aria-live="polite"></span></div>
+              </section>
             </section>
             <section class="queue-section"><div class="section-title-row"><div><p class="section-kicker">播放顺序</p><h2>展示队列</h2></div><button class="text-button" id="queue-clear" type="button">清空</button></div><div id="queue-list" class="entry-list"></div><button class="text-row-link" id="queue-add-entry" type="button"><span data-lucide="plus"></span><span>从知识库添加</span><span data-lucide="chevron-right"></span></button></section>
           </div>
@@ -162,6 +211,8 @@
 
   <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="false"></div>
   <script src="/vendor/markdown-it.min.js"></script>
+  <script src="/vendor/katex/katex.min.js"></script>
+  <script src="/assets/markdown-renderer.js"></script>
   <script src="/assets/admin.js"></script>
 </body>
 </html>

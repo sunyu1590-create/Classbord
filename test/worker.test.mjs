@@ -61,6 +61,7 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
   sqlite.exec(migration);
   sqlite.exec(await readFile(new URL('../drizzle/0001_display_queue.sql', import.meta.url), 'utf8'));
   sqlite.exec((await readFile(new URL('../drizzle/0002_scheduled_entries.sql', import.meta.url), 'utf8')).replace(/--> statement-breakpoint/g, ''));
+  sqlite.exec(await readFile(new URL('../drizzle/0003_display_remote_control.sql', import.meta.url), 'utf8'));
   const env = {
     DB: makeD1(sqlite),
     BUCKET: makeR2(),
@@ -69,13 +70,14 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
   };
   const base = 'https://classnote.test';
 
-  async function call(route, { method = 'GET', body, raw, type, cookie, csrf, range } = {}) {
+  async function call(route, { method = 'GET', body, raw, type, cookie, csrf, range, origin } = {}) {
     const headers = new Headers();
     if (body !== undefined) headers.set('Content-Type', 'application/json');
     if (raw !== undefined) headers.set('Content-Type', type);
     if (cookie) headers.set('Cookie', cookie);
     if (csrf) headers.set('X-CSRF-Token', csrf);
     if (range) headers.set('Range', range);
+    if (origin) headers.set('Origin', origin);
     const request = new Request(`${base}${route}`, {
       method,
       headers,
@@ -91,14 +93,37 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     let result = await call('/');
     assert.equal(result.response.status, 200);
     assert.match(result.text, /教室大屏/);
+    assert.match(result.response.headers.get('Content-Security-Policy'), /style-src-attr 'unsafe-inline'/);
     result = await call('/admin.html');
     assert.equal(result.response.status, 200);
     assert.match(result.text, /管理工作台/);
+    assert.match(result.text, /markdown-renderer\.js/);
+    assert.match(result.text, /katex\.min\.css/);
+    result = await call('/assets/markdown-renderer.js');
+    assert.equal(result.response.status, 200);
+    assert.match(result.text, /math_block/);
+    const fontResponse = await worker.fetch(new Request(`${base}/vendor/katex/fonts/KaTeX_Main-Regular.woff2`), env);
+    assert.equal(fontResponse.status, 200);
+    assert.equal(fontResponse.headers.get('Content-Type'), 'font/woff2');
+    assert.deepEqual([...new Uint8Array(await fontResponse.arrayBuffer()).slice(0, 4)], [119, 79, 70, 50]);
 
     result = await call('/api/admin/session');
     const csrf = result.result.data.csrf_token;
     const cookie = result.response.headers.get('Set-Cookie').split(';')[0];
     assert.match(result.response.headers.get('Set-Cookie'), /HttpOnly; SameSite=Strict; Secure/);
+    result = await call('/api/display/state');
+    assert.equal(result.result.data.settings.mode, 'standard');
+    assert.equal(result.result.data.control.source, 'history');
+    assert.equal((await call('/api/admin/display/settings', { method: 'PUT', body: { settings: { mode: 'immersive' } } })).response.status, 403);
+    result = await call('/api/admin/display/settings', {
+      method: 'PUT', body: { settings: { mode: 'immersive', theme: 'light', title_size: 64, library_visible: false } }, cookie, csrf
+    });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.result.data.settings.mode, 'immersive');
+    assert.equal(result.result.data.settings.title_size, 64);
+    assert.equal((await call('/api/admin/display/settings', {
+      method: 'PUT', body: { settings: { body_size: 100 } }, cookie, csrf
+    })).response.status, 400);
     assert.equal((await call('/api/admin/entries', {
       method: 'POST', body: { date: '2026-10-01', title: 'No token', content: 'x' }
     })).response.status, 403);
@@ -136,6 +161,29 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(result.response.status, 200);
     result = await call('/api/queue');
     assert.deepEqual(result.result.data.map(item => item.id), [entryId]);
+    result = await call('/api/admin/display/control', {
+      method: 'PUT', body: { source: 'queue', entry_id: entryId, page: 2 }, cookie, csrf
+    });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.result.data.control.page, 2);
+    result = await call('/api/display/state');
+    assert.equal(result.result.data.control.entry_id, entryId);
+    assert.equal(result.result.data.control.source, 'queue');
+    assert.equal((await call('/api/admin/display/control', { method: 'PUT', body: { entry_id: 999999 } })).response.status, 403);
+    assert.equal((await call('/api/display/heartbeat', {
+      method: 'POST', body: { terminal_id: 'test-screen-terminal-0001', entry_id: entryId, page: 2, mode: 'immersive', kind: 'screen' }, origin: 'https://attacker.test'
+    })).response.status, 403);
+    await call('/api/display/heartbeat', {
+      method: 'POST', body: { terminal_id: 'test-screen-terminal-0001', entry_id: entryId, page: 2, mode: 'immersive', kind: 'screen' }
+    });
+    result = await call('/api/admin/display/status');
+    assert.equal(result.result.data.online, true);
+    assert.equal(result.result.data.entry_id, entryId);
+    await call('/api/display/heartbeat', {
+      method: 'POST', body: { terminal_id: 'test-preview-terminal-0001', entry_id: entryId, page: 1, mode: 'standard', kind: 'preview' }
+    });
+    result = await call('/api/admin/display/status');
+    assert.equal(result.result.data.mode, 'immersive');
     assert.equal((await call('/api/admin/queue', { method: 'PUT', body: { ids: [999999] }, cookie, csrf })).response.status, 400);
     assert.equal((await call('/api/admin/queue', { method: 'PUT', body: { ids: [] } })).response.status, 403);
 

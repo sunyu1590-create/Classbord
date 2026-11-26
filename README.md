@@ -2,6 +2,8 @@
 
 ClassNote is a daily knowledge manager for teachers and classroom displays. The mobile-first interface and API run on Tencent CloudBase Run. Published entries, drafts, versions, sessions, scheduling, queue state, and logs live in CloudBase PostgreSQL. Media and private JSON backups use a private CloudBase Storage bucket.
 
+The classroom display supports standard, immersive, and standby clock modes, light/dark/system themes, remote typography and history-panel settings, content and page selection, and safe Markdown with locally bundled KaTeX math rendering. It reads remote state every five seconds and reports terminal heartbeats; the workspace marks a classroom screen online only while its heartbeat is under 30 seconds old. Admin preview frames report separately and do not count as classroom screens.
+
 ## Production URLs
 
 - Classroom display: `https://classbordroom-355239-13-1532707730.sh.run.tcloudbase.com/display.html` (also `/`)
@@ -40,6 +42,7 @@ The byte-for-byte D1 export and a migration report are kept outside this reposit
 - Manual JSON snapshots will be stored privately in the same bucket. Restoring a snapshot first creates a `pre-restore` backup. The newest 20 snapshots are retained by default (`BACKUP_RETENTION`).
 - CloudRun checks due scheduled publishing every minute while running and checks again at startup/first request. Scheduled backups are set for daily at 02:00 UTC, weekly on Monday at 02:00 UTC, and monthly on day 1 at 02:00 UTC. With scale-to-zero, a missed task catches up at the first request after its due time.
 - The database migrations are in `cloudbase/migrations/`. PostgreSQL batches call a `SECURITY DEFINER` function that executes the app's statements in one transaction; its search path is pinned and execution is restricted to the CloudRun database role.
+- `20261126170000_display_remote_control.sql` adds the display settings and terminal heartbeat tables without changing knowledge content or entry history. The matching local SQLite migration is `drizzle/0003_display_remote_control.sql`.
 - The private bucket is provisioned. The deployed app's public knowledge API returned HTTP 200, and its backup-list endpoint successfully read the private bucket.
 
 ## Security boundary

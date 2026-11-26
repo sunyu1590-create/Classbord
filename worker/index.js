@@ -6,6 +6,13 @@ const MAX_CONTENT = 100000;
 const SESSION_COOKIE = 'classnote.sid';
 const SESSION_TTL = 14 * 24 * 60 * 60;
 const encoder = new TextEncoder();
+const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
+  mode: 'standard', theme: 'dark', title_size: 58, body_size: 30, line_height: 1.7,
+  library_visible: true, library_width: 23, show_brand: true, show_clock: true,
+  hide_header_in_immersive: false,
+  auto_standby: false, empty_strategy: 'latest', wake_on_publish: true,
+  auto_page_turn: false, page_interval: 12
+});
 
 class HttpError extends Error {
   constructor(status, message, data = null) {
@@ -21,7 +28,7 @@ function responseHeaders(extra = {}) {
     'Referrer-Policy': 'strict-origin-when-cross-origin',
     'X-Frame-Options': 'DENY',
     'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
-    'Content-Security-Policy': "default-src 'self'; base-uri 'self'; connect-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'; img-src 'self' data:; media-src 'self'; object-src 'none'; script-src 'self'; style-src 'self'",
+    'Content-Security-Policy': "default-src 'self'; base-uri 'self'; connect-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'; img-src 'self' data:; media-src 'self'; object-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'",
     ...extra
   });
 }
@@ -237,6 +244,55 @@ function validateEntry(input, publishing = false) {
 function validId(value) {
   const id = Number(value);
   return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+function validateDisplaySettings(input, current = DEFAULT_DISPLAY_SETTINGS) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) error(400, '大屏设置格式无效。');
+  const next = { ...current };
+  const enums = { mode: ['standard', 'immersive', 'standby'], theme: ['dark', 'light', 'system'], empty_strategy: ['latest', 'standby'] };
+  for (const [key, allowed] of Object.entries(enums)) {
+    if (input[key] === undefined) continue;
+    if (!allowed.includes(input[key])) error(400, `大屏设置 ${key} 无效。`);
+    next[key] = input[key];
+  }
+  const numbers = { title_size: [40, 88], body_size: [20, 54], line_height: [1.3, 2.2], library_width: [18, 34], page_interval: [5, 180] };
+  for (const [key, [minimum, maximum]] of Object.entries(numbers)) {
+    if (input[key] === undefined) continue;
+    const value = Number(input[key]);
+    if (!Number.isFinite(value) || value < minimum || value > maximum) error(400, `大屏设置 ${key} 超出范围。`);
+    next[key] = key === 'line_height' ? Math.round(value * 100) / 100 : Math.round(value);
+  }
+  for (const key of ['library_visible', 'show_brand', 'show_clock', 'hide_header_in_immersive', 'auto_standby', 'wake_on_publish', 'auto_page_turn']) {
+    if (input[key] === undefined) continue;
+    if (typeof input[key] !== 'boolean') error(400, `大屏设置 ${key} 必须为布尔值。`);
+    next[key] = input[key];
+  }
+  return next;
+}
+
+function decodeDisplaySettings(raw) {
+  try { return validateDisplaySettings(JSON.parse(raw || '{}')); }
+  catch { return { ...DEFAULT_DISPLAY_SETTINGS }; }
+}
+
+function shapeDisplayState(row) {
+  if (!row) return {
+    settings: { ...DEFAULT_DISPLAY_SETTINGS }, config_revision: 0,
+    control: { source: 'history', entry_id: null, page: 1, revision: 0 }, updated_at: null
+  };
+  return {
+    settings: decodeDisplaySettings(row.settings), config_revision: Number(row.config_revision || 0),
+    control: {
+      source: row.control_source === 'queue' ? 'queue' : 'history',
+      entry_id: row.current_entry_id == null ? null : Number(row.current_entry_id),
+      page: Math.max(1, Number(row.current_page || 1)), revision: Number(row.control_revision || 0)
+    },
+    updated_at: row.updated_at || null
+  };
+}
+
+async function readDisplayState(db) {
+  return shapeDisplayState(await first(db, 'SELECT * FROM display_state WHERE id=1'));
 }
 
 function searchParts(url) {
@@ -529,6 +585,32 @@ async function routeApi(request, env, url) {
     return new Response(method === 'HEAD' ? null : object.body, { headers });
   }
 
+  if (path === '/api/display/state' && method === 'GET') {
+    return json(await readDisplayState(db), 200, '大屏状态已同步。', { 'Cache-Control': 'no-store' });
+  }
+
+  if (path === '/api/display/heartbeat' && method === 'POST') {
+    const origin = request.headers.get('Origin');
+    if (origin && new URL(origin).host !== new URL(request.url).host) error(403, '大屏状态上报来源无效。');
+    if (!(request.headers.get('Content-Type') || '').toLowerCase().includes('application/json')) error(415, '大屏状态上报必须使用 JSON。');
+    const body = await readJson(request);
+    if (typeof body.terminal_id !== 'string' || !/^[A-Za-z0-9_-]{16,80}$/.test(body.terminal_id)) error(400, '大屏终端标识无效。');
+    const entryId = body.entry_id == null ? null : validId(body.entry_id);
+    if (body.entry_id != null && !entryId) error(400, '当前知识点标识无效。');
+    const page = Number(body.page || 1);
+    if (!Number.isSafeInteger(page) || page < 1 || page > 1000) error(400, '当前页码无效。');
+    const terminalKind = body.kind === 'preview' ? 'preview' : 'screen';
+    const state = await readDisplayState(db);
+    const mode = ['standard', 'immersive', 'standby'].includes(body.mode) ? body.mode : state.settings.mode;
+    const now = timestamp();
+    await run(db, `INSERT INTO display_terminals(terminal_id,terminal_kind,last_seen,entry_id,current_page,mode,config_revision,control_revision)
+      VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(terminal_id) DO UPDATE SET terminal_kind=excluded.terminal_kind,last_seen=excluded.last_seen,
+      entry_id=excluded.entry_id,current_page=excluded.current_page,mode=excluded.mode,
+      config_revision=excluded.config_revision,control_revision=excluded.control_revision`,
+    body.terminal_id, terminalKind, now, entryId, page, mode, state.config_revision, state.control.revision);
+    return json({ last_seen: now }, 200, '大屏状态已上报。', { 'Cache-Control': 'no-store' });
+  }
+
   if (path === '/api/queue' && method === 'GET') {
     await publishDue(db);
     return json(await all(db, `SELECT e.id,e.date,e.title,e.content,e.source,e.created_at,e.updated_at FROM display_queue q JOIN knowledge_entries e ON e.id=q.entry_id WHERE e.status='published' ORDER BY q.position`));
@@ -555,6 +637,48 @@ async function routeApi(request, env, url) {
 
   let session = null;
   if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) session = await requireCsrf(request, db, env);
+
+  if (path === '/api/admin/display/settings' && method === 'GET') {
+    return json(await readDisplayState(db), 200, '大屏设置已读取。', { 'Cache-Control': 'no-store' });
+  }
+  if (path === '/api/admin/display/settings' && method === 'PUT') {
+    const body = await readJson(request);
+    const row = await first(db, 'SELECT settings FROM display_state WHERE id=1');
+    const current = row ? decodeDisplaySettings(row.settings) : { ...DEFAULT_DISPLAY_SETTINGS };
+    const settings = validateDisplaySettings(body.settings || body, current);
+    const now = timestamp();
+    await run(db, 'UPDATE display_state SET settings=?,config_revision=config_revision+1,updated_at=? WHERE id=1', JSON.stringify(settings), now);
+    await logAction(db, 'display.settings', null, { mode: settings.mode, theme: settings.theme });
+    return json(await readDisplayState(db), 200, '大屏设置已保存。');
+  }
+  if (path === '/api/admin/display/control' && method === 'PUT') {
+    await publishDue(db);
+    const body = await readJson(request);
+    const previous = await first(db, 'SELECT control_source,current_entry_id,current_page FROM display_state WHERE id=1');
+    const source = body.source ?? previous?.control_source ?? 'history';
+    if (!['history', 'queue'].includes(source)) error(400, '展示内容来源无效。');
+    const hasEntryId = Object.prototype.hasOwnProperty.call(body, 'entry_id');
+    const entryId = hasEntryId ? (body.entry_id === null ? null : validId(body.entry_id)) : (previous?.current_entry_id == null ? null : Number(previous.current_entry_id));
+    if (hasEntryId && body.entry_id !== null && !entryId) error(400, '展示内容标识无效。');
+    if (entryId != null) {
+      const entry = await first(db, "SELECT id FROM knowledge_entries WHERE id=? AND status='published'", entryId);
+      if (!entry) error(404, '该知识点不存在或已移入回收站。');
+      if (source === 'queue' && !await first(db, 'SELECT entry_id FROM display_queue WHERE entry_id=?', entryId)) error(400, '所选知识点不在展示队列中。');
+    }
+    const page = body.page === undefined ? Math.max(1, Number(previous?.current_page || 1)) : Number(body.page);
+    if (!Number.isSafeInteger(page) || page < 1 || page > 1000) error(400, '页码必须在 1 到 1000 之间。');
+    await run(db, `UPDATE display_state SET control_source=?,current_entry_id=?,current_page=?,control_revision=control_revision+1,updated_at=? WHERE id=1`, source, entryId, page, timestamp());
+    await logAction(db, 'display.control', entryId, { source, page });
+    return json(await readDisplayState(db), 200, '大屏指令已发送。');
+  }
+  if (path === '/api/admin/display/status' && method === 'GET') {
+    const [state, terminal] = await Promise.all([
+      readDisplayState(db), first(db, "SELECT terminal_id,last_seen,entry_id,current_page,mode FROM display_terminals WHERE terminal_kind='screen' ORDER BY last_seen DESC LIMIT 1")
+    ]);
+    const lastSeen = terminal?.last_seen || null;
+    const online = Boolean(lastSeen && Date.now() - Date.parse(lastSeen) <= 30_000);
+    return json({ online, last_seen: lastSeen, entry_id: terminal?.entry_id == null ? null : Number(terminal.entry_id), page: Number(terminal?.current_page || 1), mode: terminal?.mode || null, display: state }, 200, '大屏连接状态已读取。', { 'Cache-Control': 'no-store' });
+  }
 
   if (path === '/api/admin/media' && method === 'POST') {
     if (!env.BUCKET) error(503, '媒体存储尚未连接。');
@@ -917,14 +1041,17 @@ function serveAsset(request, pathname) {
   if (!asset) return new Response('Not found', { status: 404, headers: responseHeaders({ 'Content-Type': 'text/plain; charset=utf-8' }) });
   const previewFramePolicy = pathname === '/display.html' ? {
     'X-Frame-Options': 'SAMEORIGIN',
-    'Content-Security-Policy': "default-src 'self'; base-uri 'self'; connect-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'self'; img-src 'self' data:; media-src 'self'; object-src 'none'; script-src 'self'; style-src 'self'"
+    'Content-Security-Policy': "default-src 'self'; base-uri 'self'; connect-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'self'; img-src 'self' data:; media-src 'self'; object-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'"
   } : {};
   const headers = responseHeaders({
     'Content-Type': asset.contentType,
     'Cache-Control': pathname.endsWith('.html') ? 'no-cache' : 'public, max-age=3600',
     ...previewFramePolicy
   });
-  return new Response(request.method === 'HEAD' ? null : asset.body, { headers });
+  const body = asset.encoding === 'base64'
+    ? Uint8Array.from(atob(asset.body), character => character.charCodeAt(0))
+    : asset.body;
+  return new Response(request.method === 'HEAD' ? null : body, { headers });
 }
 
 async function handle(request, env) {

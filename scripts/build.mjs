@@ -20,7 +20,8 @@ async function listFiles(dir, prefix = '') {
 const mimeTypes = {
   '.css': 'text/css; charset=utf-8', '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml', '.txt': 'text/plain; charset=utf-8', '.webmanifest': 'application/manifest+json'
+  '.svg': 'image/svg+xml', '.txt': 'text/plain; charset=utf-8', '.webmanifest': 'application/manifest+json',
+  '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.otf': 'font/otf'
 };
 
 await rm(dist, { recursive: true, force: true });
@@ -31,9 +32,11 @@ await Promise.all([mkdir(serverDir, { recursive: true }), mkdir(metadataDir, { r
 
 const assets = {};
 for (const file of await listFiles(publicDir)) {
-  const contents = await readFile(path.join(publicDir, file), 'utf8');
+  const contents = await readFile(path.join(publicDir, file));
   const urlPath = `/${file.split(path.sep).join('/')}`;
-  assets[urlPath] = { contentType: mimeTypes[path.extname(file).toLowerCase()] || 'application/octet-stream', body: contents };
+  const contentType = mimeTypes[path.extname(file).toLowerCase()] || 'application/octet-stream';
+  const binary = contentType.startsWith('font/');
+  assets[urlPath] = { contentType, ...(binary ? { encoding: 'base64', body: contents.toString('base64') } : { body: contents.toString('utf8') }) };
 }
 
 const lucideIcons = [

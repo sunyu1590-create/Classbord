@@ -1,242 +1,384 @@
 (() => {
   'use strict';
   const $ = selector => document.querySelector(selector);
-  const markdown = window.markdownit({ html: false, linkify: false, breaks: true, typographer: false });
+  const markdown = window.createClassNoteMarkdown();
+  const defaults = {
+    mode: 'standard', theme: 'dark', title_size: 58, body_size: 30, line_height: 1.7,
+    library_visible: true, library_width: 23, show_brand: true, show_clock: true, hide_header_in_immersive: false,
+    auto_standby: false, empty_strategy: 'latest', wake_on_publish: true,
+    auto_page_turn: false, page_interval: 12
+  };
+  const card = $('#note-card');
+  const pageRoot = $('#note-pages');
+  const noteHeading = $('#note-heading');
+  const noteTitle = $('#note-title');
+  const historyList = $('#history-list');
+  const historyPanel = $('#history-panel');
+  const displayNotice = $('#display-connection');
+  const noticeText = $('#connection-message');
+  const pageControls = $('#page-controls');
+  let settings = { ...defaults };
+  let stateRevision = -1;
+  let controlRevision = -1;
+  let source = 'history';
+  let entries = [];
+  let allEntries = [];
+  let selectedId = null;
+  let followsLatest = true;
+  let selectedPage = 1;
+  let pages = [];
+  let localModeOverride = false;
+  let pollTimer = 0;
+  let pollBusy = false;
+  let pageTimer = 0;
+  let layoutTimer = 0;
+  let selectedFingerprint = '';
+  const terminalKind = new URLSearchParams(location.search).get('preview') === '1' ? 'preview' : 'screen';
+  let terminalId = readOrCreateTerminalId();
+  let lastHeadFingerprint = '';
+
+  function readOrCreateTerminalId() {
+    try {
+      const existing = localStorage.getItem('classnote.display.terminal');
+      if (existing && /^[A-Za-z0-9_-]{16,80}$/.test(existing)) return existing;
+      const generated = crypto.randomUUID().replaceAll('-', '_');
+      localStorage.setItem('classnote.display.terminal', generated);
+      return generated;
+    } catch { return `${Date.now()}_${Math.random().toString(36).slice(2)}`; }
+  }
+  function readCache() {
+    try { return JSON.parse(localStorage.getItem('classnote.display.cache.v1') || 'null'); } catch { return null; }
+  }
+  function saveCache(value) {
+    try { localStorage.setItem('classnote.display.cache.v1', JSON.stringify(value)); } catch {}
+  }
   function renderMedia(container) {
     for (const link of container.querySelectorAll('a[href]')) {
       const href = link.getAttribute('href');
       if (!/^\/api\/media\/video\/[A-Za-z0-9_-]{20,80}$/.test(href || '')) continue;
-      const video = document.createElement('video'); video.controls = true; video.preload = 'metadata'; video.src = href;
+      const video = document.createElement('video');
+      video.controls = true; video.preload = 'metadata'; video.src = href;
       video.setAttribute('aria-label', link.textContent || '视频'); link.replaceWith(video);
     }
-    for (const image of container.querySelectorAll('img')) image.loading = 'lazy';
-  }
-  const defaultLinkOpen = markdown.renderer.rules.link_open || ((tokens, index, options, env, self) => self.renderToken(tokens, index, options));
-  markdown.renderer.rules.link_open = (tokens, index, options, env, self) => {
-    tokens[index].attrSet('target', '_blank');
-    tokens[index].attrSet('rel', 'noopener noreferrer');
-    return defaultLinkOpen(tokens, index, options, env, self);
-  };
-
-  const card = $('#note-card');
-  const noteContent = $('#note-content');
-  const historyList = $('#history-list');
-  const historyEmpty = $('#history-empty');
-  const syncState = $('#sync-state');
-  const syncText = $('#sync-text');
-  const footer = $('#display-footer');
-  let entries = [];
-  let selectedId = null;
-  let followsLatest = true;
-  let autoplayTimer = 0;
-  let pollTimer = 0;
-  let pollBusy = false;
-  let footerSize = 13;
-
-  const readSetting = (key, fallback) => {
-    try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; }
-  };
-  const saveSetting = (key, value) => { try { localStorage.setItem(key, value); } catch {} };
-  const dateOnly = value => String(value || '').slice(0, 10);
-  const formatDate = value => {
-    const date = dateOnly(value);
-    if (!date) return '';
-    const [year, month, day] = date.split('-');
-    return `${year}.${month}.${day}`;
-  };
-  const summaryText = content => {
-    const temp = document.createElement('div');
-    temp.innerHTML = markdown.render(String(content || ''));
-    return (temp.textContent || '').replace(/\s+/g, ' ').trim();
-  };
-  const setSync = (message, error = false) => {
-    syncText.textContent = message;
-    syncState.classList.toggle('is-error', error);
-  };
-
-  function renderEntry(entry, animate = true) {
-    if (!entry) {
-      selectedId = null;
-      noteContent.replaceChildren();
-      const empty = document.createElement('div');
-      empty.className = 'display-empty';
-      const label = document.createElement('span'); label.className = 'eyebrow'; label.textContent = 'CLASSNOTE';
-      const heading = document.createElement('h1'); heading.textContent = $('#display-mode').value === 'queue' ? '展示队列为空' : '今天还没有知识点';
-      const body = document.createElement('p'); body.textContent = $('#display-mode').value === 'queue' ? '请在管理工作台添加知识点' : '已发布的内容会显示在这里';
-      empty.append(label, heading, body); noteContent.append(empty);
-      renderHistory();
-      updateControls();
-      return;
+    for (const image of container.querySelectorAll('img')) {
+      image.loading = 'eager';
+      image.addEventListener('load', schedulePagination, { once: true });
     }
-    selectedId = entry.id;
-    const apply = () => {
-      const header = document.createElement('header'); header.className = 'note-header';
-      const title = document.createElement('h1'); title.className = 'note-title';
-      if (entry.title) title.textContent = entry.title;
-      else { title.textContent = '知识点'; title.classList.add('is-untitled'); }
-      header.append(title);
-
-      const body = document.createElement('div'); body.className = 'note-markdown'; body.innerHTML = markdown.render(String(entry.content || '')); renderMedia(body);
-      const footerLine = document.createElement('div'); footerLine.className = 'note-footer';
-      const source = document.createElement('span'); source.className = 'source-name'; source.textContent = entry.source || 'Cici老师';
-      const divider = document.createElement('span'); divider.className = 'meta-divider'; divider.textContent = '·';
-      const updatedTime = new Date(entry.updated_at);
-      const updated = document.createElement('span');
-      updated.textContent = Number.isNaN(updatedTime.getTime()) ? '已发布' : `更新于 ${new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }).format(updatedTime)}`;
-      footerLine.append(source, divider, updated);
-      noteContent.replaceChildren(header, body, footerLine);
-      renderHistory();
-      updateControls();
-    };
-    if (!animate) { apply(); return; }
-    card.classList.add('is-switching');
-    window.setTimeout(() => {
-      apply();
-      requestAnimationFrame(() => card.classList.remove('is-switching'));
-    }, 120);
   }
-
+  const dateParts = date => String(date || '').slice(0, 10).split('-');
+  const formatDate = date => {
+    const [year, month, day] = dateParts(date);
+    return year && month && day ? `${year}.${month}.${day}` : '';
+  };
+  const localDay = () => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  };
+  function getJSON(url, options = {}) {
+    return fetch(url, { ...options, headers: { Accept: 'application/json', ...(options.headers || {}) }, credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(12000) })
+      .then(async response => {
+        const result = await response.json();
+        if (!response.ok || result.success !== true) throw new Error(result.message || `请求失败 (${response.status})`);
+        return result.data;
+      });
+  }
+  function setConnection(connected, message = '') {
+    document.body.classList.toggle('is-connected', connected);
+    displayNotice.classList.toggle('is-error', !connected);
+    displayNotice.hidden = connected;
+    noticeText.textContent = message || (connected ? '' : '连接中断，正在重连');
+  }
+  function applyTheme() {
+    const theme = settings.theme === 'system'
+      ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
+      : settings.theme;
+    document.body.dataset.theme = theme;
+  }
+  function applySettings() {
+    applyTheme();
+    const mode = localModeOverride ? 'standard' : settings.mode;
+    document.body.dataset.displayMode = mode;
+    document.body.classList.toggle('is-immersive', mode === 'immersive');
+    document.body.classList.toggle('is-standby', mode === 'standby');
+    const showHeader = (settings.show_brand || settings.show_clock) && !(mode === 'immersive' && settings.hide_header_in_immersive);
+    document.body.classList.toggle('hide-header', !showHeader);
+    $('#display-brand').hidden = !settings.show_brand;
+    $('#display-clock').hidden = !settings.show_clock;
+    historyPanel.hidden = !settings.library_visible || mode !== 'standard';
+    document.body.style.setProperty('--history-width', `${settings.library_width}vw`);
+    document.body.style.setProperty('--body-leading', String(settings.line_height));
+    const titleScale = Math.max(40, Math.min(88, Number(settings.title_size) || defaults.title_size));
+    const bodyScale = Math.max(20, Math.min(54, Number(settings.body_size) || defaults.body_size));
+    document.body.style.setProperty('--title-size-responsive', `min(${(titleScale / 1920 * 100).toFixed(3)}vw, ${(titleScale / 1080 * 100).toFixed(3)}vh)`);
+    document.body.style.setProperty('--body-size-responsive', `min(${(bodyScale / 1920 * 100).toFixed(3)}vw, ${(bodyScale / 1080 * 100).toFixed(3)}vh)`);
+    pageTimerRefresh();
+    schedulePagination();
+  }
+  function updateClock() {
+    const now = new Date();
+    const dateText = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' }).format(now);
+    const weekday = new Intl.DateTimeFormat('zh-CN', { weekday: 'long' }).format(now);
+    const time = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }).format(now);
+    $('#clock-date').textContent = dateText;
+    $('#clock-weekday').textContent = weekday;
+    $('#clock-time').textContent = time;
+    $('#standby-time').textContent = time;
+    $('#standby-date').textContent = dateText;
+    $('#standby-weekday').textContent = weekday;
+  }
   function renderHistory() {
     const fragment = document.createDocumentFragment();
     for (const entry of entries) {
       const button = document.createElement('button');
-      button.type = 'button'; button.className = `history-item${entry.id === selectedId ? ' is-selected' : ''}`;
-      button.setAttribute('role', 'option'); button.setAttribute('aria-selected', entry.id === selectedId ? 'true' : 'false');
-      const date = document.createElement('span'); date.className = 'history-date'; date.textContent = formatDate(entry.date);
-      const summary = document.createElement('p'); summary.className = 'history-summary'; summary.textContent = summaryText(entry.content);
-      button.append(date);
-      if (entry.title) { const title = document.createElement('span'); title.className = 'history-title'; title.textContent = entry.title; button.append(title); }
-      button.append(summary);
-      button.addEventListener('click', () => {
-        followsLatest = entries[0]?.id === entry.id;
-        renderEntry(entry);
-      });
+      button.type = 'button';
+      button.className = `history-item${Number(entry.id) === Number(selectedId) ? ' is-selected' : ''}`;
+      button.setAttribute('role', 'option');
+      button.setAttribute('aria-selected', String(Number(entry.id) === Number(selectedId)));
+      button.append(document.createElement('span'));
+      button.firstChild.className = 'history-date';
+      button.firstChild.textContent = formatDate(entry.date);
+      const title = document.createElement('span');
+      title.className = `history-title${entry.title ? '' : ' is-untitled'}`;
+      title.textContent = entry.title || '无标题';
+      button.append(title);
+      button.addEventListener('click', () => selectEntry(entry, { remote: false }));
       fragment.append(button);
     }
     historyList.replaceChildren(fragment);
-    $('#history-count').textContent = String(entries.length);
-    historyEmpty.hidden = entries.length > 0;
-    historyList.hidden = entries.length === 0;
   }
-
-  function selectedIndex() { return entries.findIndex(entry => entry.id === selectedId); }
-  function updateControls() {
-    const index = selectedIndex();
-    $('#prev-button').disabled = entries.length < 2 || index < 0 || index >= entries.length - 1;
-    $('#next-button').disabled = entries.length < 2 || index <= 0;
-    $('#today-button').disabled = entries.length === 0 || followsLatest && index === 0;
-    const progress = $('#queue-progress');
-    progress.hidden = $('#display-mode').value !== 'queue' || index < 0;
-    progress.textContent = index < 0 ? '' : `${index + 1} / ${entries.length}`;
+  function selectedIndex() { return entries.findIndex(entry => Number(entry.id) === Number(selectedId)); }
+  function selectEntry(entry, { remote = false, animate = true } = {}) {
+    selectedId = entry ? Number(entry.id) : null;
+    followsLatest = Boolean(entry && Number(entry.id) === Number(entries[0]?.id));
+    selectedPage = remote ? Math.max(1, selectedPage) : 1;
+    if (animate) card.classList.add('is-switching');
+    window.setTimeout(() => {
+      renderSelectedEntry();
+      if (animate) requestAnimationFrame(() => card.classList.remove('is-switching'));
+    }, animate ? 120 : 0);
   }
-
+  function renderSelectedEntry() {
+    const entry = entries.find(item => Number(item.id) === Number(selectedId)) || null;
+    pageRoot.replaceChildren(); pages = [];
+    noteHeading.hidden = !entry?.title;
+    noteTitle.textContent = entry?.title || '';
+    if (entry) {
+      selectedFingerprint = `${entry.id}:${entry.updated_at || ''}`;
+      const rendered = document.createElement('div');
+      rendered.innerHTML = markdown.render(String(entry.content || ''));
+      renderMedia(rendered);
+      const blocks = [...rendered.children];
+      if (!blocks.length && entry.content) {
+        const paragraph = document.createElement('p'); paragraph.textContent = entry.content; blocks.push(paragraph);
+      }
+      pages = paginateBlocks(blocks);
+    } else {
+      selectedFingerprint = '';
+      const empty = document.createElement('div');
+      empty.className = 'display-empty';
+      empty.textContent = '今天还没有知识点';
+      pageRoot.append(empty);
+    }
+    selectedPage = Math.min(Math.max(1, selectedPage), Math.max(1, pages.length));
+    showPage(selectedPage, false);
+    renderHistory();
+    applyEmptyStrategy();
+    pageTimerRefresh();
+    sendHeartbeat();
+  }
+  function paginateBlocks(blocks) {
+    if (!blocks.length) return [];
+    const availableHeight = Math.max(120, pageRoot.clientHeight || card.clientHeight - 160);
+    const measurePage = document.createElement('div');
+    measurePage.className = 'note-page is-current';
+    measurePage.style.cssText = `position:absolute;left:-300vw;top:0;width:${pageRoot.clientWidth}px;height:${availableHeight}px;visibility:hidden;pointer-events:none;`;
+    const measureContent = document.createElement('div');
+    measureContent.className = 'note-page-content';
+    measurePage.append(measureContent); pageRoot.append(measurePage);
+    const groups = [];
+    let group = [];
+    for (const block of blocks) {
+      const clone = block.cloneNode(true);
+      measureContent.append(clone);
+      if (measurePage.scrollHeight > measurePage.clientHeight + 2 && group.length) {
+        measureContent.removeChild(clone);
+        groups.push(group);
+        group = [block];
+        measureContent.replaceChildren(block.cloneNode(true));
+      } else group.push(block);
+    }
+    if (group.length) groups.push(group);
+    measurePage.remove();
+    const created = [];
+    for (const [index, groupBlocks] of groups.entries()) {
+      const page = document.createElement('section'); page.className = `note-page${index === 0 ? ' is-current' : ''}`;
+      page.setAttribute('aria-label', `第 ${index + 1} 页`);
+      const content = document.createElement('div'); content.className = 'note-page-content';
+      for (const block of groupBlocks) content.append(block);
+      page.append(content); created.push(page);
+    }
+    pageRoot.replaceChildren(...created);
+    return created;
+  }
+  function showPage(page, animate = true) {
+    if (!pages.length) {
+      pageControls.hidden = true;
+      return;
+    }
+    selectedPage = Math.min(Math.max(1, page), pages.length);
+    pages.forEach((item, index) => item.classList.toggle('is-current', index + 1 === selectedPage));
+    pageControls.hidden = pages.length < 2;
+    $('#page-count').textContent = pages.length > 1 ? `${selectedPage} / ${pages.length}` : '';
+    $('#page-prev').disabled = selectedPage <= 1;
+    $('#page-next').disabled = selectedPage >= pages.length;
+    if (animate) pages[selectedPage - 1]?.scrollTo({ top: 0, behavior: 'smooth' });
+    sendHeartbeat();
+  }
+  function schedulePagination() {
+    window.clearTimeout(layoutTimer);
+    if (!selectedId) return;
+    layoutTimer = window.setTimeout(() => {
+      const entry = entries.find(item => Number(item.id) === Number(selectedId));
+      if (entry) {
+        const oldPage = selectedPage;
+        renderSelectedEntry();
+        showPage(Math.min(oldPage, pages.length || 1), false);
+      }
+    }, 180);
+  }
+  function applyEmptyStrategy() {
+    const todayExists = allEntries.some(entry => String(entry.date).slice(0, 10) === localDay());
+    const mode = localModeOverride ? 'standard' : settings.mode;
+    const autoStandby = mode !== 'standby' && settings.auto_standby && !todayExists && settings.empty_strategy === 'standby';
+    const shouldStandby = mode === 'standby' || autoStandby;
+    const effectiveMode = shouldStandby ? 'standby' : mode;
+    document.body.dataset.displayMode = effectiveMode;
+    document.body.classList.toggle('is-standby', shouldStandby);
+    historyPanel.hidden = !settings.library_visible || effectiveMode !== 'standard';
+  }
+  async function sendHeartbeat() {
+    try {
+      await getJSON('/api/display/heartbeat', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ terminal_id: terminalId, kind: terminalKind, entry_id: selectedId, page: selectedPage, mode: document.body.dataset.displayMode || 'standard' })
+      });
+    } catch { /* status is refreshed on the next synchronization pass */ }
+  }
   async function refresh() {
     if (pollBusy) return;
     pollBusy = true;
-    const requestedMode = $('#display-mode').value;
     try {
-      const response = await fetch(requestedMode === 'queue' ? '/api/queue' : '/api/knowledge', { headers: { Accept: 'application/json' }, cache: 'no-store' });
-      const result = await response.json();
-      if (!response.ok || !result.success || !Array.isArray(result.data)) throw new Error(result.message || '同步失败');
-      if (requestedMode !== $('#display-mode').value) return;
-      const previousHead = entries[0];
-      const oldSelected = selectedId;
-      entries = result.data;
-      if (!entries.length) {
-        renderEntry(null, false);
-        setSync('已同步');
-      } else {
-        const selected = entries.find(entry => entry.id === oldSelected);
-        if (followsLatest || !selected) {
-          followsLatest = true;
-          renderEntry(entries[0], oldSelected !== entries[0].id && oldSelected !== null);
-        } else {
-          renderHistory();
-          updateControls();
-        }
-        const changed = previousHead && (previousHead.id !== entries[0].id || previousHead.updated_at !== entries[0].updated_at);
-        if (changed) {
-          card.classList.add('is-new-data');
-          window.setTimeout(() => card.classList.remove('is-new-data'), 700);
-        }
-        setSync('已同步');
+      const remote = await getJSON('/api/display/state');
+      if (Number(remote.config_revision) !== stateRevision) {
+        stateRevision = Number(remote.config_revision);
+        settings = { ...defaults, ...(remote.settings || {}) };
+        localModeOverride = false;
+        applySettings();
       }
-    } catch {
-      setSync('同步失败，保留当前内容', true);
+      const newControl = Number(remote.control?.revision || 0) !== controlRevision;
+      if (newControl) {
+        controlRevision = Number(remote.control?.revision || 0);
+        source = remote.control?.source === 'queue' ? 'queue' : 'history';
+      }
+      const [selectedData, allData] = await Promise.all([
+        getJSON(source === 'queue' ? '/api/queue' : '/api/knowledge'),
+        source === 'queue' ? getJSON('/api/knowledge') : Promise.resolve(null)
+      ]);
+      if (!Array.isArray(selectedData) || !Array.isArray(allData || selectedData)) throw new Error('大屏内容格式无效。');
+      const previousHead = entries[0];
+      const nextFingerprint = selectedData[0] ? `${selectedData[0].id}:${selectedData[0].updated_at}` : '';
+      entries = selectedData;
+      allEntries = allData || selectedData;
+      const requestedEntryId = remote.control?.entry_id == null ? null : Number(remote.control.entry_id);
+      const requestedEntry = requestedEntryId == null ? null : entries.find(item => Number(item.id) === requestedEntryId);
+      const changedHead = nextFingerprint && nextFingerprint !== lastHeadFingerprint;
+      if (newControl) {
+        const target = requestedEntry || entries[0] || null;
+        selectedPage = Math.max(1, Number(remote.control?.page || 1));
+        if (target) selectEntry(target, { remote: true, animate: selectedId !== null && Number(selectedId) !== Number(target.id) });
+        else selectEntry(null, { remote: true, animate: false });
+      } else if (!entries.some(item => Number(item.id) === Number(selectedId))) {
+        const target = entries[0] || null;
+        selectEntry(target, { remote: true, animate: false });
+      } else if (changedHead && nextFingerprint !== lastHeadFingerprint && settings.wake_on_publish && document.body.classList.contains('is-standby')) {
+        localModeOverride = true;
+        selectEntry(entries[0], { remote: true, animate: true });
+        applySettings();
+      } else if (changedHead && followsLatest && Number(selectedId) !== Number(entries[0]?.id)) {
+        selectEntry(entries[0], { remote: true, animate: true });
+      } else {
+        const selected = entries.find(item => Number(item.id) === Number(selectedId));
+        const fingerprint = selected ? `${selected.id}:${selected.updated_at || ''}` : '';
+        if (fingerprint !== selectedFingerprint) renderSelectedEntry(); else renderHistory();
+        applyEmptyStrategy();
+      }
+      if (changedHead && lastHeadFingerprint && lastHeadFingerprint !== nextFingerprint) {
+        card.classList.add('is-new-data');
+        window.setTimeout(() => card.classList.remove('is-new-data'), 700);
+      }
+      lastHeadFingerprint = nextFingerprint;
+      saveCache({ state: remote, entries, all_entries: allEntries, saved_at: Date.now() });
+      setConnection(true);
+      await sendHeartbeat();
+    } catch (error) {
+      const cached = readCache();
+      if ((!entries.length || !selectedId) && cached && Array.isArray(cached.entries)) {
+        settings = { ...defaults, ...(cached.state?.settings || {}) };
+        stateRevision = Number(cached.state?.config_revision || 0);
+        entries = cached.entries; allEntries = cached.all_entries || cached.entries;
+        const target = entries.find(item => Number(item.id) === Number(selectedId)) || entries[0] || null;
+        applySettings(); selectEntry(target, { remote: true, animate: false });
+      }
+      setConnection(false, error?.name === 'TimeoutError' ? '连接超时，正在重连' : '连接中断，正在重连');
     } finally {
       pollBusy = false;
       window.clearTimeout(pollTimer);
-      pollTimer = window.setTimeout(refresh, requestedMode !== $('#display-mode').value ? 0 : 5000);
+      pollTimer = window.setTimeout(refresh, 5000);
     }
   }
-
-  function goToday() {
-    if (!entries.length) return;
-    followsLatest = true;
-    renderEntry(entries[0]);
-  }
-  function move(direction) {
+  function nextEntry(delta) {
     const index = selectedIndex();
     if (index < 0) return;
-    const nextIndex = index + direction;
-    if (nextIndex < 0 || nextIndex >= entries.length) return;
-    followsLatest = nextIndex === 0;
-    renderEntry(entries[nextIndex]);
+    const target = entries[index + delta];
+    if (target) selectEntry(target);
   }
-  function startAutoplay() {
-    window.clearInterval(autoplayTimer);
-    if (!$('#autoplay-toggle').checked || entries.length < 2) return;
-    const ms = Number($('#interval-select').value) * 1000;
-    autoplayTimer = window.setInterval(() => {
-      const index = selectedIndex();
-      if (index < 0 || index === entries.length - 1) goToday();
-      else move(1);
-    }, ms);
+  function nextPage(delta) { showPage(selectedPage + delta); }
+  function pageTimerRefresh() {
+    window.clearInterval(pageTimer);
+    if (!settings.auto_page_turn || settings.mode === 'standby') return;
+    pageTimer = window.setInterval(() => {
+      if (pages.length > 1 && selectedPage < pages.length) nextPage(1);
+    }, Math.max(5, Number(settings.page_interval) || 12) * 1000);
   }
   async function toggleFullscreen() {
     try {
       if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
       else await document.exitFullscreen();
-    } catch { setSync('全屏不可用', true); }
-  }
-  function setFooterSize(value) {
-    footerSize = Math.max(10, Math.min(24, value));
-    footer.style.setProperty('--footer-font-size', `${footerSize}px`);
-    saveSetting('classnote.footerFontSize', String(footerSize));
-  }
-  function clockTick() {
-    const now = new Date();
-    $('#clock-date').textContent = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(now).replaceAll('/', '.');
-    $('#clock-weekday').textContent = new Intl.DateTimeFormat('zh-CN', { weekday: 'long' }).format(now);
-    $('#clock-time').textContent = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(now);
+    } catch { setConnection(false, '当前浏览器不支持全屏'); }
   }
 
-  $('#today-button').addEventListener('click', goToday);
-  $('#prev-button').addEventListener('click', () => move(1));
-  $('#next-button').addEventListener('click', () => move(-1));
-  $('#display-mode').addEventListener('change', () => { followsLatest = true; selectedId = null; refresh(); });
-  $('#autoplay-toggle').addEventListener('change', startAutoplay);
-  $('#interval-select').addEventListener('change', startAutoplay);
-  $('#fullscreen-button').addEventListener('click', toggleFullscreen);
-  $('#font-down').addEventListener('click', () => setFooterSize(footerSize - 1));
-  $('#font-up').addEventListener('click', () => setFooterSize(footerSize + 1));
+  $('#page-prev').addEventListener('click', () => nextPage(-1));
+  $('#page-next').addEventListener('click', () => nextPage(1));
   document.addEventListener('keydown', event => {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     const target = event.target;
     if (target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return;
-    if (event.key === 'ArrowLeft') { event.preventDefault(); move(1); }
-    else if (event.key === 'ArrowRight') { event.preventDefault(); move(-1); }
-    else if (event.key === 'Home') { event.preventDefault(); goToday(); }
-    else if (event.code === 'Space') { event.preventDefault(); $('#autoplay-toggle').click(); }
+    if (event.key === 'ArrowLeft') { event.preventDefault(); nextEntry(-1); }
+    else if (event.key === 'ArrowRight') { event.preventDefault(); nextEntry(1); }
+    else if (event.key === 'ArrowUp') { event.preventDefault(); nextPage(-1); }
+    else if (event.key === 'ArrowDown') { event.preventDefault(); nextPage(1); }
     else if (event.key.toLowerCase() === 'f') { event.preventDefault(); toggleFullscreen(); }
   });
-
-  const savedInterval = readSetting('classnote.autoplayInterval', '8');
-  if ([...$('#interval-select').options].some(option => option.value === savedInterval)) $('#interval-select').value = savedInterval;
-  $('#interval-select').addEventListener('change', () => saveSetting('classnote.autoplayInterval', $('#interval-select').value));
-  $('#autoplay-toggle').checked = readSetting('classnote.autoplay', 'false') === 'true';
-  $('#autoplay-toggle').addEventListener('change', () => { saveSetting('classnote.autoplay', String($('#autoplay-toggle').checked)); startAutoplay(); });
-  setFooterSize(Number.parseInt(readSetting('classnote.footerFontSize', '13'), 10) || 13);
-  clockTick(); window.setInterval(clockTick, 1000);
+  matchMedia('(prefers-color-scheme: light)').addEventListener?.('change', () => { if (settings.theme === 'system') applyTheme(); });
+  if ('ResizeObserver' in window) new ResizeObserver(schedulePagination).observe(pageRoot);
+  updateClock(); window.setInterval(updateClock, 1000);
+  const initialCache = readCache();
+  if (initialCache && Array.isArray(initialCache.entries)) {
+    settings = { ...defaults, ...(initialCache.state?.settings || {}) };
+    entries = initialCache.entries; allEntries = initialCache.all_entries || entries;
+    selectedId = entries[0]?.id ?? null;
+    followsLatest = true;
+    applySettings(); renderSelectedEntry();
+  }
   refresh();
 })();
