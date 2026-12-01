@@ -6,3 +6,14 @@
 .cn-select-popover.is-above,.cn-temporal-popover.is-above,.cn-color-popover.is-above{top:auto;bottom:calc(100% + 5px)}
 body.admin-page .cn-select-trigger,body.admin-page .cn-temporal-trigger,body.admin-page .cn-color-trigger{color:var(--text,#f2f2f2)}
 @media(max-width:700px){.course-edit-form{bottom:calc(96px + env(safe-area-inset-bottom));max-height:calc(100dvh - 140px);overflow:auto;overscroll-behavior:contain}}
+.cn-temporal-time-controls{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:8px;margin-top:10px;padding-top:12px}
+.cn-temporal-time-heading{grid-column:1/-1;color:var(--muted,#929292);font-size:11px}
+.cn-temporal-time-field{display:grid;min-width:0;gap:5px;color:var(--muted,#929292);font-size:11px}
+.cn-temporal-time-field input{width:100%;height:44px;font-size:18px}
+.cn-temporal-time-separator{align-self:end;padding-bottom:9px;color:var(--muted,#929292);font:20px/1 var(--mono,monospace)}
+.cn-temporal-quick-times{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;overflow:visible;margin-top:5px;padding:0}
+.cn-temporal-quick-times button,.cn-temporal-actions button{min-width:0;min-height:40px;padding:0 7px;font-size:12px}
+.cn-temporal-popover.is-mobile-sheet{width:auto;max-width:none;max-height:72dvh;padding:16px;border-radius:16px;box-shadow:0 16px 42px #0006}
+.cn-temporal-popover.is-mobile-sheet .cn-temporal-actions{position:sticky;bottom:-16px;margin:12px -16px -16px;padding:10px 16px calc(10px + env(safe-area-inset-bottom));border-top:1px solid var(--line,#353535);background:var(--surface,#191919)}
+.cn-temporal-popover.is-mobile-sheet .cn-temporal-actions button{min-height:44px}
+@media(max-width:360px){.cn-temporal-popover.is-mobile-sheet{padding:14px}.cn-temporal-popover.is-mobile-sheet .cn-temporal-actions{bottom:-14px;margin-right:-14px;margin-left:-14px;padding-right:14px;padding-left:14px}}

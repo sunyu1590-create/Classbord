@@ -52,9 +52,9 @@
           <div class="feature-center-content" id="feature-center-content">
             <section class="feature-group" data-feature-group>
               <h3>内容管理</h3><div class="feature-grid">
-                <button class="feature-module" data-view="drafts" data-feature-search="草稿 未完成 编辑"><span class="feature-module-icon" data-lucide="file-pen"></span><span class="feature-module-name">草稿</span><span class="feature-count" id="more-draft-count" aria-label="草稿数量">—</span></button>
-                <button class="feature-module" data-view="scheduled" data-feature-search="待发布 定时发布 计划发布"><span class="feature-module-icon" data-lucide="calendar-clock"></span><span class="feature-module-name">待发布</span><span class="feature-count" id="more-scheduled-count" aria-label="待发布数量">—</span></button>
-                <button class="feature-module" data-view="trash" data-feature-search="回收站 已删除 恢复"><span class="feature-module-icon" data-lucide="trash-2"></span><span class="feature-module-name">回收站</span><span class="feature-count" id="more-trash-count" aria-label="回收站数量">—</span></button>
+                <button class="feature-module" data-view="drafts" data-feature-search="草稿 未完成 编辑"><span class="feature-module-icon" data-lucide="file-pen"></span><span class="feature-module-name">草稿</span><span class="feature-count" id="more-draft-count" aria-label="草稿数量" hidden></span></button>
+                <button class="feature-module" data-view="scheduled" data-feature-search="待发布 定时发布 计划发布"><span class="feature-module-icon" data-lucide="calendar-clock"></span><span class="feature-module-name">待发布</span><span class="feature-count" id="more-scheduled-count" aria-label="待发布数量" hidden></span></button>
+                <button class="feature-module" data-view="trash" data-feature-search="回收站 已删除 恢复"><span class="feature-module-icon" data-lucide="trash-2"></span><span class="feature-module-name">回收站</span><span class="feature-count" id="more-trash-count" aria-label="回收站数量" hidden></span></button>
               </div>
             </section>
             <section class="feature-group" data-feature-group>
@@ -179,19 +179,21 @@
               <div class="library-filter-actions">
                 <details class="filter-popover"><summary class="icon-button" aria-label="筛选与排序"><span data-lucide="sliders-horizontal"></span></summary><div class="filter-sheet"><label>学科<select id="filter-subject"><option value="">全部学科</option></select></label><label>标签<select id="filter-tag"><option value="">全部标签</option></select></label><label>开始日期<input id="filter-from" type="date"></label><label>结束日期<input id="filter-to" type="date"></label><label>排序<select id="filter-sort"><option value="updated">最近更新</option><option value="created">最近创建</option><option value="date">记录日期</option><option value="title">标题</option></select></label><label class="filter-check"><input id="filter-favorite" type="checkbox">仅看收藏</label><label class="filter-check"><input id="filter-pinned" type="checkbox">仅看置顶</label><button class="text-button" id="clear-filters" type="button">清除筛选</button><button class="text-button" id="knowledge-metadata-open" type="button"><span data-lucide="tags"></span>管理学科与标签</button></div></details>
                 <button class="icon-button" id="calendar-toggle" type="button" aria-label="日历视图"><span data-lucide="calendar-days"></span></button>
+                <button class="icon-button" id="library-new-entry" type="button" aria-label="新建知识点" title="新建知识点" hidden><span data-lucide="plus"></span></button>
+                <button class="icon-button" id="knowledge-multiselect-toggle" type="button" aria-label="进入多选模式" title="多选知识点" aria-pressed="false" hidden><span data-lucide="list-checks"></span></button>
               </div>
             </div>
             <div id="library-home">
               <div class="collection-list" aria-label="知识分类">
-                <button class="collection-row" data-collection="published" type="button"><span class="collection-symbol"><span data-lucide="library-big"></span></span><span>正式记录</span><span class="collection-count" id="collection-published-count">—</span><span data-lucide="chevron-right"></span></button>
-                <button class="collection-row" data-collection="drafts" type="button"><span class="collection-symbol"><span data-lucide="file-pen"></span></span><span>草稿</span><span class="collection-count" id="collection-drafts-count">—</span><span data-lucide="chevron-right"></span></button>
-                <button class="collection-row" data-collection="scheduled" type="button"><span class="collection-symbol"><span data-lucide="clock"></span></span><span>待发布</span><span class="collection-count" id="collection-scheduled-count">—</span><span data-lucide="chevron-right"></span></button>
-                <button class="collection-row" data-collection="trash" type="button"><span class="collection-symbol"><span data-lucide="trash-2"></span></span><span>最近删除</span><span class="collection-count" id="collection-trash-count">—</span><span data-lucide="chevron-right"></span></button>
+                <button class="collection-row" data-collection="published" type="button"><span class="collection-symbol"><span data-lucide="library-big"></span></span><span>正式记录</span><span class="collection-count" id="collection-published-count" hidden></span><span data-lucide="chevron-right"></span></button>
+                <button class="collection-row" data-collection="drafts" type="button"><span class="collection-symbol"><span data-lucide="file-pen"></span></span><span>草稿</span><span class="collection-count" id="collection-drafts-count" hidden></span><span data-lucide="chevron-right"></span></button>
+                <button class="collection-row" data-collection="scheduled" type="button"><span class="collection-symbol"><span data-lucide="clock"></span></span><span>待发布</span><span class="collection-count" id="collection-scheduled-count" hidden></span><span data-lucide="chevron-right"></span></button>
+                <button class="collection-row" data-collection="trash" type="button"><span class="collection-symbol"><span data-lucide="trash-2"></span></span><span>最近删除</span><span class="collection-count" id="collection-trash-count" hidden></span><span data-lucide="chevron-right"></span></button>
                 <button class="collection-row" data-collection="recent" type="button"><span class="collection-symbol"><span data-lucide="history"></span></span><span>最近编辑</span><span class="collection-count" aria-hidden="true"></span><span data-lucide="chevron-right"></span></button>
               </div>
             </div>
             <div id="library-results" hidden>
-              <div class="subpage-heading"><button class="icon-button" id="library-back" type="button" aria-label="返回知识库"><span data-lucide="chevron-left"></span></button><h2 id="library-list-title">正式记录</h2></div>
+              <div class="library-results-heading"><h2 id="library-list-title" class="sr-only" aria-live="polite">知识点记录</h2></div>
               <div class="content-tabs" id="library-type-tabs" role="tablist" aria-label="知识类型"><button class="segment is-active" data-library-mode="published" role="tab" aria-selected="true" type="button">正式记录</button><button class="segment" data-library-mode="drafts" role="tab" aria-selected="false" type="button">草稿</button></div>
               <div class="class-bulk-copy-actions" id="class-bulk-copy-actions" hidden><span id="class-bulk-copy-count">已选 0 条</span><div><button class="text-button" id="class-bulk-copy-clear" type="button">清除选择</button><button class="button button-primary" id="class-bulk-copy-submit" type="button" disabled><span data-lucide="copy"></span>复制到班级</button></div></div>
               <div class="knowledge-bulk-actions" id="knowledge-bulk-actions" hidden><span id="knowledge-bulk-count">已选 0 条</span><div><button class="text-button" id="knowledge-bulk-select-page" type="button">选择当前页</button><button class="text-button" id="knowledge-bulk-clear" type="button">清除</button><button class="button button-secondary" id="knowledge-bulk-edit" type="button"><span data-lucide="list-filter"></span>批量管理</button></div></div>
@@ -555,16 +557,19 @@
             </div>
           </div>
           <div class="settings-detail" id="settings-detail" hidden>
-            <div class="settings-detail-top"><button class="icon-button" id="settings-back" type="button" aria-label="返回设置"><span data-lucide="chevron-left"></span></button></div>
           <div class="settings-group" data-settings-panel="appearance"><section class="settings-section"><h3>主题</h3><div class="theme-options"><button data-theme-option="system" type="button">跟随系统</button><button data-theme-option="light" type="button">浅色</button><button data-theme-option="dark" type="button">深色</button></div><label class="setting-switch-row" for="reduce-motion"><span>减少动态效果</span><input id="reduce-motion" type="checkbox"></label></section></div>
           <div class="settings-group" data-settings-panel="security" hidden><section class="settings-section admin-security-settings">
-            <div class="section-title-row"><h3>管理员访问</h3><span class="status-pill" id="admin-security-state">读取中</span></div>
+            <section aria-label="管理员访问控制">
             <p class="admin-security-warning" id="admin-security-warning" hidden>管理员登录已关闭。任何能够访问此管理端网址的人都可以查看和修改班级数据。</p>
-            <label class="setting-switch-row" for="admin-login-enabled"><span>要求管理员密码登录</span><input id="admin-login-enabled" type="checkbox"></label>
-            <p class="settings-note" id="admin-security-password-state">管理员密码状态读取中</p>
-            <div class="admin-security-password-fields" id="admin-current-password-field" hidden><label for="admin-current-password">当前密码</label><input id="admin-current-password" type="password" autocomplete="current-password" minlength="12" maxlength="512"></div>
-            <div class="admin-security-password-fields"><label for="admin-new-password">设置新管理员密码</label><input id="admin-new-password" type="password" autocomplete="new-password" minlength="12" maxlength="512" placeholder="至少 12 个字符"></div>
-            <div class="admin-security-password-fields"><label for="admin-confirm-password">再次输入新密码</label><input id="admin-confirm-password" type="password" autocomplete="new-password" minlength="12" maxlength="512"></div>
+            <label class="setting-switch-row admin-security-access-row" for="admin-login-enabled"><span>要求管理员密码登录</span><span class="status-pill" id="admin-security-state">读取中</span><input id="admin-login-enabled" type="checkbox"></label>
+            </section>
+            <div class="admin-security-password-row"><p class="settings-note" id="admin-security-password-state">管理员密码状态读取中</p><button class="button button-secondary" id="admin-password-edit-open" type="button">设置管理员密码</button></div>
+            <div class="admin-security-password-edit" id="admin-password-edit" hidden>
+              <div class="admin-security-password-fields" id="admin-current-password-field" hidden><label for="admin-current-password">当前密码</label><input id="admin-current-password" type="password" autocomplete="current-password" minlength="12" maxlength="512"></div>
+              <div class="admin-security-password-fields"><label for="admin-new-password">新管理员密码</label><input id="admin-new-password" type="password" autocomplete="new-password" minlength="12" maxlength="512" placeholder="至少 12 个字符"></div>
+              <div class="admin-security-password-fields"><label for="admin-confirm-password">确认新密码</label><input id="admin-confirm-password" type="password" autocomplete="new-password" minlength="12" maxlength="512"></div>
+              <div class="admin-security-password-actions"><button class="button button-primary" id="admin-password-edit-save" type="button"><span data-lucide="save"></span>保存新密码</button><button class="button button-secondary" id="admin-password-edit-cancel" type="button">取消</button></div>
+            </div>
             <div class="admin-security-actions"><button class="button button-primary" id="admin-security-save" type="button"><span data-lucide="save"></span>保存访问设置</button><span id="admin-security-feedback" class="settings-note" role="status" aria-live="polite"></span></div>
           </section></div>
           <div class="settings-group" data-settings-panel="data" hidden><section class="settings-section"><div class="section-title-row"><div><span data-lucide="file-text"></span><h3>数据导入与导出</h3></div></div><div class="settings-actions"><a class="button button-secondary" href="/api/admin/export.json"><span data-lucide="download"></span>导出 JSON</a><a class="button button-secondary" href="/api/admin/export.txt"><span data-lucide="download"></span>导出 TXT</a><label class="button button-secondary file-button"><span data-lucide="upload"></span>导入<input id="import-file" type="file" accept=".json,.txt,application/json,text/plain"></label></div></section></div>

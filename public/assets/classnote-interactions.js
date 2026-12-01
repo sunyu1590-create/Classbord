@@ -6,19 +6,43 @@
   const icon = name => `<img class="ui-icon" src="/assets/icons/${name}.svg" alt="" aria-hidden="true">`;
   function mountFloatingPopover(panel, anchor, maxWidth=360) {
     document.body.append(panel);
-    panel.style.position='fixed';panel.style.right='auto';panel.style.bottom='auto';
     const viewport=window.visualViewport;
-    const topInset=Math.max(8,viewport?.offsetTop||0)+8;
-    const bottomEdge=(viewport?.offsetTop||0)+(viewport?.height||window.innerHeight)-8;
-    const rect=anchor.getBoundingClientRect(),width=Math.min(Math.max(rect.width,220),maxWidth,window.innerWidth-24);
-    const left=Math.max(12,Math.min(window.innerWidth-width-12,rect.left));
+    const viewWidth=viewport?.width||window.innerWidth;
+    const viewHeight=viewport?.height||window.innerHeight;
+    const viewTop=viewport?.offsetTop||0;
+    panel.style.position='fixed';panel.style.right='auto';panel.style.bottom='auto';
+    if(panel.classList.contains('cn-temporal-popover')&&viewWidth<=600){
+      panel.classList.add('is-mobile-sheet');
+      panel.style.left='max(12px,env(safe-area-inset-left))';panel.style.width='auto';panel.style.top='auto';panel.style.bottom='auto';
+      panel.style.right='max(12px,env(safe-area-inset-right))';
+      const positionSheet=()=>{
+        if(!panel.isConnected)return;
+        const visibleTop=viewport?.offsetTop||0,visibleHeight=viewport?.height||window.innerHeight;
+        panel.style.maxHeight=`min(72dvh,${Math.max(160,visibleHeight-32)}px)`;
+        const height=panel.getBoundingClientRect().height;
+        panel.style.top=`${Math.max(visibleTop+8,visibleTop+visibleHeight-height-8)}px`;
+      };
+      requestAnimationFrame(positionSheet);
+      const reposition=()=>requestAnimationFrame(positionSheet);
+      viewport?.addEventListener('resize',reposition);
+      viewport?.addEventListener('scroll',reposition);
+      window.addEventListener('resize',reposition,{passive:true});
+      panel._cnViewportCleanup=()=>{viewport?.removeEventListener('resize',reposition);viewport?.removeEventListener('scroll',reposition);window.removeEventListener('resize',reposition);};
+      return;
+    }
+    const topInset=Math.max(8,viewTop)+8;
+    const bottomEdge=viewTop+viewHeight-8;
+    const rect=anchor.getBoundingClientRect(),width=Math.min(Math.max(rect.width,220),maxWidth,viewWidth-24);
+    const left=Math.max(12,Math.min(viewWidth-width-12,rect.left));
     panel.style.left=`${left}px`;panel.style.width=`${width}px`;
     panel.style.maxHeight=`${Math.max(140,Math.min(360,bottomEdge-topInset-16))}px`;
     requestAnimationFrame(()=>{
       if(!panel.isConnected)return;
       const height=panel.getBoundingClientRect().height;
       const below=bottomEdge-rect.bottom-6,above=rect.top-topInset-6;
-      panel.style.top=`${Math.max(topInset,below<Math.min(height,190)&&above>below?rect.top-height-6:rect.bottom+6)}px`;
+      const placeAbove=below<Math.min(height,190)&&above>below;
+      const proposed=placeAbove?rect.top-height-6:rect.bottom+6;
+      panel.style.top=`${Math.max(topInset,Math.min(bottomEdge-height,proposed))}px`;
     });
   }
 
@@ -114,19 +138,52 @@
     const getCurrent=()=>input.value||'';
     const display=()=>{const value=getCurrent();if(input.validity.valid){trigger.removeAttribute('aria-invalid');wrap.querySelector('.cn-field-error')?.remove();}if(kind==='date')valueLabel.textContent=value?formatDateLabel(value):'选择日期';else if(kind==='time')valueLabel.textContent=value||'选择时间';else valueLabel.textContent=value?`${formatDateLabel(value.slice(0,10))} · ${value.slice(11,16)}`:'选择日期和时间';trigger.disabled=input.disabled;};
     const emit=()=>{input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));display();};
-    const close=()=>{panel?.remove();panel=null;trigger.setAttribute('aria-expanded','false');if(closeActivePopup===close)closeActivePopup=null;};
+    const close=()=>{panel?._cnViewportCleanup?.();panel?.remove();panel=null;trigger.setAttribute('aria-expanded','false');if(closeActivePopup===close)closeActivePopup=null;};
     const commitDate=date=>{if(input.min&&date<input.min||input.max&&date>input.max)return false;const value=kind==='date'?date:kind==='datetime-local'?`${date}T${pad2(hourValue)}:${pad2(minuteValue)}`:date;if(kind==='date'||kind==='datetime-local'){input.value=value;emit();}return true;};
     const open=()=>{
       if(input.disabled||panel)return;closeActivePopup?.();panel=document.createElement('div');panel.className='cn-temporal-popover';panel.setAttribute('role','dialog');panel.setAttribute('aria-label',trigger.getAttribute('aria-label'));
       const updateMonth=()=>{if(kind==='time')return;const [year,month]=cursor.split('-').map(Number);monthLabel.textContent=`${year}年 ${month}月`;days.replaceChildren();const first=new Date(year,month-1,1),offset=(first.getDay()+6)%7,total=Math.ceil((offset+new Date(year,month,0).getDate())/7)*7;for(let index=0;index<total;index++){const dayNum=index-offset+1,dayButton=document.createElement('button');dayButton.type='button';dayButton.className='cn-calendar-day';if(dayNum<1||dayNum>new Date(year,month,0).getDate()){dayButton.disabled=true;dayButton.classList.add('is-outside');dayButton.textContent='';}else{const date=`${year}-${pad2(month)}-${pad2(dayNum)}`;dayButton.textContent=String(dayNum);dayButton.dataset.date=date;if(date===temporalDate(getCurrent()))dayButton.classList.add('is-selected');if(date===todayLocal())dayButton.classList.add('is-today');if(input.min&&date<input.min||input.max&&date>input.max)dayButton.disabled=true;dayButton.setAttribute('aria-label',formatDateLabel(date));dayButton.addEventListener('click',()=>{selectedDate=date;cursor=date.slice(0,7);if(kind==='date'){commitDate(date);close();trigger.focus({preventScroll:true});}else updateMonth();});}days.append(dayButton);}};
-      const timeControls=()=>{const existingTime=kind==='time'?input.value:input.value.slice(11,16);if(existingTime){[hourValue,minuteValue]=existingTime.split(':').map(Number);}const time=document.createElement('div');time.className='cn-temporal-time-controls';const label=document.createElement('span');label.textContent='时间';const hour=document.createElement('input');hour.type='number';hour.min='0';hour.max='23';hour.step='1';hour.inputMode='numeric';hour.setAttribute('aria-label','小时');hour.value=String(hourValue);const colon=document.createElement('span');colon.textContent=':';const minute=document.createElement('input');minute.type='number';minute.min='0';minute.max='59';minute.step='5';minute.inputMode='numeric';minute.setAttribute('aria-label','分钟');minute.value=pad2(minuteValue);hour.addEventListener('input',()=>{const number=Number(hour.value);if(Number.isInteger(number)&&number>=0&&number<=23)hourValue=number;});minute.addEventListener('input',()=>{const number=Number(minute.value);if(Number.isInteger(number)&&number>=0&&number<=59)minuteValue=number;});const quick=document.createElement('div');quick.className='cn-temporal-quick-times';for(const value of ['08:00','09:00','12:00','13:00','15:00','17:00']){const button=document.createElement('button');button.type='button';button.textContent=value;button.addEventListener('click',()=>{[hourValue,minuteValue]=value.split(':').map(Number);hour.value=String(hourValue);minute.value=pad2(minuteValue);});quick.append(button);}time.append(label,hour,colon,minute,quick);return time;};
+      const timeControls=()=>{
+        const existingTime=kind==='time'?input.value:input.value.slice(11,16);
+        if(existingTime)[hourValue,minuteValue]=existingTime.split(':').map(Number);
+        const time=document.createElement('div');time.className='cn-temporal-time-controls';
+        const heading=document.createElement('span');heading.className='cn-temporal-time-heading';heading.textContent='24小时制';
+        const hourField=document.createElement('label');hourField.className='cn-temporal-time-field';
+        const hourLabel=document.createElement('span');hourLabel.textContent='小时 · 00–23';
+        const hour=document.createElement('input');hour.type='number';hour.min='0';hour.max='23';hour.step='1';hour.inputMode='numeric';hour.setAttribute('aria-label','小时（00至23）');hour.value=pad2(hourValue);
+        hourField.append(hourLabel,hour);
+        const colon=document.createElement('span');colon.className='cn-temporal-time-separator';colon.textContent=':';colon.setAttribute('aria-hidden','true');
+        const minuteField=document.createElement('label');minuteField.className='cn-temporal-time-field';
+        const minuteLabel=document.createElement('span');minuteLabel.textContent='分钟 · 00–59';
+        const minute=document.createElement('input');minute.type='number';minute.min='0';minute.max='59';minute.step='1';minute.inputMode='numeric';minute.setAttribute('aria-label','分钟（00至59）');minute.value=pad2(minuteValue);
+        minuteField.append(minuteLabel,minute);
+        const bindTimeInput=(field,max,assign)=>{
+          const sync=()=>{const number=Number(field.value);if(Number.isInteger(number)&&number>=0&&number<=max)assign(number);};
+          field.addEventListener('input',sync);
+          field.addEventListener('wheel',event=>{
+            event.preventDefault();
+            const current=Number(field.value)||0,next=(current+(event.deltaY<0?1:-1)+max+1)%(max+1);
+            field.value=pad2(next);assign(next);
+          },{passive:false});
+        };
+        bindTimeInput(hour,23,value=>{hourValue=value;});
+        bindTimeInput(minute,59,value=>{minuteValue=value;});
+        const quick=document.createElement('div');quick.className='cn-temporal-quick-times';
+        for(const value of ['08:00','09:00','12:00','13:00','15:00','17:00']){
+          const button=document.createElement('button');button.type='button';button.textContent=value;button.addEventListener('click',()=>{[hourValue,minuteValue]=value.split(':').map(Number);hour.value=pad2(hourValue);minute.value=pad2(minuteValue);});quick.append(button);
+        }
+        time.append(heading,hourField,colon,minuteField,quick);return time;
+      };
       let monthLabel,days;
       if(kind!=='time'){
         const existing=kind==='date'?input.value:input.value.slice(0,10);selectedDate=existing||todayLocal();cursor=selectedDate.slice(0,7);
         const top=document.createElement('header');top.className='cn-calendar-header';const prev=document.createElement('button'),next=document.createElement('button');prev.type=next.type='button';prev.className=next.className='cn-calendar-nav';prev.textContent='‹';next.textContent='›';prev.setAttribute('aria-label','上个月');next.setAttribute('aria-label','下个月');monthLabel=document.createElement('strong');prev.addEventListener('click',()=>{const [y,m]=cursor.split('-').map(Number),d=new Date(y,m-2,1);cursor=`${d.getFullYear()}-${pad2(d.getMonth()+1)}`;updateMonth();});next.addEventListener('click',()=>{const [y,m]=cursor.split('-').map(Number),d=new Date(y,m,1);cursor=`${d.getFullYear()}-${pad2(d.getMonth()+1)}`;updateMonth();});top.append(prev,monthLabel,next);days=document.createElement('div');days.className='cn-calendar-grid';for(const day of ['一','二','三','四','五','六','日']){const cell=document.createElement('span');cell.className='cn-calendar-weekday';cell.textContent=day;days.append(cell);}panel.append(top,days);days.addEventListener('keydown',event=>{const day=event.target.closest('[data-date]');if(!day||!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key))return;event.preventDefault();const change=event.key==='ArrowLeft'?-1:event.key==='ArrowRight'?1:event.key==='ArrowUp'?-7:7;const date=new Date(`${day.dataset.date}T12:00:00`);date.setDate(date.getDate()+change);const nextDate=`${date.getFullYear()}-${pad2(date.getMonth()+1)}-${pad2(date.getDate())}`;const [y,m]=cursor.split('-').map(Number);if(nextDate.slice(0,7)!==cursor){cursor=nextDate.slice(0,7);updateMonth();}days.querySelector(`[data-date="${nextDate}"]`)?.focus();});updateMonth();
       }
       if(kind!=='date')panel.append(timeControls());
-      const actions=document.createElement('footer');actions.className='cn-temporal-actions';if(input.value&&!input.required){const clear=document.createElement('button');clear.type='button';clear.className='cn-temporal-clear';clear.textContent='清除';clear.addEventListener('click',()=>{input.value='';emit();close();trigger.focus({preventScroll:true});});actions.append(clear);}const accept=document.createElement('button');accept.type='button';accept.className='cn-temporal-done';accept.textContent='完成';accept.addEventListener('click',()=>{if(kind==='time')input.value=`${pad2(hourValue)}:${pad2(minuteValue)}`;else commitDate(selectedDate);emit();close();trigger.focus({preventScroll:true});});actions.append(accept);panel.append(actions);mountFloatingPopover(panel,trigger,360);closeActivePopup=close;trigger.setAttribute('aria-expanded','true');panel.querySelector('button:not(:disabled),input')?.focus({preventScroll:true});
+      const actions=document.createElement('footer');actions.className='cn-temporal-actions';
+      if(input.value&&!input.required){const clear=document.createElement('button');clear.type='button';clear.className='cn-temporal-clear';clear.textContent='清除';clear.addEventListener('click',()=>{input.value='';emit();close();trigger.focus({preventScroll:true});});actions.append(clear);}
+      if(kind==='time'){const cancel=document.createElement('button');cancel.type='button';cancel.className='cn-temporal-cancel';cancel.textContent='取消';cancel.addEventListener('click',()=>{close();trigger.focus({preventScroll:true});});actions.append(cancel);}
+      const accept=document.createElement('button');accept.type='button';accept.className='cn-temporal-done';accept.textContent='完成';accept.addEventListener('click',()=>{if(kind==='time')input.value=`${pad2(hourValue)}:${pad2(minuteValue)}`;else commitDate(selectedDate);emit();close();trigger.focus({preventScroll:true});});actions.append(accept);panel.append(actions);mountFloatingPopover(panel,trigger,360);closeActivePopup=close;trigger.setAttribute('aria-expanded','true');(kind==='time'?accept:panel.querySelector('.cn-calendar-day:not(:disabled)'))?.focus({preventScroll:true});
     };
     input.addEventListener('invalid',event=>{event.preventDefault();trigger.setAttribute('aria-invalid','true');let error=wrap.querySelector('.cn-field-error');if(!error){error=document.createElement('small');error.className='cn-field-error';wrap.append(error);}error.textContent=input.validationMessage||'请选择有效日期或时间。';trigger.focus({preventScroll:true});});
     trigger.addEventListener('click',()=>panel?close():open());input.addEventListener('click',event=>{event.preventDefault();event.stopPropagation();open();});trigger.addEventListener('keydown',event=>{if(['Enter',' '].includes(event.key)){event.preventDefault();open();}else if(event.key==='Escape')close();});document.addEventListener('pointerdown',event=>{if(panel&&!wrap.contains(event.target)&&!panel.contains(event.target))close();});input.addEventListener('change',display);input.form?.addEventListener('reset',()=>requestAnimationFrame(display));display();

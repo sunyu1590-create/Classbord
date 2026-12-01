@@ -58,6 +58,8 @@
   let csrfToken = '';
   let libraryMode = 'published';
   let libraryPage = 'home';
+  let knowledgeBulkMode = false;
+  let knowledgeBulkPortalMarker = null;
   let calendarMonth = new Date().toISOString().slice(0, 7);
   let libraryOffset = 0;
   let libraryHasMore = false;
@@ -259,8 +261,29 @@
   function syncToastPosition() {
     const region = $('#toast-region');
     if (!region) return;
-    // Notifications live in a fixed overlay and never reserve space in the page.
-    region.style.setProperty('--toast-top-position', 'calc(env(safe-area-inset-top) + 12px)');
+    // Keep the floating notice below the active page heading instead of covering
+    // the title/back control. The course editor has its own heading while open.
+    const courseForm = $('#course-form');
+    const anchor = courseForm && !courseForm.hidden ? courseForm.querySelector(':scope > header') : $('.app-topbar');
+    const rect = anchor?.getBoundingClientRect();
+    const viewTop = window.visualViewport?.offsetTop || 0;
+    const viewBottom = viewTop + (window.visualViewport?.height || window.innerHeight);
+    const activePanel = $('.view-panel:not([hidden])');
+    const panelRect = activePanel?.getBoundingClientRect();
+    const toastHeight = 42;
+    const top = rect ? Math.ceil(rect.bottom + 8) : Math.ceil(viewTop + 12);
+    const topLaneAvailable = rect && rect.bottom > viewTop - 4 && rect.bottom < viewBottom - 40 && (!panelRect || panelRect.top - top >= toastHeight + 8);
+    if (topLaneAvailable) {
+      region.style.top = `${top}px`;
+      region.style.bottom = 'auto';
+      return;
+    }
+    const dock = $('.mobile-dock');
+    const dockRect = dock?.getBoundingClientRect();
+    const dockVisible = dockRect && getComputedStyle(dock).display !== 'none' && dockRect.height > 0 && dockRect.top < viewBottom;
+    const bottomClearance = dockVisible ? window.innerHeight - dockRect.top + 8 : window.innerHeight - viewBottom + 12;
+    region.style.top = 'auto';
+    region.style.bottom = `${Math.max(12, Math.ceil(bottomClearance))}px`;
   }
   function showNextToast() {
     if (activeToast || !toastQueue.length) return;
@@ -447,7 +470,7 @@
     host.replaceChildren();
     for(const [id,[label,iconName]]of Object.entries(quickToolCatalog)){
       const row=element('div','workspace-card');const main=element('div');main.append(element('strong','',label));
-      const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.checked=shortcutDraft.includes(id);checkbox.setAttribute('aria-label',`将${label}加入首页`);
+      const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.className='setting-switch';checkbox.checked=shortcutDraft.includes(id);checkbox.setAttribute('aria-label',`将${label}加入首页`);
       checkbox.addEventListener('change',()=>{if(checkbox.checked){if(shortcutDraft.length>=12){checkbox.checked=false;toast('首页最多显示 12 个快捷工具。','error');return;}shortcutDraft.push(id);}else shortcutDraft=shortcutDraft.filter(item=>item!==id);renderShortcutEditor();});
       main.prepend(icon(iconName));
       const actions=element('div','workspace-actions');
@@ -1064,6 +1087,7 @@
     }
     if (currentView === 'courses' && view !== 'courses' && !$('#course-form')?.hidden) closeCourseForm();
     if (currentView === 'whiteboard' && view !== 'whiteboard') void endRemoteWhiteboardSession();
+    if (currentView === 'library' && view !== 'library') setKnowledgeBulkMode(false, { clear: true });
     if (view === 'more') featureSubpageFromCenter = false;
     if (navigationReady && recordHistory && view !== currentView) {
       internalHistoryDepth++;
@@ -1221,14 +1245,18 @@
       const [dashboard, scheduled, systemStatus] = await Promise.all([
         api('/api/admin/dashboard'), api('/api/admin/scheduled'), api('/api/admin/status')
       ]);
-      $('#more-draft-count').textContent = String(dashboard.drafts ?? 0);
-      $('#more-scheduled-count').textContent = String(scheduled.length);
-      $('#more-trash-count').textContent = String(systemStatus.trash_count ?? 0);
+      const values = [dashboard.drafts, scheduled.length, systemStatus.trash_count];
+      badges.forEach((selector, index) => {
+        const badge = $(selector);
+        badge.hidden = false;
+        badge.textContent = String(Number(values[index]) || 0);
+        badge.removeAttribute('title');
+      });
     } catch {
       badges.forEach(selector => {
         const badge = $(selector);
-        badge.textContent = '—';
-        badge.title = '数量暂不可用';
+        badge.hidden = true;
+        badge.removeAttribute('title');
       });
     }
   }
@@ -2417,12 +2445,15 @@
       $('#collection-drafts-count').textContent = String(dashboard.drafts ?? drafts.length);
       $('#collection-scheduled-count').textContent = String(scheduled.length);
       $('#collection-trash-count').textContent = String(trash.length);
+      ['#collection-published-count','#collection-drafts-count','#collection-scheduled-count','#collection-trash-count'].forEach(selector=>{ $(selector).hidden=false; });
     } catch (error) {
+      ['#collection-published-count','#collection-drafts-count','#collection-scheduled-count','#collection-trash-count'].forEach(selector=>{ $(selector).hidden=true; });
       toast(error.message || '知识库数据读取失败', 'error');
     }
   }
 
   function openLibraryHome() {
+    setKnowledgeBulkMode(false, { clear: true });
     libraryPage = 'home';
     $('#library-home').hidden = false;
     $('#library-results').hidden = true;
@@ -2435,13 +2466,26 @@
     $('#entry-list').hidden = false;
     $('#library-type-tabs').hidden = false;
     $('#calendar-toggle').disabled = false;
+    syncLibraryNavigationContext();
     syncKnowledgeBulkUi(); syncClassCopySelectionUi();
+  }
+  function syncLibraryNavigationContext() {
+    const title = libraryPage === 'recent' ? '最近编辑' : '知识库';
+    const showBack = libraryPage !== 'home' || featureSubpageFromCenter;
+    $('#view-title').textContent = title;
+    $('#library-list-title').textContent = libraryPage === 'recent' ? '最近编辑记录' : '知识点记录';
+    document.body.dataset.pageLevel = showBack ? 'secondary' : 'primary';
+    document.body.classList.toggle('is-library-subpage', libraryPage !== 'home');
+    $('#feature-page-back').hidden = !showBack;
+    $('#feature-page-back').setAttribute('aria-label', '返回知识库');
   }
   async function openLibraryCollection(collection) {
     if (collection === 'scheduled') { setView('scheduled'); return; }
     if (collection === 'trash') { setView('trash'); return; }
     if(collection==='recent'){
+      setKnowledgeBulkMode(false, { clear: true });
       libraryPage='recent';$('#library-home').hidden=true;$('#library-results').hidden=false;$('#library-search').value='';resetLibraryFilters();$('#library-list-title').textContent='最近编辑';$('#library-type-tabs').hidden=true;$('#calendar-toggle').disabled=true;$('#entry-list').hidden=true;$('#search-results').hidden=true;$('#calendar-view').hidden=true;$('#library-empty').hidden=true;$('#load-more').hidden=true;$('#library-recent-results').hidden=false;
+      syncLibraryNavigationContext();
       syncKnowledgeBulkUi(); syncClassCopySelectionUi();
       $('#recent-load-more').hidden = true;
       await loadRecentEntries();
@@ -2449,6 +2493,7 @@
     }
     libraryPage = 'collection';
     libraryMode = collection === 'drafts' ? 'drafts' : 'published';
+    if (libraryMode !== 'published') setKnowledgeBulkMode(false, { clear: true });
     $('#library-home').hidden = true;
     $('#library-results').hidden = false;
     $('#library-search').value = '';
@@ -2465,6 +2510,7 @@
       const active = button.dataset.libraryMode === libraryMode;
       button.classList.toggle('is-active', active); button.setAttribute('aria-selected', String(active));
     });
+    syncLibraryNavigationContext();
     await loadLibrary();
   }
   function openLibrarySearch() {
@@ -2480,6 +2526,8 @@
     $('#calendar-view').hidden = true;
     $('#calendar-toggle').disabled = true;
     $('#search-results').hidden = false;
+    syncLibraryNavigationContext();
+    syncKnowledgeBulkUi();
   }
   function queryParams() {
     const params = new URLSearchParams();
@@ -2610,7 +2658,7 @@
       }
       const meta = element('div','entry-row-meta');
       meta.append(element('time', 'entry-date', formatDate(entry.updated_at || entry.date)));
-      meta.append(element('span',`entry-status ${isDraft?'is-draft':'is-published'}`,isDraft?'草稿':'正式记录'));
+      if (isDraft) meta.append(element('span','entry-status is-draft','草稿'));
       const summary = element('div', 'entry-summary'); summary.tabIndex = 0; summary.setAttribute('role', 'button');
       const title = element('h3', '', entry.title || (isDraft ? '未命名草稿' : '无标题知识点'));
       const text = previewText(entry.content);
@@ -2649,15 +2697,53 @@
     syncClassCopySelectionUi();
   }
 
+  function syncKnowledgeBulkPortal() {
+    const host = $('#knowledge-bulk-actions');
+    if (!host) return;
+    const shouldPortal = knowledgeBulkMode && window.matchMedia('(max-width: 760px)').matches;
+    if (shouldPortal && host.parentElement !== document.body) {
+      knowledgeBulkPortalMarker = document.createComment('knowledge-bulk-actions-position');
+      host.before(knowledgeBulkPortalMarker);
+      document.body.append(host);
+    } else if (!shouldPortal && knowledgeBulkPortalMarker?.isConnected) {
+      knowledgeBulkPortalMarker.before(host);
+      knowledgeBulkPortalMarker.remove();
+      knowledgeBulkPortalMarker = null;
+    }
+  }
   function syncKnowledgeBulkUi() {
     const host = $('#knowledge-bulk-actions');
     if (!host) return;
+    syncKnowledgeBulkPortal();
     const available = libraryPage === 'collection' || libraryPage === 'search';
-    host.hidden = !available || libraryMode !== 'published' || selectedKnowledgeEntries.size === 0;
+    const canSelect = available && libraryMode === 'published';
+    const createEntry = $('#library-new-entry');
+    if (createEntry) createEntry.hidden = !(libraryPage === 'collection' || libraryPage === 'search');
+    const toggle = $('#knowledge-multiselect-toggle');
+    if (toggle) {
+      toggle.hidden = !canSelect;
+      toggle.setAttribute('aria-pressed', String(knowledgeBulkMode));
+      toggle.setAttribute('aria-label', knowledgeBulkMode ? '退出多选模式' : '进入多选模式');
+      toggle.title = knowledgeBulkMode ? '退出多选模式' : '多选知识点';
+    }
+    host.hidden = !canSelect || !knowledgeBulkMode;
     $('#knowledge-bulk-count').textContent = `已选 ${selectedKnowledgeEntries.size} 条`;
     $('#knowledge-bulk-edit').disabled = selectedKnowledgeEntries.size < 1 || selectedKnowledgeEntries.size > 50;
     $('#knowledge-bulk-edit').title = selectedKnowledgeEntries.size > 50 ? '一次最多管理 50 条' : '';
-    $('#knowledge-bulk-select-page').textContent = '选择当前页';
+    const hostList = libraryPage === 'search' ? $('#search-results') : $('#entry-list');
+    const inputs = [...(hostList?.querySelectorAll('.entry-select-checkbox') || [])];
+    $('#knowledge-bulk-select-page').textContent = inputs.length && inputs.every(input => input.checked) ? '取消选择本页' : '选择当前页';
+  }
+  function setKnowledgeBulkMode(enabled, { clear = false } = {}) {
+    knowledgeBulkMode = Boolean(enabled);
+    if (clear || !knowledgeBulkMode) {
+      selectedKnowledgeEntries.clear();
+      selectedClassCopyEntries.clear();
+      $$('.entry-select-checkbox').forEach(input => { input.checked = false; });
+    }
+    document.body.classList.toggle('is-knowledge-bulk-mode', knowledgeBulkMode);
+    syncKnowledgeBulkUi();
+    syncClassCopySelectionUi();
   }
 
   function openKnowledgeBulkDialog() {
@@ -4052,6 +4138,8 @@
       $('#admin-security-state').textContent = enabled ? '已开启' : '已关闭';
       $('#admin-security-summary').textContent = enabled ? '已开启' : '已关闭';
       $('#admin-security-password-state').textContent = adminSecuritySettings.has_password ? '管理员密码已设置' : '尚未设置管理员密码';
+      $('#admin-password-edit-open').textContent = adminSecuritySettings.has_password ? '修改管理员密码' : '设置管理员密码';
+      $('#admin-password-edit').hidden = true;
       $('#admin-security-warning').hidden = enabled;
       $('#admin-current-password-field').hidden = true;
       $('#admin-current-password').value = '';
@@ -4168,11 +4256,15 @@
     if (!home) {
       const labels = { appearance: '外观', security: '管理员访问', backup: '备份与恢复', data: '数据管理', system: '系统状态', activity: '操作记录' };
       $('#view-title').textContent = labels[name] || '设置';
+      $('#feature-page-back').setAttribute('aria-label', '返回系统设置');
       if (name === 'security') void loadAdminSecuritySettings();
       if (name === 'backup' && !loadedViews.has('backup')) void loadBackups();
       if (name === 'activity') api('/api/admin/logs').then(logs=>{renderLogs(logs);loadedViews.add('activity');}).catch(error => toast(error.message, 'error'));
       if (name === 'system') api('/api/admin/status').then(async status => renderStatus(status, await api('/api/admin/display/status'))).catch(error => toast(error.message, 'error'));
-    } else $('#view-title').textContent = '系统设置';
+    } else {
+      $('#view-title').textContent = '系统设置';
+      $('#feature-page-back').setAttribute('aria-label', '返回功能中心');
+    }
   }
   function applyTheme(theme, persist = true) {
     savedTheme = theme;
@@ -4383,7 +4475,13 @@
   $$('[data-action="refresh-dashboard"]').forEach(button => button.addEventListener('click', loadDashboard));
   $$('[data-open-more]').forEach(button => button.addEventListener('click', openMoreSheet));
   $$('[data-close-dialog]').forEach(button => button.addEventListener('click', () => closeDialog(button.closest('dialog'))));
-  $('#feature-page-back').addEventListener('click', navigateBack);
+  $('#feature-page-back').addEventListener('click', () => {
+    if (currentView === 'settings' && !$('#settings-detail').hidden) {
+      openSettingsCategory('home');
+      return;
+    }
+    navigateBack();
+  });
   $('#feature-center-search').addEventListener('input', event => filterFeatureModules(event.currentTarget.value));
   $('#class-switch-trigger').addEventListener('click', async () => { await loadClasses(); $('#class-switch-sheet').showModal(); });
   $('[data-action="class-switch-open"]').addEventListener('click', async () => { await loadClasses(); $('#class-switch-sheet').showModal(); });
@@ -4421,6 +4519,9 @@
     syncKnowledgeBulkUi(); syncClassCopySelectionUi();
   });
   $('#knowledge-bulk-edit').addEventListener('click', openKnowledgeBulkDialog);
+  $('#library-new-entry').addEventListener('click', () => openEditor());
+  $('#knowledge-multiselect-toggle').addEventListener('click', () => setKnowledgeBulkMode(!knowledgeBulkMode, { clear: knowledgeBulkMode }));
+  window.addEventListener('resize', syncKnowledgeBulkPortal, { passive: true });
   $('#knowledge-bulk-action').addEventListener('change', syncKnowledgeBulkFields);
   $('#knowledge-bulk-confirm').addEventListener('click', () => void applyKnowledgeBulkAction());
   $('#recent-load-more').addEventListener('click', () => void loadRecentEntries({ append: true }));
@@ -4573,11 +4674,11 @@
     if (libraryPage === 'search' && !$('#library-search').value.trim()) { openLibraryHome(); loadLibraryHome(); }
     else if (libraryPage === 'search') loadLibrarySearch(); else loadLibrary();
   });
-  $('#library-back').addEventListener('click', () => { openLibraryHome(); loadLibraryHome(); });
   $$('[data-collection]').forEach(button => button.addEventListener('click', () => openLibraryCollection(button.dataset.collection)));
   $$('.segment[data-library-mode]').forEach(button => button.addEventListener('click', async () => {
     libraryMode = button.dataset.libraryMode;
     libraryPage = 'collection';
+    if (libraryMode !== 'published') setKnowledgeBulkMode(false, { clear: true });
     $('#library-list-title').textContent = libraryMode === 'drafts' ? '草稿' : '正式记录';
     $$('.segment[data-library-mode]').forEach(item => { const selected = item === button; item.classList.toggle('is-active', selected); item.setAttribute('aria-selected', String(selected)); });
     $('#calendar-toggle').disabled = libraryMode === 'drafts';
@@ -5006,20 +5107,33 @@
   $('#shortcuts-reset').addEventListener('click',()=>{shortcutDraft=['courses','tasks','announcements','timers','library','display-control','whiteboard','media'];renderShortcutEditor();});
   $('#shortcuts-save').addEventListener('click',async event=>{const button=event.currentTarget;button.disabled=true;try{await saveWorkspacePreferences({quick_tools:shortcutDraft});toast('首页快捷操作已保存。');setView('dashboard');}catch(error){toast(error.message,'error');}finally{button.disabled=false;}});
   $$('[data-settings-category]').forEach(button => button.addEventListener('click', () => openSettingsCategory(button.dataset.settingsCategory)));
-  $('#settings-back').addEventListener('click', () => openSettingsCategory('home'));
   $('#admin-login-enabled').addEventListener('change', event => {
     const turningOff = !event.currentTarget.checked;
     $('#admin-security-warning').hidden = !turningOff;
     $('#admin-security-state').textContent = turningOff ? '将关闭' : adminSecuritySettings.login_enabled ? '已开启' : '将开启';
   });
-  $('#admin-new-password').addEventListener('input', event => {
-    $('#admin-current-password-field').hidden = !(adminSecuritySettings.login_enabled && event.currentTarget.value.length > 0);
-  });
-  $('#admin-security-save').addEventListener('click', async event => {
+  function openAdminPasswordEditor() {
+    const editor = $('#admin-password-edit');
+    editor.hidden = false;
+    $('#admin-current-password-field').hidden = !(adminSecuritySettings.login_enabled && adminSecuritySettings.has_password);
+    $('#admin-new-password').value = '';
+    $('#admin-confirm-password').value = '';
+    $('#admin-security-feedback').textContent = '';
+    delete $('#admin-security-feedback').dataset.error;
+    $('#admin-new-password').focus({ preventScroll: true });
+  }
+  function closeAdminPasswordEditor() {
+    $('#admin-password-edit').hidden = true;
+    $('#admin-current-password-field').hidden = true;
+    $('#admin-current-password').value = '';
+    $('#admin-new-password').value = '';
+    $('#admin-confirm-password').value = '';
+  }
+  async function saveAdminSecuritySettings(event, includePassword = false) {
     const button = event.currentTarget;
     const enabled = $('#admin-login-enabled').checked;
-    const newPassword = $('#admin-new-password').value;
-    const confirmPassword = $('#admin-confirm-password').value;
+    const newPassword = includePassword ? $('#admin-new-password').value : '';
+    const confirmPassword = includePassword ? $('#admin-confirm-password').value : '';
     if (adminSecuritySettings.login_enabled && !enabled && !await window.ClassNoteUI.confirm('关闭管理员登录后，任何能访问此网址的人都可以管理 ClassNote 数据。仍要关闭吗？')) return;
     if (newPassword && newPassword !== confirmPassword) {
       $('#admin-security-feedback').textContent = '两次输入的管理员密码不一致。';
@@ -5056,7 +5170,11 @@
       button.disabled = false;
       button.classList.remove('is-loading');
     }
-  });
+  }
+  $('#admin-password-edit-open').addEventListener('click', openAdminPasswordEditor);
+  $('#admin-password-edit-cancel').addEventListener('click', closeAdminPasswordEditor);
+  $('#admin-password-edit-save').addEventListener('click', event => void saveAdminSecuritySettings(event, true));
+  $('#admin-security-save').addEventListener('click', event => void saveAdminSecuritySettings(event, false));
   $('#reduce-motion').addEventListener('change', event => {
     document.body.classList.toggle('reduce-motion', event.target.checked);
     try { localStorage.setItem('classnote.admin.reduce-motion', event.target.checked ? 'true' : 'false'); } catch {}
