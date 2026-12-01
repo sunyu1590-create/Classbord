@@ -30,8 +30,8 @@
   <div class="admin-shell" id="admin-shell" hidden>
     <main class="admin-main">
       <header class="app-topbar">
-        <button class="icon-button feature-page-back" id="feature-page-back" type="button" aria-label="返回功能中心" hidden><span data-lucide="chevron-left"></span></button>
-        <div class="topbar-title"><div class="topbar-kicker"><span id="header-date"></span></div><h1 id="view-title">总览</h1></div>
+        <button class="icon-button app-page-back" id="feature-page-back" type="button" aria-label="返回上一页" hidden><span data-lucide="chevron-left"></span></button>
+        <div class="topbar-title"><h1 id="view-title">总览</h1></div>
         <div class="topbar-actions">
           <button class="icon-button" id="global-search-trigger" data-view="search" type="button" aria-label="全局搜索"><span data-lucide="search"></span></button>
           <button class="icon-button" id="header-settings" data-view="settings" type="button" aria-label="系统设置"><span data-lucide="settings"></span></button>
@@ -43,10 +43,9 @@
         <section class="view-panel feature-center-view" id="feature-center-view" data-panel="more" hidden aria-labelledby="feature-center-title">
           <header class="feature-center-header">
             <div class="feature-center-heading">
-              <div><h2 id="feature-center-title">功能中心</h2></div>
+              <div><h2 id="feature-center-title" class="sr-only">功能中心</h2></div>
               <div class="feature-center-actions">
                 <label class="feature-center-search"><span data-lucide="search"></span><input id="feature-center-search" type="search" autocomplete="off" placeholder="搜索功能" aria-label="搜索功能"></label>
-                <button class="icon-button" id="feature-center-back" type="button" aria-label="返回上一个页面"><span data-lucide="arrow-left"></span></button>
               </div>
             </div>
           </header>
@@ -92,12 +91,9 @@
               </div>
             </section>
             <section class="feature-group feature-group-wide" data-feature-group>
-              <h3>系统与帮助</h3><div class="feature-grid">
+              <h3>系统</h3><div class="feature-grid">
                 <button class="feature-module" data-view="settings" data-feature-search="系统设置 外观 安全 数据"><span class="feature-module-icon" data-lucide="settings-2"></span><span class="feature-module-name">系统设置</span></button>
-                <button class="feature-module" data-view="help" data-feature-search="帮助中心 指南 常见问题"><span class="feature-module-icon" data-lucide="circle-help"></span><span class="feature-module-name">帮助中心</span></button>
-                <button class="feature-module" data-view="about" data-feature-search="关于 ClassNote 版本信息"><span class="feature-module-icon" data-lucide="info"></span><span class="feature-module-name">关于 ClassNote</span></button>
-                <button class="feature-module" data-view="changelog" data-feature-search="更新日志 版本更新"><span class="feature-module-icon" data-lucide="history"></span><span class="feature-module-name">更新日志</span></button>
-                <button class="feature-module" data-action="show-onboarding" data-feature-search="首次使用引导 新手指南"><span class="feature-module-icon" data-lucide="life-buoy"></span><span class="feature-module-name">首次使用引导</span></button>
+                <button class="feature-module" data-view="about" data-feature-search="关于 ClassNote 版本信息 帮助中心 更新日志 首次使用指南"><span class="feature-module-icon" data-lucide="info"></span><span class="feature-module-name">关于 ClassNote</span></button>
               </div>
             </section>
             <div class="feature-search-empty" id="feature-search-empty" hidden><span data-lucide="search-x"></span><p>没有找到匹配的功能</p></div>
@@ -181,7 +177,7 @@
             <div class="library-toolbar">
               <div class="library-search-wrap"><span data-lucide="search"></span><label class="sr-only" for="library-search">搜索知识点</label><input id="library-search" type="search" placeholder="搜索知识点" autocomplete="off"><span class="search-count" id="search-count"></span></div>
               <div class="library-filter-actions">
-                <details class="filter-popover"><summary class="icon-button" aria-label="按日期筛选"><span data-lucide="sliders-horizontal"></span></summary><div class="filter-sheet"><label>开始日期<input id="filter-from" type="date"></label><label>结束日期<input id="filter-to" type="date"></label><button class="text-button" id="clear-filters" type="button">清除筛选</button></div></details>
+                <details class="filter-popover"><summary class="icon-button" aria-label="筛选与排序"><span data-lucide="sliders-horizontal"></span></summary><div class="filter-sheet"><label>学科<select id="filter-subject"><option value="">全部学科</option></select></label><label>标签<select id="filter-tag"><option value="">全部标签</option></select></label><label>开始日期<input id="filter-from" type="date"></label><label>结束日期<input id="filter-to" type="date"></label><label>排序<select id="filter-sort"><option value="updated">最近更新</option><option value="created">最近创建</option><option value="date">记录日期</option><option value="title">标题</option></select></label><label class="filter-check"><input id="filter-favorite" type="checkbox">仅看收藏</label><label class="filter-check"><input id="filter-pinned" type="checkbox">仅看置顶</label><button class="text-button" id="clear-filters" type="button">清除筛选</button><button class="text-button" id="knowledge-metadata-open" type="button"><span data-lucide="tags"></span>管理学科与标签</button></div></details>
                 <button class="icon-button" id="calendar-toggle" type="button" aria-label="日历视图"><span data-lucide="calendar-days"></span></button>
               </div>
             </div>
@@ -198,9 +194,11 @@
               <div class="subpage-heading"><button class="icon-button" id="library-back" type="button" aria-label="返回知识库"><span data-lucide="chevron-left"></span></button><h2 id="library-list-title">正式记录</h2></div>
               <div class="content-tabs" id="library-type-tabs" role="tablist" aria-label="知识类型"><button class="segment is-active" data-library-mode="published" role="tab" aria-selected="true" type="button">正式记录</button><button class="segment" data-library-mode="drafts" role="tab" aria-selected="false" type="button">草稿</button></div>
               <div class="class-bulk-copy-actions" id="class-bulk-copy-actions" hidden><span id="class-bulk-copy-count">已选 0 条</span><div><button class="text-button" id="class-bulk-copy-clear" type="button">清除选择</button><button class="button button-primary" id="class-bulk-copy-submit" type="button" disabled><span data-lucide="copy"></span>复制到班级</button></div></div>
+              <div class="knowledge-bulk-actions" id="knowledge-bulk-actions" hidden><span id="knowledge-bulk-count">已选 0 条</span><div><button class="text-button" id="knowledge-bulk-select-page" type="button">选择当前页</button><button class="text-button" id="knowledge-bulk-clear" type="button">清除</button><button class="button button-secondary" id="knowledge-bulk-edit" type="button"><span data-lucide="list-filter"></span>批量管理</button></div></div>
               <div id="library-skeleton" class="list-skeleton" hidden><i></i><i></i><i></i></div>
               <div id="entry-list" class="entry-list"></div>
               <div id="library-recent-results" class="compact-list" hidden></div>
+              <button class="button button-secondary load-more-button" id="recent-load-more" type="button" hidden>加载更多</button>
               <div id="search-results" class="entry-list" hidden></div>
               <div id="calendar-view" class="calendar-view" hidden><div class="calendar-toolbar"><button class="icon-button" id="calendar-prev" type="button" aria-label="上个月"><span data-lucide="chevron-left"></span></button><h2 id="calendar-month"></h2><button class="icon-button" id="calendar-next" type="button" aria-label="下个月"><span data-lucide="chevron-right"></span></button></div><div class="calendar-grid" id="calendar-grid"></div></div>
               <div class="empty-state" id="library-empty" hidden><span class="empty-icon" data-lucide="file-text"></span><h3>没有找到记录</h3><button class="button button-secondary" data-action="new-entry" type="button"><span data-lucide="plus"></span>新建知识点</button></div>
@@ -405,6 +403,7 @@
             <input type="hidden" name="id">
             <label class="editor-date"><span class="sr-only">知识点日期</span><input type="date" name="date" required></label>
             <input class="editor-title-input" type="text" name="title" maxlength="300" placeholder="标题" aria-label="标题">
+            <div class="editor-metadata-fields"><label><span>学科 <button class="editor-meta-add" id="editor-add-subject" type="button">新增</button></span><select name="subject_id" id="editor-subject"><option value="">未分类</option></select></label><label><span>标签 <button class="editor-meta-add" id="editor-add-tag" type="button">新增</button></span><select name="tag_ids" id="editor-tags" multiple aria-label="选择标签"></select></label></div>
             <label class="sr-only" for="editor-content">知识点正文</label><textarea id="editor-content" name="content" class="editor-content" maxlength="100000" placeholder="记录今天的知识点…" autocapitalize="sentences" spellcheck="true"></textarea>
           </form>
           <div class="editor-dock" id="editor-dock">
@@ -576,7 +575,7 @@
         </section>
 
         <section class="view-panel product-panel" data-panel="help" hidden aria-labelledby="help-heading">
-          <header class="product-header"><div><h2 id="help-heading">帮助中心.</h2><p>按功能查找使用说明</p></div><button class="icon-button product-back" type="button" data-view="dashboard" aria-label="返回总览"><span data-lucide="chevron-left"></span></button></header>
+          <header class="product-header"><div><h2 id="help-heading">帮助中心.</h2><p>按功能查找使用说明</p></div></header>
           <label class="product-search"><span data-lucide="search" aria-hidden="true"></span><input id="help-search" type="search" placeholder="搜索帮助" autocomplete="off"></label>
           <div id="help-empty" class="product-empty" hidden>没有匹配的帮助内容。</div>
           <div class="help-groups" id="help-content">
@@ -614,7 +613,7 @@
         </section>
 
         <section class="view-panel product-panel" data-panel="changelog" hidden aria-labelledby="changelog-heading">
-          <header class="product-header"><div><h2 id="changelog-heading">更新日志.</h2><p>仅记录此版本已实现的变更</p></div><button class="icon-button product-back" type="button" data-view="about" aria-label="返回关于"><span data-lucide="chevron-left"></span></button></header>
+          <header class="product-header"><div><h2 id="changelog-heading">更新日志.</h2><p>仅记录此版本已实现的变更</p></div></header>
           <article class="release-card"><h3><span>当前版本</span><b data-product-version>__CLASSNOTE_VERSION__</b></h3><time class="product-meta" data-product-build>构建信息读取中</time>
             <h4>工作台与知识库</h4><ul><li>总览移除重复的“最近使用”区域，保留快捷工具和真实搜索历史。</li><li>知识点列表统一显示日期、发布状态和真实编辑时间，整行可进入内容，菜单操作不会误触打开。</li><li>桌面时钟壁纸库与普通媒体库分开管理，只有明确上传或已经在时钟中使用的旧图片会出现在壁纸库。</li><li>修复旧壁纸登记项在管理端被类型筛选遗漏的问题；备份文件名窄屏截断但仍可查看完整名。</li></ul>
             <h4>桌面时钟资源</h4><ul><li>壁纸继续存放在私有 CloudBase 对象存储，可单独预览、改名及删除。</li><li>已解码图片按资源 ID 在终端缓存；服务端轮询不会把相同图片当作新内容反复加载。</li><li>备份与恢复包含壁纸库登记信息，并保留既有时钟资源引用。</li></ul>
@@ -624,23 +623,31 @@
         </section>
 
         <section class="view-panel product-panel" data-panel="about" hidden aria-labelledby="about-heading">
-          <header class="product-header"><div><h2 id="about-heading">关于.</h2><p>数字化教室展示系统</p></div><button class="icon-button product-back" type="button" data-view="dashboard" aria-label="返回总览"><span data-lucide="chevron-left"></span></button></header>
-          <div class="about-brand-block"><div><strong>ClassNote</strong><span>数字化教室展示系统</span></div></div>
-          <dl class="about-facts"><div><dt>版本</dt><dd data-product-version>__CLASSNOTE_VERSION__</dd></div><div><dt>构建</dt><dd data-product-build>读取中</dd></div><div><dt>数据服务</dt><dd>CloudBase PostgreSQL · 私有对象存储</dd></div></dl>
+          <header class="product-header"><div><h2 id="about-heading">关于.</h2><p>数字化教室展示系统</p></div></header>
+          <div class="about-brand-block"><div><strong>classnote</strong><span>数字化教室展示系统</span></div></div>
+          <dl class="about-facts"><div><dt>版本</dt><dd data-product-version>__CLASSNOTE_VERSION__</dd></div><div><dt>构建</dt><dd data-product-build>读取中</dd></div><div><dt>运行环境</dt><dd data-runtime-platform>读取中</dd></div></dl>
           <div class="product-list">
             <button class="product-row" data-view="changelog" type="button"><span data-lucide="history"></span><span><h3>版本更新日志</h3><p>查看当前版本实际更新内容</p></span><span data-lucide="chevron-right"></span></button>
             <button class="product-row" data-view="help" type="button"><span data-lucide="book-open"></span><span><h3>帮助中心</h3><p>功能指南与常见问题</p></span><span data-lucide="chevron-right"></span></button>
             <button class="product-row" data-view="privacy" type="button"><span data-lucide="shield-check"></span><span><h3>隐私与数据安全</h3><p>数据位置、访问边界与保护方式</p></span><span data-lucide="chevron-right"></span></button>
             <button class="product-row" data-view="licenses" type="button"><span data-lucide="file-text"></span><span><h3>开源许可</h3><p>当前版本直接依赖与许可证</p></span><span data-lucide="chevron-right"></span></button>
-            <button class="product-row" data-action="about-system" type="button"><span data-lucide="activity"></span><span><h3>系统信息</h3><p>运行环境、数据健康和终端状态</p></span><span data-lucide="chevron-right"></span></button>
+            <button class="product-row" data-view="runtime" type="button"><span data-lucide="activity"></span><span><h3>服务器与运行环境</h3><p>应用、数据库、主机与终端诊断</p></span><span data-lucide="chevron-right"></span></button>
+            <button class="product-row" data-action="show-onboarding" type="button"><span data-lucide="circle-help"></span><span><h3>首次使用指南</h3><p>连接终端并开始使用</p></span><span data-lucide="chevron-right"></span></button>
           </div>
           <p class="about-access-note"><span data-lucide="shield-check"></span><span>管理员密码登录可在系统设置中开关和更改。关闭登录后，任何能访问管理端网址的人都可以管理数据；写入操作仍校验服务端会话与 CSRF。</span></p>
         </section>
 
+        <section class="view-panel product-panel runtime-diagnostics-page" data-panel="runtime" hidden aria-labelledby="runtime-heading">
+          <header class="product-header"><div><h2 id="runtime-heading">服务器与运行环境.</h2><p>只展示服务端实际返回的诊断数据</p></div><button class="button button-secondary" id="runtime-diagnostics-refresh" type="button"><span data-lucide="refresh-cw"></span>重新检测</button></header>
+          <p id="runtime-diagnostics-state" class="runtime-diagnostics-state" role="status" aria-live="polite">尚未检测</p>
+          <dl id="runtime-diagnostics-results" class="runtime-diagnostics-results"></dl>
+          <div class="runtime-diagnostics-actions"><button class="button button-secondary" id="runtime-diagnostics-copy" type="button"><span data-lucide="copy"></span>复制脱敏报告</button><button class="text-button" data-view="queue" type="button">打开终端控制</button></div>
+        </section>
+
         <section class="view-panel product-panel" data-panel="privacy" hidden aria-labelledby="privacy-heading">
-          <header class="product-header"><div><h2 id="privacy-heading">隐私与数据安全.</h2><p>数据处理与访问边界</p></div><button class="icon-button product-back" type="button" data-view="about" aria-label="返回关于"><span data-lucide="chevron-left"></span></button></header>
+          <header class="product-header"><div><h2 id="privacy-heading">隐私与数据安全.</h2><p>数据处理与访问边界</p></div></header>
           <div class="help-groups">
-            <section class="help-group"><h3>数据存储</h3><div class="help-answer"><p>知识点、草稿、历史版本、发布计划、终端配置与操作记录保存在当前 ClassNote CloudBase PostgreSQL 环境。</p><p>图片、视频、PDF 及备份文件保存在私有 CloudBase 对象存储中，媒体经服务端授权接口访问。</p></div></section>
+            <section class="help-group"><h3>数据存储</h3><div class="help-answer"><p>知识点、草稿、历史版本、发布计划、终端配置与操作记录保存在当前部署配置的数据服务中。</p><p>图片、视频、PDF 及备份文件通过服务端存储适配器访问；具体运行环境请查看“服务器与运行环境”。</p><button class="text-button" data-view="runtime" type="button">查看当前运行环境</button></div></section>
             <section class="help-group"><h3>访问方式</h3><div class="help-answer"><p>当前没有独立账号登录和角色权限。能够访问管理端网址的人可以管理内容。会话 Cookie 与 CSRF 校验用于保护写入请求，但不提供身份隔离。</p><p>仅在可信网络或受控反向代理后开放管理端。数据库凭证、对象存储密钥和会话密钥保留在服务端。</p></div></section>
             <section class="help-group"><h3>备份与删除</h3><div class="help-answer"><p>备份保存在私有存储。恢复操作会先创建恢复前快照。删除知识点会进入回收站；永久删除前需再次确认。</p><button class="text-button" data-action="help-backups" type="button">查看备份</button></div></section>
             <section class="help-group"><h3>终端与浏览器</h3><div class="help-answer"><p>教室大屏会向服务端上报心跳和必要的运行状态。浏览器缓存用于断网时恢复最近一次展示内容；请仅在可信设备上使用管理端。</p></div></section>
@@ -648,7 +655,7 @@
         </section>
 
         <section class="view-panel product-panel" data-panel="licenses" hidden aria-labelledby="licenses-heading">
-          <header class="product-header"><div><h2 id="licenses-heading">开源许可.</h2><p>ClassNote 2.2.1 直接依赖</p></div><button class="icon-button product-back" type="button" data-view="about" aria-label="返回关于"><span data-lucide="chevron-left"></span></button></header>
+          <header class="product-header"><div><h2 id="licenses-heading">开源许可.</h2><p>ClassNote 直接依赖</p></div></header>
           <div class="product-list">
             <a class="product-row" href="/assets/fonts/oppo-sans-4.0-license.txt" target="_blank" rel="noopener"><span data-lucide="file-text"></span><span><h3>OPPO Sans 4.0 · Font License Agreement</h3><p>教室大屏默认字体；使用未修改的 Regular 字体文件</p></span><span data-lucide="external-link"></span></a>
             <a class="product-row" href="https://github.com/lucide-icons/lucide/blob/main/LICENSE" target="_blank" rel="noopener"><span data-lucide="file-text"></span><span><h3>Lucide Static · ISC</h3><p>官方线性图标资源</p></span><span data-lucide="external-link"></span></a>
@@ -703,6 +710,22 @@
     <label class="class-copy-field" id="class-copy-date-row">目标日期<input id="class-copy-date" type="date" required></label>
     <p class="class-copy-note" id="class-copy-note">正文中的图片、视频和 PDF 会复制为目标班级的独立资源。</p>
     <div class="class-copy-actions"><button class="button button-secondary" data-close-dialog type="button">取消</button><button class="button button-primary" id="class-copy-confirm" type="button"><span data-lucide="copy"></span>复制知识点</button></div>
+  </dialog>
+
+  <dialog id="knowledge-metadata-dialog" class="class-copy-dialog knowledge-metadata-dialog">
+    <div class="sheet-heading"><div><h2>管理学科与标签</h2><p>仅作用于当前班级，删除学科会把记录转为未分类。</p></div><button class="icon-button" data-close-dialog type="button" aria-label="关闭"><span data-lucide="x"></span></button></div>
+    <section class="metadata-manager-section"><div class="metadata-manager-heading"><h3>学科</h3><button class="button button-secondary" id="metadata-subject-add" type="button"><span data-lucide="plus"></span>新增</button></div><div id="metadata-subject-list" class="metadata-manager-list"></div></section>
+    <section class="metadata-manager-section"><div class="metadata-manager-heading"><h3>标签</h3><button class="button button-secondary" id="metadata-tag-add" type="button"><span data-lucide="plus"></span>新增</button></div><div id="metadata-tag-list" class="metadata-manager-list"></div></section>
+  </dialog>
+
+  <dialog id="knowledge-bulk-dialog" class="class-copy-dialog knowledge-bulk-dialog">
+    <div class="sheet-heading"><div><h2>批量管理知识点</h2><p id="knowledge-bulk-dialog-count">已选择 0 条</p></div><button class="icon-button" data-close-dialog type="button" aria-label="关闭"><span data-lucide="x"></span></button></div>
+    <label class="class-copy-field">操作<select id="knowledge-bulk-action"><option value="subject">设置学科</option><option value="tags">替换标签</option><option value="favorite">收藏状态</option><option value="pinned">置顶状态</option><option value="trash">移入回收站</option></select></label>
+    <label class="class-copy-field" id="knowledge-bulk-subject-field">学科<select id="knowledge-bulk-subject"><option value="">未分类</option></select></label>
+    <label class="class-copy-field" id="knowledge-bulk-tags-field">标签（所选标签将替换原标签）<select id="knowledge-bulk-tags" multiple size="5"></select></label>
+    <label class="class-copy-field" id="knowledge-bulk-value-field">状态<select id="knowledge-bulk-value"><option value="true">启用</option><option value="false">取消</option></select></label>
+    <p class="class-copy-note" id="knowledge-bulk-warning" hidden>选中记录将移入回收站，可在“最近删除”中恢复。</p>
+    <div class="class-copy-actions"><button class="button button-secondary" data-close-dialog type="button">取消</button><button class="button button-primary" id="knowledge-bulk-confirm" type="button"><span data-lucide="check"></span>应用</button></div>
   </dialog>
 
   <dialog id="preview-dialog" class="preview-dialog">

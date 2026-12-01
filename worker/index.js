@@ -147,7 +147,9 @@ function getDb(env) {
 function classDb(db, classId = 'default') {
   if (!/^[A-Za-z0-9_-]{3,80}$/.test(String(classId || ''))) error(400, '班级上下文无效。');
   if (typeof db.forClass !== 'function') error(503, '当前数据库适配器尚未启用班级隔离。');
-  return db.forClass(classId);
+  const scoped = db.forClass(classId);
+  try { Object.defineProperty(scoped, 'classNoteClassId', { configurable: true, value: classId }); } catch {}
+  return scoped;
 }
 
 async function displayClassDb(request, db, env) {
@@ -361,6 +363,151 @@ function validateEntry(input, publishing = false) {
   if (publishing && typeof content === 'string' && !content.trim()) errors.push('正式知识点正文不能为空。');
   if (errors.length) error(400, errors.join(' '), { errors });
   return { date, title, content };
+}
+
+function knowledgeSearchText(value) {
+  // The raw Markdown remains the source of truth. This normalized companion
+  // field keeps common Markdown punctuation from reducing Chinese search
+  // recall, while preserving a portable fallback for SQLite and PostgreSQL.
+  return String(`${value?.title || ''} ${value?.content || ''}`)
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!?(?:\[[^\]]*\])\([^)]*\)/g, ' ')
+    .replace(/[#>*_`~|\[\](){}]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_CONTENT + MAX_TITLE + 1);
+}
+
+function normalizeKnowledgeId(value, label) {
+  if (value === '' || value === null || value === undefined) return '';
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{3,80}$/.test(value)) error(400, `${label}无效。`);
+  return value;
+}
+
+function normalizeTagIds(value) {
+  if (value === undefined) return null;
+  if (!Array.isArray(value) || value.length > 20) error(400, '标签数量无效。');
+  const ids = [...new Set(value.map(item => normalizeKnowledgeId(item, '标签')))].filter(Boolean);
+  if (ids.length !== value.length) error(400, '标签不能重复。');
+  return ids;
+}
+
+function storedTagIds(value) {
+  const parsed = parseStoredJson(value, []);
+  return Array.isArray(parsed) ? [...new Set(parsed.filter(item => typeof item === 'string' && /^[A-Za-z0-9_-]{3,80}$/.test(item)))] : [];
+}
+
+function validateKnowledgeName(value, label) {
+  if (typeof value !== 'string') error(400, `${label}名称无效。`);
+  const name = value.trim().replace(/\s+/g, ' ');
+  if (!name || name.length > 48) error(400, `${label}名称需为 1 至 48 个字符。`);
+  return name;
+}
+
+function validateTagColor(value) {
+  if (value === undefined || value === null || value === '') return '';
+  if (typeof value !== 'string' || !/^#[0-9A-Fa-f]{6}$/.test(value)) error(400, '标签颜色格式无效。');
+  return value.toUpperCase();
+}
+
+function knowledgeUserKey(session) {
+  // ClassNote currently has one administrator identity rather than a
+  // multi-user account table. Keeping this key stable means favorites and
+  // recent-access history survive a normal session refresh without exposing
+  // another class or account's records.
+  return 'administrator';
+}
+
+async function ensureSubject(db, classId, subjectId) {
+  if (!subjectId) return '';
+  const subject = await first(db, 'SELECT id FROM knowledge_subjects WHERE class_id=? AND id=?', classId, subjectId);
+  if (!subject) error(400, '所选学科不存在或不属于当前班级。');
+  return subjectId;
+}
+
+async function replaceEntryTags(db, classId, entryId, tagIds) {
+  if (tagIds === null) return;
+  await validateTagIds(db, classId, tagIds);
+  await run(db, 'DELETE FROM knowledge_entry_tags WHERE class_id=? AND entry_id=?', classId, entryId);
+  if (tagIds.length) {
+    const created = timestamp();
+    await db.batch(tagIds.map(tagId => db.prepare('INSERT INTO knowledge_entry_tags(class_id,entry_id,tag_id,created_at) VALUES(?,?,?,?)').bind(classId, entryId, tagId, created)));
+  }
+}
+
+async function validateTagIds(db, classId, tagIds) {
+  if (tagIds.length) {
+    const placeholders = tagIds.map(() => '?').join(',');
+    const rows = await all(db, `SELECT id FROM knowledge_tags WHERE class_id=? AND id IN (${placeholders})`, classId, ...tagIds);
+    if (rows.length !== tagIds.length) error(400, '所选标签不存在或不属于当前班级。');
+  }
+}
+
+async function enrichKnowledgeEntries(db, classId, rows, session) {
+  if (!rows.length) return rows;
+  const ids = [...new Set(rows.map(row => Number(row.id)).filter(Number.isSafeInteger))];
+  if (!ids.length) return rows;
+  const placeholders = ids.map(() => '?').join(',');
+  const [subjects, tags, states] = await Promise.all([
+    all(db, `SELECT id,name FROM knowledge_subjects WHERE class_id=?`, classId),
+    all(db, `SELECT et.entry_id,t.id,t.name,t.color FROM knowledge_entry_tags et JOIN knowledge_tags t ON t.id=et.tag_id AND t.class_id=et.class_id WHERE et.class_id=? AND et.entry_id IN (${placeholders}) ORDER BY lower(t.name),t.id`, classId, ...ids),
+    all(db, `SELECT entry_id,favorite,pinned,last_accessed_at FROM knowledge_entry_user_state WHERE class_id=? AND user_key=? AND entry_id IN (${placeholders})`, classId, knowledgeUserKey(session), ...ids)
+  ]);
+  const subjectById = new Map(subjects.map(item => [item.id, item]));
+  const tagsByEntry = new Map();
+  for (const tag of tags) {
+    const entryTags = tagsByEntry.get(Number(tag.entry_id)) || [];
+    entryTags.push({ id: tag.id, name: tag.name, color: tag.color || '' });
+    tagsByEntry.set(Number(tag.entry_id), entryTags);
+  }
+  const stateByEntry = new Map(states.map(item => [Number(item.entry_id), item]));
+  return rows.map(row => {
+    const state = stateByEntry.get(Number(row.id));
+    const subject = subjectById.get(row.subject_id || '');
+    return { ...row, subject: subject ? { id: subject.id, name: subject.name } : null, subject_name: subject?.name || '', tags: tagsByEntry.get(Number(row.id)) || [], favorite: Number(state?.favorite || 0) === 1, pinned: Number(state?.pinned || 0) === 1, last_accessed_at: state?.last_accessed_at || null };
+  });
+}
+
+function knowledgeListParts(url, alias = 'e') {
+  const where = [`${alias}.status='published'`];
+  const values = [];
+  const from = url.searchParams.get('from');
+  const to = url.searchParams.get('to');
+  const query = (url.searchParams.get('q') || '').trim();
+  const subjectId = normalizeKnowledgeId(url.searchParams.get('subject_id'), '学科');
+  const tagIds = [...new Set(url.searchParams.getAll('tag_id').flatMap(item => item.split(',')).filter(Boolean).map(item => normalizeKnowledgeId(item, '标签')))];
+  if (from) { if (!isValidDate(from)) error(400, '起始日期无效。'); where.push(`${alias}.date>=?`); values.push(from); }
+  if (to) { if (!isValidDate(to)) error(400, '结束日期无效。'); where.push(`${alias}.date<=?`); values.push(to); }
+  if (from && to && from > to) error(400, '起始日期不能晚于结束日期。');
+  if (subjectId) { where.push(`${alias}.subject_id=?`); values.push(subjectId); }
+  for (const tagId of tagIds) { where.push(`EXISTS (SELECT 1 FROM knowledge_entry_tags ket WHERE ket.entry_id=${alias}.id AND ket.tag_id=?)`); values.push(tagId); }
+  if (url.searchParams.get('has_media') === '1') where.push(`(instr(${alias}.content,'/api/media/')>0 OR instr(${alias}.content,'/api/display/')>0)`);
+  if (query) {
+    if (query.length > 300) error(400, '搜索内容不能超过 300 个字符。');
+    where.push(`(instr(lower(${alias}.title),lower(?))>0 OR instr(lower(${alias}.content),lower(?))>0 OR instr(lower(${alias}.search_text),lower(?))>0 OR EXISTS (SELECT 1 FROM knowledge_subjects ks WHERE ks.id=${alias}.subject_id AND instr(lower(ks.name),lower(?))>0) OR EXISTS (SELECT 1 FROM knowledge_entry_tags ket JOIN knowledge_tags kt ON kt.id=ket.tag_id AND kt.class_id=ket.class_id WHERE ket.entry_id=${alias}.id AND instr(lower(kt.name),lower(?))>0))`);
+    values.push(query, query, query, query, query);
+  }
+  return { where, values };
+}
+
+function knowledgeOrder(url, alias = 'e') {
+  const sort = url.searchParams.get('sort') || 'updated';
+  if (sort === 'created') return `${alias}.created_at DESC,${alias}.id DESC`;
+  if (sort === 'oldest') return `${alias}.created_at ASC,${alias}.id ASC`;
+  if (sort === 'date') return `${alias}.date DESC,${alias}.id DESC`;
+  if (sort === 'title') return `lower(${alias}.title) ASC,${alias}.id DESC`;
+  return `${alias}.updated_at DESC,${alias}.id DESC`;
+}
+
+function publicBaseUrl(request, env) {
+  const configured = typeof env.PUBLIC_BASE_URL === 'string' ? env.PUBLIC_BASE_URL.trim().replace(/\/+$/, '') : '';
+  if (configured) {
+    try {
+      const parsed = new URL(configured);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.origin;
+    } catch { /* Use the request origin below when an operator configuration is invalid. */ }
+  }
+  return new URL(request.url).origin;
 }
 
 function validId(value) {
@@ -1297,8 +1444,11 @@ async function duplicateForDate(db, date, exceptId = null) {
   return first(db, "SELECT id,date,title FROM knowledge_entries WHERE date=? AND status='published'", date);
 }
 
-async function addEntry(db, value, changeType = 'create', origin = 'native', requestId = null) {
+async function addEntry(db, value, changeType = 'create', origin = 'native', requestId = null, metadata = { subject_id: '', tag_ids: [] }, classId = 'default') {
   const created = timestamp();
+  metadata = metadata || { subject_id: '', tag_ids: [] };
+  metadata.subject_id = await ensureSubject(db, classId, metadata.subject_id || '');
+  if (metadata.tag_ids !== null) await validateTagIds(db, classId, metadata.tag_ids || []);
   if (requestId) {
     const existing = await first(db, 'SELECT id,date,title,content,source,created_at,updated_at,status FROM knowledge_entries WHERE client_request_id=?', requestId);
     if (existing) {
@@ -1310,8 +1460,8 @@ async function addEntry(db, value, changeType = 'create', origin = 'native', req
   }
   try {
     const statements = [
-      db.prepare(`INSERT INTO knowledge_entries(date,title,content,status,source,origin,created_at,updated_at,client_request_id)
-        VALUES(?,?,?,'published','Cici老师',?,?,?,?)`).bind(value.date, value.title, value.content, origin, created, created, requestId),
+      db.prepare(`INSERT INTO knowledge_entries(date,title,content,status,source,origin,created_at,updated_at,client_request_id,subject_id,search_text)
+        VALUES(?,?,?,'published','Cici老师',?,?,?,?,?,?)`).bind(value.date, value.title, value.content, origin, created, created, requestId, metadata.subject_id || '', knowledgeSearchText(value)),
       db.prepare(`INSERT INTO knowledge_versions(entry_id,version_number,title,content,created_at,change_type)
         SELECT id,1,?,?,?,? FROM knowledge_entries WHERE ${requestId ? 'client_request_id=?' : 'date=? AND status=\'published\''}`)
         .bind(value.title, value.content, created, changeType, requestId || value.date),
@@ -1338,16 +1488,20 @@ async function addEntry(db, value, changeType = 'create', origin = 'native', req
   const entry = requestId
     ? await first(db, 'SELECT id,date,title,content,source,created_at,updated_at FROM knowledge_entries WHERE client_request_id=?', requestId)
     : await first(db, 'SELECT id,date,title,content,source,created_at,updated_at FROM knowledge_entries WHERE date=? AND status=?', value.date, 'published');
+  if (entry && metadata.tag_ids !== null) await replaceEntryTags(db, classId, Number(entry.id), metadata.tag_ids || []);
   return entry;
 }
 
-async function publishDue(db) {
-  const due = await all(db, "SELECT id,date,title,content FROM scheduled_entries WHERE status='pending' AND publish_at<=? ORDER BY publish_at,id LIMIT 20", timestamp());
+async function publishDue(db, classId = db.classNoteClassId || 'default') {
+  const due = await all(db, "SELECT id,date,title,content,subject_id,tag_ids_json FROM scheduled_entries WHERE status='pending' AND publish_at<=? ORDER BY publish_at,id LIMIT 20", timestamp());
   for (const item of due) {
     const claim = await run(db, "UPDATE scheduled_entries SET status='publishing',updated_at=? WHERE id=? AND status='pending'", timestamp(), item.id);
     if (!claim?.meta?.changes) continue;
     try {
-      await addEntry(db, item, 'scheduled', 'schedule');
+      const tagIds = storedTagIds(item.tag_ids_json);
+      const validSubject = await first(db, 'SELECT id FROM knowledge_subjects WHERE class_id=? AND id=?', classId, item.subject_id || '');
+      const validTags = tagIds.length ? await all(db, `SELECT id FROM knowledge_tags WHERE class_id=? AND id IN (${tagIds.map(() => '?').join(',')})`, classId, ...tagIds) : [];
+      await addEntry(db, item, 'scheduled', 'schedule', null, { subject_id: validSubject?.id || '', tag_ids: validTags.map(row => row.id) }, classId);
       await run(db, "UPDATE scheduled_entries SET status='published',updated_at=? WHERE id=?", timestamp(), item.id);
     } catch (cause) {
       if (cause instanceof HttpError && cause.status === 409) {
@@ -1383,6 +1537,10 @@ async function createBackup(env, kind = 'manual', classId = 'default') {
     kind,
     class_info: classInfo,
     entries: await all(db, 'SELECT * FROM knowledge_entries ORDER BY id'),
+    knowledge_subjects: await all(db, 'SELECT * FROM knowledge_subjects ORDER BY id'),
+    knowledge_tags: await all(db, 'SELECT * FROM knowledge_tags ORDER BY id'),
+    knowledge_entry_tags: await all(db, 'SELECT * FROM knowledge_entry_tags ORDER BY entry_id,tag_id'),
+    knowledge_entry_user_state: await all(db, 'SELECT * FROM knowledge_entry_user_state ORDER BY entry_id,user_key'),
     display_queue: await all(db, 'SELECT * FROM display_queue ORDER BY position'),
     scheduled_entries: await all(db, 'SELECT * FROM scheduled_entries ORDER BY id'),
     versions: await all(db, 'SELECT * FROM knowledge_versions ORDER BY id'),
@@ -1551,7 +1709,9 @@ async function restoreSnapshot(db, snapshot) {
     error(400, '备份格式不受支持或文件已损坏。');
   }
   const statements = [
-    db.prepare('DELETE FROM display_queue'), db.prepare('DELETE FROM scheduled_entries'), db.prepare('DELETE FROM knowledge_versions'), db.prepare('DELETE FROM knowledge_entries'),
+    db.prepare('DELETE FROM display_queue'), db.prepare('DELETE FROM scheduled_entries'), db.prepare('DELETE FROM knowledge_versions'),
+    db.prepare('DELETE FROM knowledge_entry_tags'), db.prepare('DELETE FROM knowledge_entry_user_state'),
+    db.prepare('DELETE FROM knowledge_tags'), db.prepare('DELETE FROM knowledge_subjects'), db.prepare('DELETE FROM knowledge_entries'),
     db.prepare('DELETE FROM knowledge_drafts'), db.prepare('DELETE FROM system_logs'),
     db.prepare('DELETE FROM migration_history')
   ];
@@ -1578,11 +1738,21 @@ async function restoreSnapshot(db, snapshot) {
   await db.batch(statements);
   const entryRows = snapshot.entries.filter(row => row && Number.isSafeInteger(Number(row.id)) && isValidDate(row.date) &&
     typeof row.title === 'string' && typeof row.content === 'string' && ['published', 'trash'].includes(row.status));
-  const entryStatements = entryRows.map(row => db.prepare(`INSERT INTO knowledge_entries(id,date,title,content,status,source,origin,created_at,updated_at,deleted_at,client_request_id)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?)`).bind(Number(row.id), row.date, row.title, row.content, row.status,
+  const entryStatements = entryRows.map(row => db.prepare(`INSERT INTO knowledge_entries(id,date,title,content,status,source,origin,created_at,updated_at,deleted_at,client_request_id,subject_id,search_text)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(Number(row.id), row.date, row.title, row.content, row.status,
       String(row.source || 'Cici老师'), String(row.origin || 'restore'), String(row.created_at || timestamp()),
-      String(row.updated_at || timestamp()), row.deleted_at || null, row.client_request_id || null));
+      String(row.updated_at || timestamp()), row.deleted_at || null, row.client_request_id || null, String(row.subject_id || ''), knowledgeSearchText(row)));
   for (let index = 0; index < entryStatements.length; index += 80) await db.batch(entryStatements.slice(index, index + 80));
+
+  const subjectRows = (Array.isArray(snapshot.knowledge_subjects) ? snapshot.knowledge_subjects : []).filter(row => row && typeof row.id === 'string' && typeof row.name === 'string');
+  if (subjectRows.length) await db.batch(subjectRows.map(row => db.prepare('INSERT INTO knowledge_subjects(id,class_id,name,sort_order,created_at,updated_at) VALUES(?,?,?,?,?,?)').bind(row.id, String(row.class_id || 'default'), row.name, Number(row.sort_order) || 0, String(row.created_at || timestamp()), String(row.updated_at || timestamp()))));
+  const tagRows = (Array.isArray(snapshot.knowledge_tags) ? snapshot.knowledge_tags : []).filter(row => row && typeof row.id === 'string' && typeof row.name === 'string');
+  if (tagRows.length) await db.batch(tagRows.map(row => db.prepare('INSERT INTO knowledge_tags(id,class_id,name,color,created_at,updated_at) VALUES(?,?,?,?,?,?)').bind(row.id, String(row.class_id || 'default'), row.name, String(row.color || ''), String(row.created_at || timestamp()), String(row.updated_at || timestamp()))));
+  const restoredEntryIds = new Set(entryRows.map(row => Number(row.id)));
+  const entryTagRows = (Array.isArray(snapshot.knowledge_entry_tags) ? snapshot.knowledge_entry_tags : []).filter(row => restoredEntryIds.has(Number(row.entry_id)) && tagRows.some(tag => tag.id === row.tag_id));
+  if (entryTagRows.length) await db.batch(entryTagRows.map(row => db.prepare('INSERT INTO knowledge_entry_tags(class_id,entry_id,tag_id,created_at) VALUES(?,?,?,?)').bind(String(row.class_id || 'default'), Number(row.entry_id), row.tag_id, String(row.created_at || timestamp()))));
+  const stateRows = (Array.isArray(snapshot.knowledge_entry_user_state) ? snapshot.knowledge_entry_user_state : []).filter(row => restoredEntryIds.has(Number(row.entry_id)) && typeof row.user_key === 'string');
+  if (stateRows.length) await db.batch(stateRows.map(row => db.prepare('INSERT INTO knowledge_entry_user_state(class_id,user_key,entry_id,favorite,pinned,last_accessed_at,updated_at) VALUES(?,?,?,?,?,?,?)').bind(String(row.class_id || 'default'), row.user_key, Number(row.entry_id), Number(row.favorite) ? 1 : 0, Number(row.pinned) ? 1 : 0, row.last_accessed_at || null, String(row.updated_at || timestamp()))));
 
   const entryIds = new Set(entryRows.map(row => Number(row.id)));
   const queueRows = (Array.isArray(snapshot.display_queue) ? snapshot.display_queue : []).filter(row => entryIds.has(Number(row.entry_id)) && Number.isSafeInteger(Number(row.position)));
@@ -1596,16 +1766,16 @@ async function restoreSnapshot(db, snapshot) {
   for (let index = 0; index < versionStatements.length; index += 80) await db.batch(versionStatements.slice(index, index + 80));
 
   const draftRows = (snapshot.drafts || []).filter(row => row && isValidDate(row.date) && typeof row.title === 'string' && typeof row.content === 'string');
-  const draftStatements = draftRows.map(row => db.prepare(`INSERT INTO knowledge_drafts(id,date,title,content,updated_at)
-    VALUES(?,?,?,?,?)`).bind(Number(row.id) || null, row.date, row.title, row.content, String(row.updated_at || timestamp())));
+  const draftStatements = draftRows.map(row => db.prepare(`INSERT INTO knowledge_drafts(id,date,title,content,updated_at,subject_id,tag_ids_json)
+    VALUES(?,?,?,?,?,?,?)`).bind(Number(row.id) || null, row.date, row.title, row.content, String(row.updated_at || timestamp()), String(row.subject_id || ''), JSON.stringify(Array.isArray(row.tag_ids) ? row.tag_ids : parseStoredJson(row.tag_ids_json, []))));
   for (let index = 0; index < draftStatements.length; index += 80) await db.batch(draftStatements.slice(index, index + 80));
 
   const scheduledRows = (Array.isArray(snapshot.scheduled_entries) ? snapshot.scheduled_entries : []).filter(row =>
     row && isValidDate(row.date) && typeof row.title === 'string' && typeof row.content === 'string' &&
     ['pending', 'published', 'conflict'].includes(row.status) && Number.isFinite(Date.parse(row.publish_at)));
   for (let index = 0; index < scheduledRows.length; index += 80) {
-    await db.batch(scheduledRows.slice(index, index + 80).map(row => db.prepare(`INSERT INTO scheduled_entries(id,date,title,content,publish_at,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`)
-      .bind(Number(row.id) || null, row.date, row.title, row.content, row.publish_at, row.status, row.created_at || timestamp(), row.updated_at || timestamp())));
+    await db.batch(scheduledRows.slice(index, index + 80).map(row => db.prepare(`INSERT INTO scheduled_entries(id,date,title,content,publish_at,status,created_at,updated_at,subject_id,tag_ids_json) VALUES(?,?,?,?,?,?,?,?,?,?)`)
+      .bind(Number(row.id) || null, row.date, row.title, row.content, row.publish_at, row.status, row.created_at || timestamp(), row.updated_at || timestamp(), String(row.subject_id || ''), JSON.stringify(Array.isArray(row.tag_ids) ? row.tag_ids : parseStoredJson(row.tag_ids_json, [])))));
   }
 
   const logRows = (snapshot.logs || []).filter(row => row && typeof row.action === 'string');
@@ -1808,10 +1978,13 @@ async function routeApi(request, env, url) {
       const start = suffix !== null ? Math.max(0, size - suffix) : Number(match[1] || 0);
       const end = match[1] && match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
       if (start > end || start >= size) error(416, '媒体范围无效。');
-      const bytes = new Uint8Array(await object.arrayBuffer());
+      // Ask the private object store for only the requested bytes. The CVM
+      // storage adapter implements this R2-compatible range contract.
+      const ranged = await env.BUCKET.get(`media/${publicMedia[1]}/${publicMedia[2]}`, { range: { offset: start, length: end - start + 1 } });
+      if (!ranged) error(404, '找不到媒体文件。');
       headers.set('Content-Range', `bytes ${start}-${end}/${size}`);
       headers.set('Content-Length', String(end - start + 1));
-      return new Response(bytes.slice(start, end + 1), { status: 206, headers });
+      return new Response(ranged.body, { status: 206, headers });
     }
     headers.set('Content-Length', String(object.size));
     return new Response(method === 'HEAD' ? null : object.body, { headers });
@@ -2369,7 +2542,7 @@ async function routeApi(request, env, url) {
       if (deviceCount) activeReferences.push({ type: '绑定终端', count: deviceCount });
       if (activeReferences.length) error(409, '该班级仍有关联数据，请保留班级或先处理相关记录。', { dependencies: activeReferences });
       await run(rootDb, 'UPDATE admin_sessions SET active_class_id=\'default\' WHERE active_class_id=?', classId);
-      const cleanup = ['display_commands','display_terminals','display_state','workspace_preferences','whiteboard_state','classroom_roll_call_draws','class_students','class_schedule_specials','display_scenarios','information_layouts','display_config_presets','display_config_history','whiteboard_snapshots','display_media_queue','media_assets','system_logs','classroom_announcements','learning_tasks','class_schedule','display_plans','display_queue','scheduled_entries','knowledge_versions','knowledge_drafts','knowledge_entries'];
+      const cleanup = ['display_commands','display_terminals','display_state','workspace_preferences','whiteboard_state','classroom_roll_call_draws','class_students','class_schedule_specials','display_scenarios','information_layouts','display_config_presets','display_config_history','whiteboard_snapshots','display_media_queue','media_assets','system_logs','classroom_announcements','learning_tasks','class_schedule','display_plans','display_queue','scheduled_entries','knowledge_versions','knowledge_entry_tags','knowledge_entry_user_state','knowledge_tags','knowledge_subjects','knowledge_drafts','knowledge_entries'];
       await scoped.batch(cleanup.map(table => scoped.prepare(`DELETE FROM ${table}`)));
       const savedBackups = (await listBackupObjects(env)).filter(object => (object.customMetadata?.class_id || 'default') === classId);
       for (const object of savedBackups) {
@@ -2493,6 +2666,7 @@ async function routeApi(request, env, url) {
   }
 
   const requestedClassId = session?.active_class_id || 'default';
+  const activeClassId = requestedClassId;
   const activeClass = await first(rootDb, 'SELECT class_id,status FROM classes WHERE class_id=?', requestedClassId);
   if (!activeClass) error(409, '当前班级不存在，请重新选择班级。');
   if (activeClass.status === 'archived' && ['POST','PUT','PATCH','DELETE'].includes(method)) error(409, '当前班级已归档，只能查看内容。');
@@ -3998,11 +4172,14 @@ async function routeApi(request, env, url) {
   }
 
   if (path === '/api/admin/scheduled' && method === 'GET') {
-    return json(await all(db, "SELECT id,date,title,content,publish_at,status,created_at,updated_at FROM scheduled_entries WHERE status IN ('pending','conflict') ORDER BY publish_at,id"));
+    return json((await all(db, "SELECT id,date,title,content,publish_at,status,created_at,updated_at,subject_id,tag_ids_json FROM scheduled_entries WHERE status IN ('pending','conflict') ORDER BY publish_at,id")).map(row => ({ ...row, tag_ids: storedTagIds(row.tag_ids_json) })));
   }
   if (path === '/api/admin/scheduled' && method === 'POST') {
     const body = await readJson(request);
     const value = validateEntry(body, true);
+    const subjectId = await ensureSubject(db, activeClassId, normalizeKnowledgeId(body.subject_id, '学科'));
+    const tagIds = normalizeTagIds(body.tag_ids) ?? [];
+    await validateTagIds(db, activeClassId, tagIds);
     if (typeof body.publish_at !== 'string' || !Number.isFinite(Date.parse(body.publish_at)) ||
       new Date(body.publish_at).toISOString() !== body.publish_at || body.publish_at <= timestamp()) error(400, '请选择未来的发布时间。');
     const duplicate = await duplicateForDate(db, value.date);
@@ -4010,16 +4187,16 @@ async function routeApi(request, env, url) {
     const occupied = await first(db, "SELECT id FROM scheduled_entries WHERE date=? AND status IN ('pending','publishing')", value.date);
     if (occupied) error(409, '该日期已有待发布知识点。');
     const now = timestamp();
-    const result = await run(db, "INSERT INTO scheduled_entries(date,title,content,publish_at,status,created_at,updated_at) VALUES(?,?,?,?,'pending',?,?)", value.date, value.title, value.content, body.publish_at, now, now);
+    const result = await run(db, "INSERT INTO scheduled_entries(date,title,content,publish_at,status,created_at,updated_at,subject_id,tag_ids_json) VALUES(?,?,?,?,'pending',?,?,?,?)", value.date, value.title, value.content, body.publish_at, now, now, subjectId, JSON.stringify(tagIds));
     await logAction(db, 'schedule.create', result.meta.last_row_id, { date: value.date, publish_at: body.publish_at });
-    return json({ id: Number(result.meta.last_row_id), ...value, publish_at: body.publish_at, status: 'pending' }, 201, '已设置定时发布。');
+    return json({ id: Number(result.meta.last_row_id), ...value, subject_id: subjectId, tag_ids: tagIds, publish_at: body.publish_at, status: 'pending' }, 201, '已设置定时发布。');
   }
   const scheduledRecord = path.match(/^\/api\/admin\/scheduled\/(\d+)$/);
   if (scheduledRecord) {
     const id = validId(scheduledRecord[1]);
     const record = await first(db, 'SELECT * FROM scheduled_entries WHERE id=?', id);
     if (!record) error(404, '找不到定时知识点。');
-    if (method === 'GET') return json(record);
+    if (method === 'GET') return json({ ...record, tag_ids: storedTagIds(record.tag_ids_json) });
     if (method === 'DELETE') {
       if (record.status !== 'pending' && record.status !== 'conflict') error(409, '该知识点已发布，无法取消。');
       await run(db, 'DELETE FROM scheduled_entries WHERE id=?', id);
@@ -4030,15 +4207,18 @@ async function routeApi(request, env, url) {
       if (record.status !== 'pending' && record.status !== 'conflict') error(409, '该知识点已发布，无法修改。');
       const body = await readJson(request);
       const value = validateEntry(body, true);
+      const subjectId = await ensureSubject(db, activeClassId, normalizeKnowledgeId(body.subject_id, '学科'));
+      const tagIds = normalizeTagIds(body.tag_ids) ?? [];
+      await validateTagIds(db, activeClassId, tagIds);
       if (typeof body.publish_at !== 'string' || !Number.isFinite(Date.parse(body.publish_at)) ||
         new Date(body.publish_at).toISOString() !== body.publish_at || body.publish_at <= timestamp()) error(400, '请选择未来的发布时间。');
       const duplicate = await duplicateForDate(db, value.date);
       if (duplicate) error(409, '该日期已有正式知识点，请打开原条目编辑。', { existing_entry: duplicate });
       const occupied = await first(db, "SELECT id FROM scheduled_entries WHERE date=? AND id<>? AND status IN ('pending','publishing')", value.date, id);
       if (occupied) error(409, '该日期已有待发布知识点。');
-      await run(db, "UPDATE scheduled_entries SET date=?,title=?,content=?,publish_at=?,status='pending',updated_at=? WHERE id=?", value.date, value.title, value.content, body.publish_at, timestamp(), id);
+      await run(db, "UPDATE scheduled_entries SET date=?,title=?,content=?,publish_at=?,status='pending',updated_at=?,subject_id=?,tag_ids_json=? WHERE id=?", value.date, value.title, value.content, body.publish_at, timestamp(), subjectId, JSON.stringify(tagIds), id);
       await logAction(db, 'schedule.update', id, { date: value.date, publish_at: body.publish_at });
-      return json({ id, ...value, publish_at: body.publish_at, status: 'pending' }, 200, '定时发布已更新。');
+      return json({ id, ...value, subject_id: subjectId, tag_ids: tagIds, publish_at: body.publish_at, status: 'pending' }, 200, '定时发布已更新。');
     }
   }
 
@@ -4065,11 +4245,225 @@ async function routeApi(request, env, url) {
     return json({ today: dateToday(), today_entry: todayEntry || null, total: Number(total?.count || 0), drafts: Number(drafts?.count || 0), recent });
   }
 
+  if (path === '/api/admin/runtime/config' && method === 'GET') {
+    return json({ public_base_url: publicBaseUrl(request, env), api_base_url: '/api', realtime_url: null, class_id: activeClassId }, 200, '运行地址配置已读取。', { 'Cache-Control': 'no-store' });
+  }
+  if (path === '/api/admin/runtime/diagnostics' && method === 'GET') {
+    const checkedAt = timestamp();
+    let database = { status: 'normal', detail: '数据库查询探测正常；未执行写入测试。' };
+    try { await first(db, 'SELECT 1 AS healthy'); } catch { database = { status: 'error', detail: '数据库连接不可用。' }; }
+    let media = { status: 'unavailable', detail: '媒体存储服务暂不可用。' };
+    try {
+      if (typeof env.BUCKET?.list === 'function') { await env.BUCKET.list({ prefix: '', limit: 1 }); media = { status: 'normal', detail: '媒体存储读取探测正常。' }; }
+    } catch { media = { status: 'error', detail: '媒体存储读取探测失败。' }; }
+    let runtime = { status: 'unavailable', detail: '当前部署适配器未提供主机资源指标。' };
+    if (typeof env.RUNTIME_DIAGNOSTICS === 'function') {
+      try { runtime = await env.RUNTIME_DIAGNOSTICS(); } catch { runtime = { status: 'unavailable', detail: '运行环境指标暂不可用。' }; }
+    }
+    return json({ checked_at: checkedAt, application: { status: 'normal', public_base_url: publicBaseUrl(request, env), platform: env.RUNTIME_PLATFORM || '部署环境未提供', uptime_seconds: typeof env.UPTIME_SECONDS === 'function' ? Number(env.UPTIME_SECONDS()) : null, secure_transport: new URL(request.url).protocol === 'https:' }, database, media, realtime: { status: 'unavailable', detail: '当前部署没有独立的实时通道指标。' }, runtime }, 200, '运行环境诊断完成。', { 'Cache-Control': 'no-store' });
+  }
+
+  if (path === '/api/admin/knowledge/metadata' && method === 'GET') {
+    const [subjects, tags] = await Promise.all([
+      all(db, 'SELECT id,name,sort_order,created_at,updated_at FROM knowledge_subjects WHERE class_id=? ORDER BY sort_order,name,id', activeClassId),
+      all(db, 'SELECT id,name,color,created_at,updated_at FROM knowledge_tags WHERE class_id=? ORDER BY lower(name),id', activeClassId)
+    ]);
+    return json({ subjects, tags });
+  }
+  if (path === '/api/admin/knowledge/batch' && method === 'POST') {
+    const body = await readJson(request);
+    if (!Array.isArray(body.ids) || body.ids.length < 1 || body.ids.length > 50 || body.ids.some(id => !validId(id))) error(400, '批量操作最多选择 50 条正式知识点。');
+    const ids = [...new Set(body.ids.map(Number))];
+    if (ids.length !== body.ids.length) error(400, '批量选择中包含重复知识点。');
+    const placeholders = ids.map(() => '?').join(',');
+    const entries = await all(db, `SELECT id FROM knowledge_entries WHERE status='published' AND id IN (${placeholders})`, ...ids);
+    if (entries.length !== ids.length) error(409, '所选记录已变化，请刷新列表后重试。');
+    const action = body.action;
+    const now = timestamp();
+    let statements = [];
+    if (action === 'favorite' || action === 'pinned') {
+      if (typeof body.value !== 'boolean') error(400, '批量状态无效。');
+      const states = await all(db, `SELECT entry_id,favorite,pinned,last_accessed_at FROM knowledge_entry_user_state WHERE class_id=? AND user_key=? AND entry_id IN (${placeholders})`, activeClassId, knowledgeUserKey(session), ...ids);
+      const byEntry = new Map(states.map(row => [Number(row.entry_id), row]));
+      statements = ids.map(id => {
+        const previous = byEntry.get(id);
+        const favorite = action === 'favorite' ? Number(body.value) : Number(previous?.favorite || 0);
+        const pinned = action === 'pinned' ? Number(body.value) : Number(previous?.pinned || 0);
+        return db.prepare(`INSERT INTO knowledge_entry_user_state(class_id,user_key,entry_id,favorite,pinned,last_accessed_at,updated_at) VALUES(?,?,?,?,?,?,?)
+          ON CONFLICT(class_id,user_key,entry_id) DO UPDATE SET favorite=excluded.favorite,pinned=excluded.pinned,updated_at=excluded.updated_at`)
+          .bind(activeClassId, knowledgeUserKey(session), id, favorite, pinned, previous?.last_accessed_at || null, now);
+      });
+    } else if (action === 'subject') {
+      const subjectId = await ensureSubject(db, activeClassId, normalizeKnowledgeId(body.subject_id, '学科'));
+      statements = ids.map(id => db.prepare('UPDATE knowledge_entries SET subject_id=?,updated_at=? WHERE class_id=? AND id=? AND status=\'published\'').bind(subjectId, now, activeClassId, id));
+    } else if (action === 'tags') {
+      const tagIds = normalizeTagIds(body.tag_ids) ?? [];
+      if (tagIds.length > 12) error(400, '批量操作最多保留 12 个标签。');
+      await validateTagIds(db, activeClassId, tagIds);
+      statements = ids.flatMap(id => [
+        db.prepare('DELETE FROM knowledge_entry_tags WHERE class_id=? AND entry_id=?').bind(activeClassId, id),
+        ...tagIds.map(tagId => db.prepare('INSERT INTO knowledge_entry_tags(class_id,entry_id,tag_id,created_at) VALUES(?,?,?,?)').bind(activeClassId, id, tagId, now))
+      ]);
+    } else if (action === 'trash') {
+      statements = ids.flatMap(id => [
+        db.prepare("UPDATE knowledge_entries SET status='trash',deleted_at=?,updated_at=? WHERE class_id=? AND id=? AND status='published'").bind(now, now, activeClassId, id),
+        db.prepare('DELETE FROM display_queue WHERE entry_id=?').bind(id)
+      ]);
+    } else error(400, '批量操作类型无效。');
+    if (statements.length) await db.batch(statements);
+    await logAction(db, `knowledge.batch.${action}`, null, { count: ids.length, ids });
+    return json({ action, count: ids.length, ids, updated_at: now }, 200, `已处理 ${ids.length} 条知识点。`);
+  }
+  if (path === '/api/admin/knowledge/recent' && method === 'GET') {
+    const page = pageParts(url);
+    const values = page.values.length ? page.values : [40, 0];
+    const [limit, offset] = values;
+    const [items, total] = await Promise.all([
+      all(db, `SELECT * FROM (
+        SELECT id,date,title,content,created_at,updated_at,'published' AS kind FROM knowledge_entries WHERE status='published'
+        UNION ALL
+        SELECT id,date,title,content,updated_at AS created_at,updated_at,'draft' AS kind FROM knowledge_drafts
+      ) AS recent_entries ORDER BY updated_at DESC,kind,id DESC LIMIT ? OFFSET ?`, limit, offset),
+      first(db, "SELECT (SELECT COUNT(*) FROM knowledge_entries WHERE status='published') + (SELECT COUNT(*) FROM knowledge_drafts) AS count")
+    ]);
+    const count = Number(total?.count || 0);
+    return json({ items, total: count, limit: Number(limit), offset: Number(offset), has_more: Number(offset) + items.length < count });
+  }
+  if (path === '/api/admin/knowledge/subjects' && method === 'POST') {
+    const body = await readJson(request);
+    const name = validateKnowledgeName(body.name, '学科');
+    const sortOrder = Number.isSafeInteger(Number(body.sort_order)) ? Math.max(0, Math.min(100000, Number(body.sort_order))) : 0;
+    const now = timestamp();
+    const id = `sub_${randomToken(9)}`;
+    try {
+      await run(db, 'INSERT INTO knowledge_subjects(id,class_id,name,sort_order,created_at,updated_at) VALUES(?,?,?,?,?,?)', id, activeClassId, name, sortOrder, now, now);
+    } catch (cause) {
+      if (/unique/i.test(String(cause.message))) error(409, '当前班级已有同名学科。');
+      throw cause;
+    }
+    await logAction(db, 'knowledge.subject.create', id, { name });
+    return json({ id, name, sort_order: sortOrder, created_at: now, updated_at: now }, 201, '学科已创建。');
+  }
+  const subjectPath = path.match(/^\/api\/admin\/knowledge\/subjects\/([^/]+)$/);
+  if (subjectPath) {
+    const id = normalizeKnowledgeId(decodeURIComponent(subjectPath[1]), '学科');
+    const current = await first(db, 'SELECT id,name,sort_order FROM knowledge_subjects WHERE class_id=? AND id=?', activeClassId, id);
+    if (!current) error(404, '找不到该学科。');
+    if (method === 'PUT') {
+      const body = await readJson(request);
+      const name = body.name === undefined ? current.name : validateKnowledgeName(body.name, '学科');
+      const sortOrder = body.sort_order === undefined ? Number(current.sort_order || 0) : (Number.isSafeInteger(Number(body.sort_order)) ? Math.max(0, Math.min(100000, Number(body.sort_order))) : (() => { error(400, '学科排序无效。'); })());
+      const now = timestamp();
+      try { await run(db, 'UPDATE knowledge_subjects SET name=?,sort_order=?,updated_at=? WHERE class_id=? AND id=?', name, sortOrder, now, activeClassId, id); }
+      catch (cause) { if (/unique/i.test(String(cause.message))) error(409, '当前班级已有同名学科。'); throw cause; }
+      await logAction(db, 'knowledge.subject.update', id, { name });
+      return json({ id, name, sort_order: sortOrder, updated_at: now }, 200, '学科已更新。');
+    }
+    if (method === 'DELETE') {
+      const now = timestamp();
+      await db.batch([
+        db.prepare("UPDATE knowledge_entries SET subject_id='',updated_at=? WHERE class_id=? AND subject_id=?").bind(now, activeClassId, id),
+        db.prepare("UPDATE knowledge_drafts SET subject_id='' WHERE class_id=? AND subject_id=?").bind(activeClassId, id),
+        db.prepare("UPDATE scheduled_entries SET subject_id='' WHERE class_id=? AND subject_id=?").bind(activeClassId, id),
+        db.prepare('DELETE FROM knowledge_subjects WHERE class_id=? AND id=?').bind(activeClassId, id)
+      ]);
+      await logAction(db, 'knowledge.subject.delete', id, { name: current.name });
+      return json({ id, moved_to_uncategorized: true }, 200, '学科已删除，关联知识点已转为未分类。');
+    }
+  }
+  if (path === '/api/admin/knowledge/tags' && method === 'POST') {
+    const body = await readJson(request);
+    const name = validateKnowledgeName(body.name, '标签');
+    const color = validateTagColor(body.color);
+    const now = timestamp();
+    const id = `tag_${randomToken(9)}`;
+    try { await run(db, 'INSERT INTO knowledge_tags(id,class_id,name,color,created_at,updated_at) VALUES(?,?,?,?,?,?)', id, activeClassId, name, color, now, now); }
+    catch (cause) { if (/unique/i.test(String(cause.message))) error(409, '当前班级已有同名标签。'); throw cause; }
+    await logAction(db, 'knowledge.tag.create', id, { name });
+    return json({ id, name, color, created_at: now, updated_at: now }, 201, '标签已创建。');
+  }
+  const tagPath = path.match(/^\/api\/admin\/knowledge\/tags\/([^/]+)$/);
+  if (tagPath) {
+    const id = normalizeKnowledgeId(decodeURIComponent(tagPath[1]), '标签');
+    const current = await first(db, 'SELECT id,name,color FROM knowledge_tags WHERE class_id=? AND id=?', activeClassId, id);
+    if (!current) error(404, '找不到该标签。');
+    if (method === 'PUT') {
+      const body = await readJson(request);
+      const name = body.name === undefined ? current.name : validateKnowledgeName(body.name, '标签');
+      const color = body.color === undefined ? current.color : validateTagColor(body.color);
+      const now = timestamp();
+      try { await run(db, 'UPDATE knowledge_tags SET name=?,color=?,updated_at=? WHERE class_id=? AND id=?', name, color, now, activeClassId, id); }
+      catch (cause) { if (/unique/i.test(String(cause.message))) error(409, '当前班级已有同名标签。'); throw cause; }
+      await logAction(db, 'knowledge.tag.update', id, { name });
+      return json({ id, name, color, updated_at: now }, 200, '标签已更新。');
+    }
+    if (method === 'DELETE') {
+      const links = await all(db, "SELECT id,tag_ids_json FROM knowledge_drafts WHERE class_id=?", activeClassId);
+      const schedules = await all(db, "SELECT id,tag_ids_json FROM scheduled_entries WHERE class_id=?", activeClassId);
+      const draftUpdates = links.filter(row => storedTagIds(row.tag_ids_json).includes(id)).map(row => db.prepare('UPDATE knowledge_drafts SET tag_ids_json=?,updated_at=? WHERE class_id=? AND id=?').bind(JSON.stringify(storedTagIds(row.tag_ids_json).filter(tagId => tagId !== id)), timestamp(), activeClassId, row.id));
+      const scheduleUpdates = schedules.filter(row => storedTagIds(row.tag_ids_json).includes(id)).map(row => db.prepare('UPDATE scheduled_entries SET tag_ids_json=?,updated_at=? WHERE class_id=? AND id=?').bind(JSON.stringify(storedTagIds(row.tag_ids_json).filter(tagId => tagId !== id)), timestamp(), activeClassId, row.id));
+      await db.batch([...draftUpdates, ...scheduleUpdates, db.prepare('DELETE FROM knowledge_tags WHERE class_id=? AND id=?').bind(activeClassId, id)]);
+      await logAction(db, 'knowledge.tag.delete', id, { name: current.name });
+      return json({ id }, 200, '标签已删除，关联关系已解除。');
+    }
+  }
+  if (path === '/api/admin/knowledge/entries' && method === 'GET') {
+    const { where, values } = knowledgeListParts(url, 'e');
+    const favorite = url.searchParams.get('favorite') === '1';
+    const pinned = url.searchParams.get('pinned') === '1';
+    if (favorite) { where.push('EXISTS (SELECT 1 FROM knowledge_entry_user_state kus WHERE kus.entry_id=e.id AND kus.class_id=? AND kus.user_key=? AND kus.favorite=1)'); values.push(activeClassId, knowledgeUserKey(session)); }
+    if (pinned) { where.push('EXISTS (SELECT 1 FROM knowledge_entry_user_state kus WHERE kus.entry_id=e.id AND kus.class_id=? AND kus.user_key=? AND kus.pinned=1)'); values.push(activeClassId, knowledgeUserKey(session)); }
+    const page = pageParts(url);
+    const pageValues = page.values.length ? page.values : [40, 0];
+    const pageSql = page.sql || ' LIMIT ? OFFSET ?';
+    const whereSql = where.join(' AND ');
+    const [limit, offset] = pageValues;
+    const [rows, count] = await Promise.all([
+      all(db, `SELECT e.id,e.date,e.title,e.content,e.source,e.origin,e.created_at,e.updated_at,e.subject_id FROM knowledge_entries e WHERE ${whereSql} ORDER BY ${knowledgeOrder(url, 'e')}${pageSql}`, ...values, ...pageValues),
+      first(db, `SELECT COUNT(*) AS count FROM knowledge_entries e WHERE ${whereSql}`, ...values)
+    ]);
+    const items = await enrichKnowledgeEntries(db, activeClassId, rows, session);
+    const total = Number(count?.count || 0);
+    return json({ items, total, limit: Number(limit), offset: Number(offset), has_more: Number(offset) + items.length < total });
+  }
+  const knowledgeEntryState = path.match(/^\/api\/admin\/knowledge\/entries\/([^/]+)\/state$/);
+  if (knowledgeEntryState && method === 'PUT') {
+    const id = validId(decodeURIComponent(knowledgeEntryState[1]));
+    if (!id) error(400, '知识点 ID 无效。');
+    const entry = await first(db, "SELECT id FROM knowledge_entries WHERE id=? AND status='published'", id);
+    if (!entry) error(404, '找不到该正式知识点。');
+    const body = await readJson(request);
+    if (body.favorite !== undefined && typeof body.favorite !== 'boolean') error(400, '收藏状态无效。');
+    if (body.pinned !== undefined && typeof body.pinned !== 'boolean') error(400, '置顶状态无效。');
+    if (body.favorite === undefined && body.pinned === undefined) error(400, '请提供需要修改的个人状态。');
+    const previous = await first(db, 'SELECT favorite,pinned,last_accessed_at FROM knowledge_entry_user_state WHERE class_id=? AND user_key=? AND entry_id=?', activeClassId, knowledgeUserKey(session), id);
+    const favorite = body.favorite === undefined ? Number(previous?.favorite || 0) : Number(body.favorite);
+    const pinned = body.pinned === undefined ? Number(previous?.pinned || 0) : Number(body.pinned);
+    const now = timestamp();
+    await run(db, `INSERT INTO knowledge_entry_user_state(class_id,user_key,entry_id,favorite,pinned,last_accessed_at,updated_at) VALUES(?,?,?,?,?,?,?)
+      ON CONFLICT(class_id,user_key,entry_id) DO UPDATE SET favorite=excluded.favorite,pinned=excluded.pinned,updated_at=excluded.updated_at`, activeClassId, knowledgeUserKey(session), id, favorite, pinned, previous?.last_accessed_at || null, now);
+    const enriched = await enrichKnowledgeEntries(db, activeClassId, [await first(db, 'SELECT id,date,title,content,source,origin,created_at,updated_at,subject_id FROM knowledge_entries WHERE id=?', id)], session);
+    return json(enriched[0], 200, '知识点个人状态已更新。');
+  }
+  const knowledgeEntryVisit = path.match(/^\/api\/admin\/knowledge\/entries\/([^/]+)\/visit$/);
+  if (knowledgeEntryVisit && method === 'POST') {
+    const id = validId(decodeURIComponent(knowledgeEntryVisit[1]));
+    if (!id) error(400, '知识点 ID 无效。');
+    const entry = await first(db, "SELECT id FROM knowledge_entries WHERE id=? AND status='published'", id);
+    if (!entry) error(404, '找不到该正式知识点。');
+    const previous = await first(db, 'SELECT favorite,pinned FROM knowledge_entry_user_state WHERE class_id=? AND user_key=? AND entry_id=?', activeClassId, knowledgeUserKey(session), id);
+    const now = timestamp();
+    await run(db, `INSERT INTO knowledge_entry_user_state(class_id,user_key,entry_id,favorite,pinned,last_accessed_at,updated_at) VALUES(?,?,?,?,?,?,?)
+      ON CONFLICT(class_id,user_key,entry_id) DO UPDATE SET last_accessed_at=excluded.last_accessed_at,updated_at=excluded.updated_at`, activeClassId, knowledgeUserKey(session), id, Number(previous?.favorite || 0), Number(previous?.pinned || 0), now, now);
+    return json({ id, last_accessed_at: now }, 200, '最近访问已记录。');
+  }
+
   if (path === '/api/admin/entries' && method === 'GET') {
     const { where, values } = searchParts(url);
     const page = pageParts(url);
-    const sql = `SELECT id,date,title,content,source,origin,created_at,updated_at FROM knowledge_entries WHERE status='published'${where.length ? ` AND ${where.join(' AND ')}` : ''} ORDER BY date DESC,id DESC${page.sql}`;
-    return json(await all(db, sql, ...values, ...page.values));
+    const sql = `SELECT id,date,title,content,source,origin,created_at,updated_at,subject_id FROM knowledge_entries WHERE status='published'${where.length ? ` AND ${where.join(' AND ')}` : ''} ORDER BY date DESC,id DESC${page.sql}`;
+    const rows = await all(db, sql, ...values, ...page.values);
+    return json(await enrichKnowledgeEntries(db, activeClassId, rows, session));
   }
   if (path === '/api/admin/search' && method === 'GET') {
     const { where, values } = searchParts(url);
@@ -4089,18 +4483,21 @@ async function routeApi(request, env, url) {
   if (path === '/api/admin/entries' && method === 'POST') {
     const body = await readJson(request);
     const value = validateEntry(body, true);
+    const metadata = { subject_id: await ensureSubject(db, activeClassId, normalizeKnowledgeId(body.subject_id, '学科')), tag_ids: normalizeTagIds(body.tag_ids) ?? [] };
     const requestId = body.request_id == null ? null : body.request_id;
     if (requestId !== null && (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{16,80}$/.test(requestId))) error(400, '发布请求编号无效。');
     if (requestId) {
       const existing = await first(db, 'SELECT id,date,title,content,source,created_at,updated_at,status FROM knowledge_entries WHERE client_request_id=?', requestId);
       if (existing) {
         if (existing.date !== value.date || existing.title !== value.title || existing.content !== value.content || existing.status !== 'published') error(409, '此发布请求编号已用于其他内容，请重新尝试发布。');
-        return json({ ...existing, id: Number(existing.id), replayed: true }, 200, '该知识点已发布。');
+        const [enriched] = await enrichKnowledgeEntries(db, activeClassId, [existing], session);
+        return json({ ...enriched, id: Number(enriched.id), replayed: true }, 200, '该知识点已发布。');
       }
     }
     const duplicate = await duplicateForDate(db, value.date);
     if (duplicate) error(409, '该日期已有正式知识点，请打开原条目编辑。', { existing_entry: duplicate, edit_path: `/admin.html?edit=${duplicate.id}` });
-    return json(await addEntry(db, value, 'create', 'native', requestId), 201, '知识点已发布。');
+    const entry = await addEntry(db, value, 'create', 'native', requestId, metadata, activeClassId);
+    return json((await enrichKnowledgeEntries(db, activeClassId, [entry], session))[0], 201, '知识点已发布。');
   }
 
   const entryVersionsDiff = path.match(/^\/api\/admin\/entries\/([^/]+)\/versions\/diff$/);
@@ -4148,28 +4545,38 @@ async function routeApi(request, env, url) {
     const id = validId(decodeURIComponent(entryPath[1]));
     if (!id) error(400, '知识点 ID 无效。');
     if (method === 'GET') {
-      const entry = await first(db, "SELECT id,date,title,content,source,origin,created_at,updated_at FROM knowledge_entries WHERE id=? AND status='published'", id);
+      const entry = await first(db, "SELECT id,date,title,content,source,origin,created_at,updated_at,subject_id FROM knowledge_entries WHERE id=? AND status='published'", id);
       if (!entry) error(404, '找不到该正式知识点。');
-      return json(entry);
+      const [enriched] = await enrichKnowledgeEntries(db, activeClassId, [entry], session);
+      return json(enriched);
     }
     if (method === 'PUT') {
       const current = await first(db, "SELECT * FROM knowledge_entries WHERE id=? AND status='published'", id);
       if (!current) error(404, '找不到该正式知识点。');
-      const value = validateEntry(await readJson(request), true);
+      const body = await readJson(request);
+      const value = validateEntry(body, true);
+      const subjectId = body.subject_id === undefined ? (current.subject_id || '') : await ensureSubject(db, activeClassId, normalizeKnowledgeId(body.subject_id, '学科'));
+      const tagIds = normalizeTagIds(body.tag_ids);
       if (current.date !== value.date) {
         const duplicate = await duplicateForDate(db, value.date, id);
         if (duplicate) error(409, '该日期已有正式知识点，请打开原条目编辑。', { existing_entry: duplicate, edit_path: `/admin.html?edit=${duplicate.id}` });
       }
-      if (current.date === value.date && current.title === value.title && current.content === value.content) {
-        return json({ entry: current, changed: false }, 200, '内容没有变化。');
+      const textChanged = current.date !== value.date || current.title !== value.title || current.content !== value.content;
+      const currentTagRows = await all(db, 'SELECT tag_id FROM knowledge_entry_tags WHERE class_id=? AND entry_id=? ORDER BY tag_id', activeClassId, id);
+      const currentTagIds = currentTagRows.map(row => row.tag_id).sort();
+      const nextTagIds = tagIds === null ? currentTagIds : [...tagIds].sort();
+      const metadataChanged = subjectId !== (current.subject_id || '') || JSON.stringify(currentTagIds) !== JSON.stringify(nextTagIds);
+      if (!textChanged && !metadataChanged) {
+        const [enriched] = await enrichKnowledgeEntries(db, activeClassId, [current], session);
+        return json({ entry: enriched, changed: false }, 200, '内容没有变化。');
       }
       const created = timestamp();
       try {
-        await db.batch([
-          db.prepare('UPDATE knowledge_entries SET date=?,title=?,content=?,updated_at=? WHERE id=?').bind(value.date, value.title, value.content, created, id),
-          db.prepare(`INSERT INTO knowledge_versions(entry_id,version_number,title,content,created_at,change_type)
-            SELECT ?,COALESCE(MAX(version_number),0)+1,?,?,?,'edit' FROM knowledge_versions WHERE entry_id=?`).bind(id, value.title, value.content, created, id)
-        ]);
+        const statements = [db.prepare('UPDATE knowledge_entries SET date=?,title=?,content=?,subject_id=?,search_text=?,updated_at=? WHERE id=?').bind(value.date, value.title, value.content, subjectId, knowledgeSearchText(value), created, id)];
+        if (textChanged) statements.push(db.prepare(`INSERT INTO knowledge_versions(entry_id,version_number,title,content,created_at,change_type)
+            SELECT ?,COALESCE(MAX(version_number),0)+1,?,?,?,'edit' FROM knowledge_versions WHERE entry_id=?`).bind(id, value.title, value.content, created, id));
+        await db.batch(statements);
+        await replaceEntryTags(db, activeClassId, id, tagIds);
       } catch (cause) {
         if (/UNIQUE constraint failed|idx_entries_published_date/i.test(String(cause.message))) {
           const duplicate = await duplicateForDate(db, value.date, id);
@@ -4179,7 +4586,8 @@ async function routeApi(request, env, url) {
       }
       const currentVersion = await first(db, 'SELECT COALESCE(MAX(version_number),0) AS version FROM knowledge_versions WHERE entry_id=?', id);
       await logAction(db, 'entry.update', id, { date: value.date, version: currentVersion.version });
-      return json({ entry: await first(db, 'SELECT id,date,title,content,source,created_at,updated_at FROM knowledge_entries WHERE id=?', id), changed: true, version: Number(currentVersion.version) }, 200, '新版本已保存。');
+      const [enriched] = await enrichKnowledgeEntries(db, activeClassId, [await first(db, 'SELECT id,date,title,content,source,origin,created_at,updated_at,subject_id FROM knowledge_entries WHERE id=?', id)], session);
+      return json({ entry: enriched, changed: textChanged, metadata_changed: metadataChanged, version_created: textChanged, version: Number(currentVersion.version) }, 200, textChanged ? '新版本已保存。' : '知识分类已保存。');
     }
     if (method === 'DELETE') {
       const deletedAt = timestamp();
@@ -4193,22 +4601,28 @@ async function routeApi(request, env, url) {
   if (path === '/api/admin/drafts' && method === 'GET') {
     const { where, values } = searchParts(url);
     const page = pageParts(url);
-    const sql = `SELECT id,date,title,content,updated_at FROM knowledge_drafts${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY date DESC${page.sql}`;
-    return json(await all(db, sql, ...values, ...page.values));
+    const sql = `SELECT id,date,title,content,updated_at,subject_id,tag_ids_json FROM knowledge_drafts${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY updated_at DESC,date DESC${page.sql}`;
+    return json((await all(db, sql, ...values, ...page.values)).map(row => ({ ...row, tag_ids: storedTagIds(row.tag_ids_json) })));
   }
   const draftPath = path.match(/^\/api\/admin\/drafts\/([^/]+)$/);
   if (draftPath) {
     const date = decodeURIComponent(draftPath[1]);
     if (!isValidDate(date)) error(400, '日期无效。');
-    if (method === 'GET') return json(await first(db, 'SELECT id,date,title,content,updated_at FROM knowledge_drafts WHERE date=?', date) || null);
+    if (method === 'GET') {
+      const draft = await first(db, 'SELECT id,date,title,content,updated_at,subject_id,tag_ids_json FROM knowledge_drafts WHERE date=?', date);
+      return json(draft ? { ...draft, tag_ids: storedTagIds(draft.tag_ids_json) } : null);
+    }
     if (method === 'PUT') {
       const body = await readJson(request);
       const value = validateEntry({ date, title: body.title ?? '', content: body.content ?? '' });
+      const subjectId = await ensureSubject(db, activeClassId, normalizeKnowledgeId(body.subject_id, '学科'));
+      const tagIds = normalizeTagIds(body.tag_ids) ?? [];
+      await validateTagIds(db, activeClassId, tagIds);
       const updated = timestamp();
-      await run(db, `INSERT INTO knowledge_drafts(date,title,content,updated_at) VALUES(?,?,?,?)
-        ON CONFLICT(class_id,date) DO UPDATE SET title=excluded.title,content=excluded.content,updated_at=excluded.updated_at`, value.date, value.title, value.content, updated);
+      await run(db, `INSERT INTO knowledge_drafts(date,title,content,updated_at,subject_id,tag_ids_json) VALUES(?,?,?,?,?,?)
+        ON CONFLICT(class_id,date) DO UPDATE SET title=excluded.title,content=excluded.content,updated_at=excluded.updated_at,subject_id=excluded.subject_id,tag_ids_json=excluded.tag_ids_json`, value.date, value.title, value.content, updated, subjectId, JSON.stringify(tagIds));
       await logAction(db, 'draft.save', date, { title_length: value.title.length, content_length: value.content.length });
-      return json({ ...value, updated_at: updated }, 200, '草稿已保存。');
+      return json({ ...value, updated_at: updated, subject_id: subjectId, tag_ids: tagIds }, 200, '草稿已保存。');
     }
     if (method === 'DELETE') {
       const result = await run(db, 'DELETE FROM knowledge_drafts WHERE date=?', date);

@@ -590,27 +590,50 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal((await call('/api/admin/entries', {
       method: 'POST', body: { date: '2026-02-30', title: '', content: 'x' }, cookie, csrf
     })).response.status, 400);
+    const createdSubject = await call('/api/admin/knowledge/subjects', { method: 'POST', body: { name: '回归数学' }, cookie, csrf });
+    assert.equal(createdSubject.response.status, 201);
+    const subjectId = createdSubject.result.data.id;
+    const createdTag = await call('/api/admin/knowledge/tags', { method: 'POST', body: { name: '回归导数', color: '#5E8BC5' }, cookie, csrf });
+    assert.equal(createdTag.response.status, 201);
+    const tagId = createdTag.result.data.id;
+    result = await call('/api/admin/knowledge/metadata');
+    assert.equal(result.result.data.subjects.some(item => item.id === subjectId), true);
+    assert.equal(result.result.data.tags.some(item => item.id === tagId), true);
     await call('/api/admin/drafts/2026-10-01', {
-      method: 'PUT', body: { title: 'Draft before publish', content: 'Draft body.' }, cookie, csrf
+      method: 'PUT', body: { title: 'Draft before publish', content: 'Draft body.', subject_id: subjectId, tag_ids: [tagId] }, cookie, csrf
     });
     await call('/api/admin/drafts/2026-10-01', {
-      method: 'PUT', body: { title: 'Draft before publish updated', content: 'Updated draft body.' }, cookie, csrf
+      method: 'PUT', body: { title: 'Draft before publish updated', content: 'Updated draft body.', subject_id: subjectId, tag_ids: [tagId] }, cookie, csrf
     });
-    assert.equal((await call('/api/admin/drafts/2026-10-01')).result.data.title, 'Draft before publish updated');
+    const savedDraft = (await call('/api/admin/drafts/2026-10-01')).result.data;
+    assert.equal(savedDraft.title, 'Draft before publish updated');
+    assert.equal(savedDraft.subject_id, subjectId);
+    assert.deepEqual(savedDraft.tag_ids, [tagId]);
 
     result = await call('/api/admin/entries', {
-      method: 'POST', body: { date: '2026-10-01', title: 'Fractions', content: 'A published note.', request_id: 'publish-request-0000000001' }, cookie, csrf
+      method: 'POST', body: { date: '2026-10-01', title: 'Fractions', content: 'A published note about 导数.', subject_id: subjectId, tag_ids: [tagId], request_id: 'publish-request-0000000001' }, cookie, csrf
     });
     assert.equal(result.response.status, 201);
     const entryId = result.result.data.id;
     result = await call('/api/admin/entries', {
-      method: 'POST', body: { date: '2026-10-01', title: 'Fractions', content: 'A published note.', request_id: 'publish-request-0000000001' }, cookie, csrf
+      method: 'POST', body: { date: '2026-10-01', title: 'Fractions', content: 'A published note about 导数.', subject_id: subjectId, tag_ids: [tagId], request_id: 'publish-request-0000000001' }, cookie, csrf
     });
     assert.equal(result.response.status, 200);
     assert.equal(result.result.data.id, entryId);
     assert.equal(result.result.data.replayed, true);
     assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM knowledge_versions WHERE entry_id=?').get(entryId).count, 1);
     assert.equal((await call('/api/admin/drafts/2026-10-01')).result.data, null);
+    result = await call(`/api/admin/knowledge/entries?q=${encodeURIComponent('回归导数')}&limit=20&offset=0`);
+    assert.equal(result.result.data.items.some(item => item.id === entryId && item.subject?.id === subjectId && item.tags.some(tag => tag.id === tagId)), true, 'Chinese tag search returns the real categorized record');
+    result = await call(`/api/admin/entries/${entryId}`, { method: 'PUT', body: { date: '2026-10-01', title: 'Fractions', content: 'A published note about 导数.', subject_id: subjectId, tag_ids: [tagId] }, cookie, csrf });
+    assert.equal(result.result.data.changed, false, 'unchanged category metadata does not create a new content version');
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM knowledge_versions WHERE entry_id=?').get(entryId).count, 1);
+    result = await call('/api/admin/knowledge/batch', { method: 'POST', body: { ids: [entryId], action: 'favorite', value: true }, cookie, csrf });
+    assert.equal(result.response.status, 200);
+    result = await call('/api/admin/knowledge/entries?favorite=1&limit=20&offset=0');
+    assert.equal(result.result.data.items.some(item => item.id === entryId && item.favorite), true);
+    result = await call('/api/admin/knowledge/recent?limit=20&offset=0');
+    assert.equal(result.result.data.items.some(item => item.id === entryId && item.kind === 'published'), true);
     assert.equal((await call('/api/admin/entries', {
       method: 'POST', body: { date: '2026-10-01', title: 'Changed payload', content: 'A published note.', request_id: 'publish-request-0000000001' }, cookie, csrf
     })).response.status, 409);
@@ -934,11 +957,13 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
 
     const publishAt = new Date(Date.now() + 60000).toISOString();
     assert.equal((await call('/api/admin/scheduled', { method: 'POST', body: { date: '2026-11-15', title: 'Scheduled', content: 'Later', publish_at: publishAt }, anonymous: true })).response.status, 401);
-    result = await call('/api/admin/scheduled', { method: 'POST', body: { date: '2026-11-15', title: 'Scheduled', content: 'Later', publish_at: publishAt }, cookie, csrf });
+    result = await call('/api/admin/scheduled', { method: 'POST', body: { date: '2026-11-15', title: 'Scheduled', content: 'Later', subject_id: subjectId, tag_ids: [tagId], publish_at: publishAt }, cookie, csrf });
     assert.equal(result.response.status, 201);
     const scheduleId = result.result.data.id;
-    result = await call(`/api/admin/scheduled/${scheduleId}`, { method: 'PUT', body: { date: '2026-11-15', title: 'Updated schedule', content: 'Later', publish_at: publishAt }, cookie, csrf });
+    result = await call(`/api/admin/scheduled/${scheduleId}`, { method: 'PUT', body: { date: '2026-11-15', title: 'Updated schedule', content: 'Later', subject_id: subjectId, tag_ids: [tagId], publish_at: publishAt }, cookie, csrf });
     assert.equal(result.response.status, 200);
+    assert.equal(result.result.data.subject_id, subjectId);
+    assert.deepEqual(result.result.data.tag_ids, [tagId]);
     assert.equal((await call('/api/knowledge')).result.data.some(entry => entry.date === '2026-11-15'), false);
     assert.equal((await call('/api/admin/scheduled', { method: 'POST', body: { date: '2026-11-15', title: '', content: 'Duplicate', publish_at: publishAt }, cookie, csrf })).response.status, 409);
     sqlite.prepare('UPDATE scheduled_entries SET publish_at=? WHERE id=?').run('2020-01-01T00:00:00.000Z', scheduleId);
@@ -946,6 +971,8 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(result.result.data.some(entry => entry.date === '2026-11-15'), true);
     assert.equal((await call('/api/admin/scheduled')).result.data.some(entry => entry.id === scheduleId), false);
     const scheduledEntryId = sqlite.prepare('SELECT id FROM knowledge_entries WHERE date=?').get('2026-11-15').id;
+    assert.equal(sqlite.prepare('SELECT subject_id FROM knowledge_entries WHERE id=?').get(scheduledEntryId).subject_id, subjectId, 'scheduled publishing preserves its subject');
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM knowledge_entry_tags WHERE entry_id=? AND tag_id=?').get(scheduledEntryId, tagId).count, 1, 'scheduled publishing preserves its tags');
     await call(`/api/admin/entries/${scheduledEntryId}`, { method: 'DELETE', cookie, csrf });
 
     await call('/api/admin/drafts/2026-10-02', {
@@ -996,6 +1023,9 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     const filename = result.result.data.filename;
     const snapshot = await call(`/api/admin/backups/${encodeURIComponent(filename)}/download`);
     assert.equal(Array.isArray(snapshot.result.class_schedule), true);
+    assert.equal(snapshot.result.knowledge_subjects.some(item => item.id === subjectId), true);
+    assert.equal(snapshot.result.knowledge_tags.some(item => item.id === tagId), true);
+    assert.equal(snapshot.result.knowledge_entry_user_state.some(item => item.entry_id === entryId && item.favorite === 1), true);
     assert.equal(snapshot.result.whiteboard_snapshots.some(item=>item.title==='几何复习板书'),true);
     assert.equal(snapshot.result.class_schedule.some(item => item.title === '快照课程'), true);
     assert.equal(snapshot.result.learning_tasks.some(item => item.title === '快照任务'), true);
@@ -1014,6 +1044,8 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(result.result.data.some(entry => entry.date === '2026-10-05'), false);
     assert.equal((await call('/api/admin/courses')).result.data.some(item => item.title === '快照课程'), true);
     assert.equal((await call('/api/admin/tasks')).result.data.some(item => item.title === '快照任务'), true);
+    result = await call(`/api/admin/knowledge/entries?q=${encodeURIComponent('回归导数')}&limit=20&offset=0`);
+    assert.equal(result.result.data.items.some(item => item.id === entryId && item.favorite && item.subject?.id === subjectId && item.tags.some(tag => tag.id === tagId)), true, 'backup restore preserves knowledge metadata and personal state');
     assert.equal((await call('/api/admin/students')).response.status, 404,'student roster endpoints stay unavailable after restore');
     assert.equal(Number(sqlite.prepare('SELECT COUNT(*) AS count FROM class_students').get().count),3,'historic student records remain preserved in the database');
     assert.equal(Number(sqlite.prepare('SELECT COUNT(*) AS count FROM classroom_roll_call_draws').get().count),3,'historic roll-call records remain preserved in the database');

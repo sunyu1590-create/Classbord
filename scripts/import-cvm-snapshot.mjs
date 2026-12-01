@@ -44,7 +44,8 @@ const migrationFiles = [
   '0004_publish_idempotency.sql','0005_display_terminal_reliability.sql','0006_classroom_tools.sql','0007_classroom_workspace.sql',
   '0008_display_config_history.sql','0009_multi_class_scoping.sql','0010_device_pairing_and_terminal_history.sql','0011_admin_security_settings.sql',
   '0012_classroom_students.sql','0013_device_pairing_attempt_limits.sql','0014_terminal_interaction_state.sql','0015_desktop_clock_and_announcements.sql',
-  '0016_desktop_clock_wallpaper_library.sql','0017_device_display_state.sql','0018_device_display_history_scope.sql','0019_course_templates.sql','0020_media_workspace.sql'
+  '0016_desktop_clock_wallpaper_library.sql','0017_device_display_state.sql','0018_device_display_history_scope.sql','0019_course_templates.sql','0020_media_workspace.sql',
+  '0021_knowledge_management_and_runtime.sql'
 ];
 const migrations = await loadLocalMigrations();
 const applied = new Set(database.prepare('SELECT name FROM classnote_runtime_migrations').all().map(row => row.name));

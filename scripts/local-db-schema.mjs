@@ -10,7 +10,8 @@ const migrations = [
   '0009_multi_class_scoping.sql','0010_device_pairing_and_terminal_history.sql','0011_admin_security_settings.sql',
   '0012_classroom_students.sql','0013_device_pairing_attempt_limits.sql','0014_terminal_interaction_state.sql',
   '0015_desktop_clock_and_announcements.sql','0016_desktop_clock_wallpaper_library.sql','0017_device_display_state.sql',
-  '0018_device_display_history_scope.sql','0019_course_templates.sql','0020_media_workspace.sql'
+  '0018_device_display_history_scope.sql','0019_course_templates.sql','0020_media_workspace.sql',
+  '0021_knowledge_management_and_runtime.sql'
 ];
 
 export async function loadLocalMigrations() {

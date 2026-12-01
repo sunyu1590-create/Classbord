@@ -9,6 +9,7 @@ services:
       PORT: "3000"
       CLASSNOTE_DATA_DIR: /data
       BACKUP_RETENTION: "20"
+      CLASSNOTE_PUBLIC_BASE_URL: ${CLASSNOTE_PUBLIC_BASE_URL:-}
     volumes:
       - classnote-data:/data
     expose:

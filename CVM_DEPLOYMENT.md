@@ -4,7 +4,7 @@ This deployment runs the current Worker bundle on a Tencent CVM with persistent 
 
 ## Files and secrets
 
-- Keep `.env` outside source control. It must contain `SESSION_SECRET`, `ADMIN_PASSWORD_HASH`, and `CLASSNOTE_SITE_HOST`.
+- Keep `.env` outside source control. It must contain `SESSION_SECRET`, `ADMIN_PASSWORD_HASH`, `CLASSNOTE_SITE_HOST`, and `CLASSNOTE_PUBLIC_BASE_URL`.
 - Put the database snapshot at the project root as `classnote-db-predeploy-20261128.json.gz` before the first migration.
 - Persistent database, uploaded media, and generated backups are stored in the Docker volume `classnote-data`.
 - The database snapshot includes the database rows, but not the original private media object bytes. Those files must be restored separately if they are available.
@@ -19,10 +19,12 @@ From `/opt/classnote`, run:
 docker compose -f docker-compose.cvm.yml --profile migration run --rm migrate
 docker compose -f docker-compose.cvm.yml up -d --build
 docker compose -f docker-compose.cvm.yml ps
-curl --fail https://111.231.136.38/healthz
+curl --fail http://127.0.0.1/healthz
 ```
 
 The import is idempotent by snapshot hash. Before running the import against a non-empty volume, take a separate database copy and inspect it; rerunning the same snapshot is a no-op, and a successful import preserves foreign-key integrity.
+
+`CLASSNOTE_PUBLIC_BASE_URL` is the externally verified browser address (for example `https://classnote.example.com`). It is used for generated pairing and help links; ordinary browser API calls remain same-origin. Do not set it to an address with an invalid TLS certificate. A bare IP normally cannot obtain a public HTTPS certificate: use a real domain before advertising HTTPS/WSS, or intentionally serve HTTP only on a trusted private network.
 
 ## Migration behavior
 

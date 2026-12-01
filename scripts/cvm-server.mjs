@@ -1,6 +1,8 @@
 import { createServer } from 'node:http';
 import { randomUUID, createHash } from 'node:crypto';
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { Readable } from 'node:stream';
@@ -32,7 +34,8 @@ function openDatabase(filename) {
     '0004_publish_idempotency.sql','0005_display_terminal_reliability.sql','0006_classroom_tools.sql','0007_classroom_workspace.sql',
     '0008_display_config_history.sql','0009_multi_class_scoping.sql','0010_device_pairing_and_terminal_history.sql','0011_admin_security_settings.sql',
     '0012_classroom_students.sql','0013_device_pairing_attempt_limits.sql','0014_terminal_interaction_state.sql','0015_desktop_clock_and_announcements.sql',
-    '0016_desktop_clock_wallpaper_library.sql','0017_device_display_state.sql','0018_device_display_history_scope.sql','0019_course_templates.sql','0020_media_workspace.sql'
+    '0016_desktop_clock_wallpaper_library.sql','0017_device_display_state.sql','0018_device_display_history_scope.sql','0019_course_templates.sql','0020_media_workspace.sql',
+    '0021_knowledge_management_and_runtime.sql'
   ];
   const byName = new Map(names.map((name, index) => [name, migrations[index]]));
   for (const name of names) {
@@ -108,16 +111,23 @@ class LocalPrivateBucket {
     }), { mode: 0o600 });
   }
 
-  async get(key) {
+  async get(key, options = {}) {
     const file = safeObjectPath(key);
-    let bytes;
-    try { bytes = await readFile(file); } catch (cause) { if (cause?.code === 'ENOENT') return null; throw cause; }
+    let info;
+    try { info = await stat(file); } catch (cause) { if (cause?.code === 'ENOENT') return null; throw cause; }
     let metadata = {};
     try { metadata = JSON.parse(await readFile(`${file}.meta.json`, 'utf8')); } catch {}
+    const requested = options?.range && typeof options.range === 'object' ? options.range : null;
+    const offset = requested ? Math.max(0, Math.min(info.size, Number(requested.offset) || 0)) : 0;
+    const length = requested ? Math.max(0, Math.min(info.size - offset, Number(requested.length) || 0)) : info.size;
+    const end = length ? offset + length - 1 : offset;
     return {
-      body: new Response(bytes).body,
-      arrayBuffer: async () => Uint8Array.from(bytes).buffer,
-      size: bytes.byteLength,
+      body: length ? Readable.toWeb(createReadStream(file, { start: offset, end })) : new ReadableStream({ start(controller) { controller.close(); } }),
+      arrayBuffer: async () => {
+        const bytes = await readFile(file);
+        return Uint8Array.from(requested ? bytes.subarray(offset, offset + length) : bytes).buffer;
+      },
+      size: info.size,
       httpMetadata: metadata.httpMetadata || {},
       customMetadata: metadata.customMetadata || {}
     };
@@ -154,13 +164,32 @@ class LocalPrivateBucket {
   }
 }
 
+async function runtimeDiagnostics() {
+  const memory = process.memoryUsage();
+  let storage = { status: 'unavailable', detail: '存储空间暂不可用。' };
+  try {
+    const info = await statfs(dataDir);
+    const blockSize = Number(info.bsize || 0);
+    storage = { status: 'normal', total_bytes: Number(info.blocks || 0) * blockSize, available_bytes: Number(info.bavail || 0) * blockSize };
+  } catch {}
+  return {
+    status: 'normal', platform: 'Tencent Cloud CVM / SQLite / private local object storage',
+    uptime_seconds: Math.floor((Date.now() - startedAt) / 1000),
+    cpu: { logical_cores: os.cpus().length, load_average: os.loadavg().map(value => Number(value.toFixed(2))) },
+    memory: { process_rss_bytes: memory.rss, process_heap_used_bytes: memory.heapUsed, system_total_bytes: os.totalmem(), system_free_bytes: os.freemem() },
+    storage
+  };
+}
+
 const env = {
   DB,
   BUCKET: new LocalPrivateBucket(),
   SESSION_SECRET: sessionSecret,
   ADMIN_PASSWORD_HASH: process.env.ADMIN_PASSWORD_HASH || '',
   BACKUP_RETENTION: process.env.BACKUP_RETENTION || '20',
+  PUBLIC_BASE_URL: process.env.CLASSNOTE_PUBLIC_BASE_URL || '',
   RUNTIME_PLATFORM: '腾讯云 CVM / SQLite / 私有本地对象存储',
+  RUNTIME_DIAGNOSTICS: runtimeDiagnostics,
   UPTIME_SECONDS: () => Math.floor((Date.now() - startedAt) / 1000)
 };
 const startedAt = Date.now();
