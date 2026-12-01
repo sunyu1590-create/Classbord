@@ -22,6 +22,132 @@
       "when": 1795680000000,
       "tag": "0002_scheduled_entries",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1795712400000,
+      "tag": "0003_display_remote_control",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1795738740000,
+      "tag": "0004_publish_idempotency",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1795738800000,
+      "tag": "0005_display_terminal_reliability",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1795780800000,
+      "tag": "0006_classroom_tools",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1795784400000,
+      "tag": "0007_classroom_workspace",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1795785000000,
+      "tag": "0008_display_config_history",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1795787200000,
+      "tag": "0009_multi_class_scoping",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1795788000000,
+      "tag": "0010_device_pairing_and_terminal_history",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1795828061253,
+      "tag": "0011_admin_security_settings",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1795840000000,
+      "tag": "0012_classroom_students",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1795850000000,
+      "tag": "0013_device_pairing_attempt_limits",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1795900000000,
+      "tag": "0014_terminal_interaction_state",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "6",
+      "when": 1795901000000,
+      "tag": "0015_desktop_clock_and_announcements",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "6",
+      "when": 1795990000000,
+      "tag": "0016_desktop_clock_wallpaper_library",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1795991000000,
+      "tag": "0017_device_display_state",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1795992000000,
+      "tag": "0018_device_display_history_scope",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "6",
+      "when": 1795993000000,
+      "tag": "0019_course_templates",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "6",
+      "when": 1796000000000,
+      "tag": "0020_media_workspace",
+      "breakpoints": true
     }
   ]
 }

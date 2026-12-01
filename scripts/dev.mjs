@@ -1,19 +1,18 @@
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { pbkdf2Sync, randomBytes } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import worker from '../dist/server/index.js';
+import { applyLocalMigrations, loadLocalMigrations } from './local-db-schema.mjs';
 
 const require = createRequire(import.meta.url);
 const Database = require('better-sqlite3');
 const temporaryDir = await mkdtemp(path.join(tmpdir(), 'classnote-site-preview-'));
 const sqlite = new Database(path.join(temporaryDir, 'preview.sqlite'));
-sqlite.exec((await readFile(new URL('../drizzle/0000_classnote_initial.sql', import.meta.url), 'utf8')).replace(/--> statement-breakpoint/g, ''));
-sqlite.exec(await readFile(new URL('../drizzle/0001_display_queue.sql', import.meta.url), 'utf8'));
-sqlite.exec((await readFile(new URL('../drizzle/0002_scheduled_entries.sql', import.meta.url), 'utf8')).replace(/--> statement-breakpoint/g, ''));
-sqlite.exec(await readFile(new URL('../drizzle/0003_display_remote_control.sql', import.meta.url), 'utf8'));
-sqlite.pragma('foreign_keys = ON');
+const localMigrations = await loadLocalMigrations();
+applyLocalMigrations(sqlite, localMigrations);
 
 class D1Statement {
   constructor(sql) { this.sql = sql; this.values = []; }
@@ -26,24 +25,41 @@ class D1Statement {
   }
 }
 
-const DB = {
-  prepare(sql) { return new D1Statement(sql); },
-  async batch(statements) {
-    const transaction = sqlite.transaction(() => statements.map(statement => statement.run()));
-    return transaction();
+function makeLocalDb(database, tenantRegistry = null) {
+  const adapter = {
+    prepare(sql) { return new D1Statement(sql); },
+    async batch(statements) {
+      const transaction = database.transaction(() => statements.map(statement => statement.run()));
+      return transaction();
+    }
+  };
+  if (tenantRegistry) {
+    adapter.forClass = classId => {
+      if (classId === 'default') return adapter;
+      if (!tenantRegistry.has(classId)) {
+        const tenantDb = new Database(':memory:');
+        applyLocalMigrations(tenantDb, localMigrations);
+        tenantRegistry.set(classId, { database: tenantDb, adapter: makeLocalDb(tenantDb) });
+      }
+      return tenantRegistry.get(classId).adapter;
+    };
+    adapter.closeAll = () => { for (const value of tenantRegistry.values()) value.database.close(); tenantRegistry.clear(); };
   }
-};
+  return adapter;
+}
+const tenantRegistry = new Map();
+const DB = makeLocalDb(sqlite, tenantRegistry);
 
 const localObjects = new Map();
 const BUCKET = {
   async put(key, body, options = {}) {
-    const text = String(body);
-    localObjects.set(key, { body: text, metadata: options.customMetadata || {}, uploaded: new Date(), size: Buffer.byteLength(text) });
+    const bytes = Buffer.isBuffer(body) ? Buffer.from(body) : body instanceof Uint8Array ? Buffer.from(body) : Buffer.from(String(body));
+    localObjects.set(key, { body: bytes, metadata: options.customMetadata || {}, httpMetadata: options.httpMetadata || {}, uploaded: new Date(), size: bytes.byteLength });
   },
   async get(key) {
     const object = localObjects.get(key);
     if (!object) return null;
-    return { body: new Response(object.body).body, arrayBuffer: async () => Buffer.from(object.body), size: object.size };
+    return { body: new Response(object.body).body, arrayBuffer: async () => Buffer.from(object.body), size: object.size, httpMetadata: object.httpMetadata, customMetadata: object.metadata };
   },
   async list({ prefix }) {
     return { objects: [...localObjects.entries()].filter(([key]) => key.startsWith(prefix)).map(([key, object]) => ({
@@ -58,6 +74,18 @@ const env = {
   SESSION_SECRET: 'local-preview-session-secret-0123456789abcdef-0123456789abcdef',
   BACKUP_RETENTION: '20'
 };
+if (process.env.ADMIN_PASSWORD_HASH) env.ADMIN_PASSWORD_HASH = process.env.ADMIN_PASSWORD_HASH;
+else {
+  const localPassword = process.env.ADMIN_PASSWORD || randomBytes(24).toString('base64url');
+  const salt = randomBytes(16);
+  const digest = pbkdf2Sync(`${localPassword}\0${env.SESSION_SECRET}`, salt, 210000, 32, 'sha256').toString('base64url');
+  env.ADMIN_PASSWORD_HASH = `pbkdf2-sha256$210000$${salt.toString('base64url')}$${digest}`;
+  if (!process.env.ADMIN_PASSWORD) {
+    const passwordPath = path.join(temporaryDir, 'admin-password.txt');
+    await writeFile(passwordPath, `${localPassword}\n`, { mode: 0o600, flag: 'wx' });
+    console.log(`Local-only preview password saved with owner-only access: ${passwordPath}`);
+  }
+}
 const port = Number.parseInt(process.env.PORT || '4173', 10);
 const host = process.env.HOST || '0.0.0.0';
 
@@ -86,6 +114,7 @@ const server = createServer(async (incoming, outgoing) => {
 
 async function shutdown() {
   server.close(async () => {
+    DB.closeAll();
     sqlite.close();
     await rm(temporaryDir, { recursive: true, force: true });
     process.exit(0);

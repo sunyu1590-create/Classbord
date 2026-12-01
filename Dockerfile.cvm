@@ -1,0 +1,33 @@
+# syntax=docker/dockerfile:1.7
+FROM node:22-bookworm-slim AS build
+
+WORKDIR /src
+COPY package.json package-lock.json ./
+RUN --mount=type=secret,id=codex_proxy_ca,target=/usr/local/share/ca-certificates/codex-proxy.crt,required=false \
+    if [ -f /usr/local/share/ca-certificates/codex-proxy.crt ]; then \
+      NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/codex-proxy.crt npm ci --no-audit --no-fund; \
+    else \
+      npm ci --no-audit --no-fund; \
+    fi
+COPY . .
+RUN npm run build
+RUN npm prune --omit=dev --no-audit --no-fund && npm cache clean --force
+
+FROM node:22-bookworm-slim
+
+ENV NODE_ENV=production
+ENV PORT=3000
+ENV CLASSNOTE_DATA_DIR=/data
+WORKDIR /app
+COPY --from=build /src/node_modules ./node_modules
+COPY --from=build --chown=node:node /src/dist/server/index.js ./dist/server/index.js
+COPY --from=build --chown=node:node /src/scripts/cvm-server.mjs ./scripts/cvm-server.mjs
+COPY --from=build --chown=node:node /src/scripts/import-cvm-snapshot.mjs ./scripts/import-cvm-snapshot.mjs
+COPY --from=build --chown=node:node /src/scripts/local-db-schema.mjs ./scripts/local-db-schema.mjs
+COPY --from=build --chown=node:node /src/drizzle ./drizzle
+RUN mkdir -p /data && chown node:node /data
+USER node
+VOLUME ["/data"]
+EXPOSE 3000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 CMD ["node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+CMD ["node", "scripts/cvm-server.mjs"]

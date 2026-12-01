@@ -26,6 +26,11 @@ class PostgresD1Adapter {
 
   prepare(sql) { return new PostgresD1Statement(this, sql); }
 
+  forClass(classId) {
+    if (typeof classId !== 'string' || !/^[A-Za-z0-9_-]{3,80}$/.test(classId)) throw new Error('Class scope is invalid.');
+    return new PostgresD1ClassScope(this, classId);
+  }
+
   async execute(sql) {
     const response = await fetch(`${this.apiBase}/v1/rdb/exec-pgsql`, {
       method: 'POST',
@@ -39,6 +44,17 @@ class PostgresD1Adapter {
     return { rows, affectedRows: rows.length };
   }
 
+  async executeScoped(classId, sql, mode) {
+    const statement = `SELECT public.classnote_scoped_execute(${toSqlLiteral(classId)},${toSqlLiteral(sql)},${toSqlLiteral(mode)}) AS classnote_result`;
+    const result = await this.execute(statement);
+    let envelope = result.rows[0]?.classnote_result;
+    if (typeof envelope === 'string') {
+      try { envelope = JSON.parse(envelope); } catch { throw new Error('CloudBase returned an invalid scoped query response.'); }
+    }
+    if (!envelope || !Array.isArray(envelope.rows)) throw new Error('CloudBase returned an incomplete scoped query response.');
+    return { rows: envelope.rows.map(normalizeRow), affectedRows: Number(envelope.affectedRows || 0) };
+  }
+
   async batch(statements) {
     if (!Array.isArray(statements) || statements.length === 0) return [];
     const queries = JSON.stringify(statements.map(statement => compileSql(statement.sql, statement.values)));
@@ -47,8 +63,16 @@ class PostgresD1Adapter {
     return [{ meta: { changes: Number(result.rows[0]?.statements_executed || 0) } }];
   }
 
+  async batchScoped(classId, statements) {
+    if (!Array.isArray(statements) || statements.length === 0) return [];
+    const queries = JSON.stringify(statements.map(statement => compileSql(statement.sql, statement.values)));
+    const statement = `SELECT public.classnote_batch_scoped(${toSqlLiteral(classId)},${toSqlLiteral(queries)}::jsonb) AS statements_executed`;
+    const result = await this.execute(statement);
+    return [{ meta: { changes: Number(result.rows[0]?.statements_executed || 0) } }];
+  }
+
   async resetSequences() {
-    const tables = ['knowledge_entries', 'knowledge_versions', 'knowledge_drafts', 'scheduled_entries', 'system_logs', 'migration_history'];
+    const tables = ['knowledge_entries', 'knowledge_versions', 'knowledge_drafts', 'scheduled_entries', 'system_logs', 'migration_history', 'class_schedule_specials', 'display_plans', 'display_scenarios', 'information_layouts', 'display_media_queue', 'whiteboard_snapshots', 'display_config_presets', 'display_config_history', 'class_students', 'classroom_roll_call_draws'];
     for (const table of tables) {
       await this.execute(`SELECT setval(pg_get_serial_sequence('public.${table}', 'id'),\n` +
         ` GREATEST(COALESCE((SELECT MAX(id) FROM public.${table}), 1), 1),\n` +
@@ -58,22 +82,36 @@ class PostgresD1Adapter {
 }
 
 class PostgresD1Statement {
-  constructor(adapter, sql) {
+  constructor(adapter, sql, classId = null) {
     this.adapter = adapter;
     this.sql = sql;
+    this.classId = classId;
     this.values = [];
   }
 
   bind(...values) { this.values = values; return this; }
-  async first() { return (await this.adapter.execute(compileSql(this.sql, this.values))).rows[0] || null; }
-  async all() { return { results: (await this.adapter.execute(compileSql(this.sql, this.values))).rows }; }
+  async first() {
+    const sql = compileSql(this.sql, this.values);
+    return (await (this.classId ? this.adapter.executeScoped(this.classId, sql, 'query') : this.adapter.execute(sql))).rows[0] || null;
+  }
+  async all() {
+    const sql = compileSql(this.sql, this.values);
+    return { results: (await (this.classId ? this.adapter.executeScoped(this.classId, sql, 'query') : this.adapter.execute(sql))).rows };
+  }
 
   async run() {
     const sql = appendReturningId(this.sql);
-    const result = await this.adapter.execute(compileSql(sql, this.values));
+    const compiled = compileSql(sql, this.values);
+    const result = await (this.classId ? this.adapter.executeScoped(this.classId, compiled, 'run') : this.adapter.execute(compiled));
     const inserted = result.rows[0]?.id;
     return { meta: { changes: result.affectedRows || result.rows.length, last_row_id: inserted === undefined ? undefined : Number(inserted) } };
   }
+}
+
+class PostgresD1ClassScope {
+  constructor(adapter, classId) { this.adapter = adapter; this.classId = classId; }
+  prepare(sql) { return new PostgresD1Statement(this.adapter, sql, this.classId); }
+  batch(statements) { return this.adapter.batchScoped(this.classId, statements); }
 }
 
 class CloudBaseStorageAdapter {
@@ -156,7 +194,7 @@ class CloudBaseStorageAdapter {
 }
 
 
-const integerColumns = new Set(['id', 'entry_id', 'version_number', 'position', 'count', 'imported_count', 'skipped_count', 'size']);
+const integerColumns = new Set(['id', 'entry_id', 'version_number', 'position', 'count', 'imported_count', 'skipped_count', 'size', 'priority', 'revision', 'bytes', 'duration_seconds', 'course_id', 'weekday', 'active', 'enabled']);
 
 const apiBase = `https://${envId}.api.tcloudbasegateway.com`;
 const db = new PostgresD1Adapter({ apiBase, envId, accessToken: storageKey });
@@ -165,6 +203,7 @@ const env = {
   DB: db,
   BUCKET: bucket,
   SESSION_SECRET: sessionSecret,
+  ADMIN_PASSWORD_HASH: process.env.ADMIN_PASSWORD_HASH || '',
   BACKUP_RETENTION: process.env.BACKUP_RETENTION || '20',
   RUNTIME_PLATFORM: '腾讯云 CloudRun',
   UPTIME_SECONDS: () => Math.floor((Date.now() - startedAt) / 1000)
@@ -263,8 +302,7 @@ process.on('SIGINT', () => { void shutdown('SIGINT'); });
 
 function compileSql(source, values = []) {
   let sql = source
-    .replaceAll('instr(lower(title),lower(?)) > 0', 'strpos(lower(title),lower(?)) > 0')
-    .replaceAll('instr(lower(content),lower(?)) > 0', 'strpos(lower(content),lower(?)) > 0')
+    .replace(/instr\(lower\(([a-z_][a-z0-9_]*)\),lower\(\?\)\)\s*>\s*0/gi, 'strpos(lower($1),lower(?)) > 0')
     .replace(/date NOT GLOB '\[0-9\]\[0-9\]\[0-9\]\[0-9\]-\[0-9\]\[0-9\]-\[0-9\]\[0-9\]'/gi, "date !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'")
     .replace(/;\s*$/, '');
   let valueIndex = 0;
@@ -307,7 +345,10 @@ function toSqlLiteral(value) {
 
 function appendReturningId(sql) {
   const match = sql.match(/^\s*INSERT\s+INTO\s+([a-z_]+)/i);
-  const tablesWithId = new Set(['knowledge_entries', 'knowledge_versions', 'knowledge_drafts', 'scheduled_entries', 'system_logs', 'migration_history']);
+  const tablesWithId = new Set([
+    'knowledge_entries', 'knowledge_versions', 'knowledge_drafts', 'scheduled_entries', 'system_logs', 'migration_history',
+    'class_schedule', 'learning_tasks', 'classroom_announcements', 'class_schedule_specials', 'display_plans', 'display_scenarios', 'information_layouts', 'display_media_queue', 'whiteboard_snapshots', 'display_config_presets', 'display_config_history'
+  ]);
   return match && tablesWithId.has(match[1].toLowerCase()) && !/\bRETURNING\b/i.test(sql)
     ? `${sql.replace(/;\s*$/, '')} RETURNING id`
     : sql;

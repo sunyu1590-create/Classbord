@@ -1,0 +1,4 @@
+{$CLASSNOTE_SITE_HOST:111.231.136.38} {
+	encode zstd gzip
+	reverse_proxy app:3000
+}

@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
+import { pbkdf2Sync } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import worker from '../dist/server/index.js';
+import { applyLocalMigrations, loadLocalMigrations } from '../scripts/local-db-schema.mjs';
 
 const require = createRequire(import.meta.url);
 const Database = require('better-sqlite3');
+const localMigrations = await loadLocalMigrations();
 
 class D1Statement {
   constructor(database, sql) { this.database = database; this.sql = sql; this.values = []; }
@@ -20,14 +23,27 @@ class D1Statement {
   }
 }
 
-function makeD1(database) {
-  return {
+function makeD1(database, registry = null) {
+  const adapter = {
     prepare(sql) { return new D1Statement(database, sql); },
     async batch(statements) {
       const transaction = database.transaction(() => statements.map(statement => statement.run()));
       return transaction();
     }
   };
+  if (registry) {
+    adapter.forClass = classId => {
+      if (classId === 'default') return adapter;
+      if (!registry.has(classId)) {
+        const tenantDb = new Database(':memory:');
+        applyLocalMigrations(tenantDb, localMigrations);
+        registry.set(classId, { database: tenantDb, adapter: makeD1(tenantDb) });
+      }
+      return registry.get(classId).adapter;
+    };
+    adapter.closeAll = () => { for (const value of registry.values()) value.database.close(); registry.clear(); };
+  }
+  return adapter;
 }
 
 function makeR2() {
@@ -52,25 +68,58 @@ function makeR2() {
   };
 }
 
+test('desktop clock migration folds old standby settings and removes builtin wallpapers safely', () => {
+  const database = new Database(':memory:');
+  try {
+    const clockMigrationIndex=localMigrations.findIndex(source=>source.includes('standby_clock_style'));
+    assert.ok(clockMigrationIndex>=0);
+    applyLocalMigrations(database, localMigrations.slice(0, clockMigrationIndex));
+    const legacy = JSON.parse(database.prepare('SELECT settings FROM display_state WHERE id=1').get().settings);
+    legacy.mode = 'standby'; legacy.standby_clock_style = 'dot'; legacy.standby_clock_hour12 = true; legacy.standby_clock_weekday = true; legacy.auto_standby = true; legacy.screen_saver_type = 'fluid-glass'; legacy.body_size = 33;
+    database.prepare('UPDATE display_state SET settings=? WHERE id=1').run(JSON.stringify(legacy));
+    database.exec(localMigrations[clockMigrationIndex]);
+    const settings = JSON.parse(database.prepare('SELECT settings FROM display_state WHERE id=1').get().settings);
+    assert.equal(settings.mode, 'desktop_clock');
+    assert.equal(settings.desktop_clock_style, 'dot');
+    assert.equal(settings.desktop_clock_hour12, true);
+    assert.equal(settings.desktop_clock_weekday, true);
+    assert.equal(settings.body_size, 33);
+    assert.equal('standby_clock_style' in settings, false);
+    assert.equal('standby_clock_hour12' in settings, false);
+    assert.equal('standby_clock_weekday' in settings, false);
+    assert.equal('auto_standby' in settings, false);
+    assert.equal('screen_saver_type' in settings, false);
+    assert.equal(database.prepare('SELECT wallpaper_id FROM class_wallpapers WHERE class_id=?').get('default').wallpaper_id, '');
+  } finally { database.close(); }
+});
+
 test('ClassNote Worker API preserves publishing and data-management rules', async () => {
   const temporaryDir = await mkdtemp(path.join(tmpdir(), 'classnote-worker-test-'));
   const sqlite = new Database(path.join(temporaryDir, 'test.sqlite'));
-  sqlite.pragma('foreign_keys = ON');
-  const migration = (await readFile(new URL('../drizzle/0000_classnote_initial.sql', import.meta.url), 'utf8'))
-    .replace(/--> statement-breakpoint/g, '');
-  sqlite.exec(migration);
-  sqlite.exec(await readFile(new URL('../drizzle/0001_display_queue.sql', import.meta.url), 'utf8'));
-  sqlite.exec((await readFile(new URL('../drizzle/0002_scheduled_entries.sql', import.meta.url), 'utf8')).replace(/--> statement-breakpoint/g, ''));
-  sqlite.exec(await readFile(new URL('../drizzle/0003_display_remote_control.sql', import.meta.url), 'utf8'));
+  applyLocalMigrations(sqlite, localMigrations);
+  const tenantRegistry = new Map();
   const env = {
-    DB: makeD1(sqlite),
+    DB: makeD1(sqlite, tenantRegistry),
     BUCKET: makeR2(),
     SESSION_SECRET: 'test-session-secret-0123456789abcdef-0123456789abcdef',
     BACKUP_RETENTION: '20'
   };
+  const adminPassword = 'ClassNote-Test-Only-Password-2026';
+  const passwordSalt = Buffer.from('0123456789abcdef');
+  const passwordDigest = pbkdf2Sync(`${adminPassword}\0${env.SESSION_SECRET}`, passwordSalt, 210000, 32, 'sha256').toString('base64url');
+  env.ADMIN_PASSWORD_HASH = `pbkdf2-sha256$210000$${passwordSalt.toString('base64url')}$${passwordDigest}`;
   const base = 'https://classnote.test';
+  let defaultCookie = '';
+  let defaultCsrf = '';
+  let selectedDisplayTerminalId = '';
+  const pairedTerminalCredentials = new Map();
+  const pairingCodeTerminals = new Map();
 
-  async function call(route, { method = 'GET', body, raw, type, cookie, csrf, range, origin } = {}) {
+  async function call(route, { method = 'GET', body, raw, type, cookie, csrf, range, origin, anonymous = false, extraHeaders = {} } = {}) {
+    if (!anonymous) {
+      if (cookie === undefined) cookie = defaultCookie;
+      if (csrf === undefined) csrf = defaultCsrf;
+    }
     const headers = new Headers();
     if (body !== undefined) headers.set('Content-Type', 'application/json');
     if (raw !== undefined) headers.set('Content-Type', type);
@@ -78,6 +127,19 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     if (csrf) headers.set('X-CSRF-Token', csrf);
     if (range) headers.set('Range', range);
     if (origin) headers.set('Origin', origin);
+    for (const [name, value] of Object.entries(extraHeaders)) headers.set(name, value);
+    const requestPath = new URL(`${base}${route}`).pathname;
+    const deviceTargetRoutes = /^\/api\/admin\/(?:display(?:\/|$)|whiteboard(?:\/|$)|display-config\/|desktop-clock\/fonts(?:\/|$)|display-scenarios(?:\/|$)|information-layouts\/[^/]+\/activate$|media\/(?:queue(?:\/|$)|play$|playlists\/[^/]+\/apply$))/;
+    if (selectedDisplayTerminalId && deviceTargetRoutes.test(requestPath) && !headers.has('X-ClassNote-Target-Terminal')) {
+      headers.set('X-ClassNote-Target-Terminal', selectedDisplayTerminalId);
+    }
+    if (requestPath === '/api/display/state' && selectedDisplayTerminalId && !headers.has('X-ClassNote-Preview-Class') && !headers.has('X-ClassNote-Terminal')) {
+      const credentials = pairedTerminalCredentials.get(selectedDisplayTerminalId);
+      if (credentials) {
+        headers.set('X-ClassNote-Terminal', selectedDisplayTerminalId);
+        headers.set('X-ClassNote-Terminal-Token', credentials.token);
+      }
+    }
     const request = new Request(`${base}${route}`, {
       method,
       headers,
@@ -86,7 +148,21 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     const response = await worker.fetch(request, env);
     const text = await response.text();
     const isJson = response.headers.get('Content-Type')?.includes('json');
-    return { response, text, result: isJson ? JSON.parse(text) : null };
+    const result = isJson ? JSON.parse(text) : null;
+    if (requestPath === '/api/display/pairing-code' && response.ok && result?.data?.code && body?.terminal_id && body?.terminal_token) {
+      pairingCodeTerminals.set(result.data.code, { terminalId: body.terminal_id, token: body.terminal_token });
+    }
+    if (requestPath === '/api/admin/devices/pair' && response.ok) {
+      const paired = pairingCodeTerminals.get(body?.code);
+      if (paired) {
+        pairedTerminalCredentials.set(paired.terminalId, { token: paired.token });
+        selectedDisplayTerminalId = paired.terminalId;
+      }
+    }
+    if (/^\/api\/admin\/devices\/[A-Za-z0-9_-]{16,80}\/unbind$/.test(requestPath) && response.ok && selectedDisplayTerminalId === requestPath.split('/')[4]) {
+      selectedDisplayTerminalId = '';
+    }
+    return { response, text, result };
   }
 
   try {
@@ -99,49 +175,456 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.match(result.text, /管理工作台/);
     assert.match(result.text, /markdown-renderer\.js/);
     assert.match(result.text, /katex\.min\.css/);
+    assert.match(result.text, /assets\/industrial\.css/);
+    assert.match(result.text, /帮助中心/);
+    assert.match(result.text, /id="task-filter"/);
+    assert.match(result.text, /id="media-upload-progress"/);
+    assert.match(result.text, /whiteboard-geometry\.js/);
+    assert.match(result.text, /data-panel="privacy"/);
+    assert.match(result.text, /data-panel="licenses"/);
+    assert.match(result.text, /id="dashboard-auto-label"/);
+    assert.match(result.text, /control-action-red/);
+    assert.doesNotMatch(result.text, /大屏实时控制台/);
+    assert.doesNotMatch(result.text, /CLASSROOM WORKSPACE|CLASSNOTE \/ DISPLAY|CLASSNOTE \/ CONTROL|CLASSNOTE \/ WORKSPACE/);
+    assert.doesNotMatch(result.text, /__CLASSNOTE_(?:VERSION|BUILD)__/);
+    assert.match(result.text, /content="2\.2\.1"/);
+    const staticIcons = [...new Set([...result.text.matchAll(/data-lucide="([a-z0-9-]+)"/g)].map(match => match[1]))];
+    const staticIconResponses = await Promise.all(staticIcons.map(name => call(`/assets/icons/${name}.svg`)));
+    for (let index = 0; index < staticIcons.length; index++) assert.equal(staticIconResponses[index].response.status, 200, `missing Lucide icon asset: ${staticIcons[index]}`);
+    result = await call('/display.html');
+    assert.equal(result.response.status, 200);
+    assert.match(result.text, /id="desktop-clock-screen"/);
+    assert.match(result.text, /id="desktop-clock-time"/);
+    assert.doesNotMatch(result.text, /standby-screen|standby-clock|screen-saver/i);
+    assert.match(result.text, /assets\/industrial\.css/);
+    assert.match(result.text, /assets\/fonts\/oppo-sans-4\.0\.ttf/);
+    assert.match(result.text, /whiteboard-geometry\.js/);
+    assert.match(result.text, /classnote-interactions\.js/);
+    assert.doesNotMatch(result.text, /<(?:script|link)[^>]+(?:src|href)="https?:\/\//i, 'display scripts, styles, fonts, and icon libraries should be served locally');
+    const displayIcons = [...new Set([...result.text.matchAll(/data-lucide="([a-z0-9-]+)"/g)].map(match => match[1]))];
+    const displayIconResponses = await Promise.all(displayIcons.map(name => call(`/assets/icons/${name}.svg`)));
+    for (let index = 0; index < displayIcons.length; index++) assert.equal(displayIconResponses[index].response.status, 200, `missing local display icon asset: ${displayIcons[index]}`);
+    for (const tool of ['ruler','triangle','protractor','compass','axes']) assert.match(result.text, new RegExp(`value="${tool}"`));
+    assert.doesNotMatch(result.text, /__CLASSNOTE_(?:VERSION|BUILD)__/);
+    result = await call('/assets/whiteboard-geometry.js');
+    assert.equal(result.response.status, 200);
+    assert.match(result.text, /drawGeometry/);
+    assert.match(result.text, /protractor/);
+    result = await call('/assets/industrial.css');
+    assert.equal(result.response.status, 200);
+    assert.match(result.text, /font-family:\s*"OPPO Sans 4\.0"/);
+    assert.match(result.text, /--cn-font-sans:\s*"OPPO Sans 4\.0"/);
+    assert.match(result.text, /--cn-dark-bg:\s*#101113/);
+    assert.match(result.text, /--cn-dark-action:\s*#91a9cb/);
+    assert.match(result.text, /--cn-light-action:\s*#687f9f/);
+    assert.match(result.text, /grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/);
+    assert.match(result.text, /--cn-radius-button:\s*9px/);
+    result = await call('/assets/display.css');
+    assert.match(result.text, /desktop-clock-group\[data-clock-style="flip"\]/);
+    assert.match(result.text, /desktop-clock-wallpaper-image/);
+    assert.match(result.text, /whiteboard-screen\[data-background-tone="dark"\] \.display-whiteboard-header/);
+    assert.doesNotMatch(result.text, /whiteboard-screen\[data-background="(?:green|graphite|blue)"\] \{ background:[^}]*color:/);
+    assert.match(result.text, /--surface-soft: var\(--panel-soft\)/);
+    result = await call('/assets/classnote-interactions.js');
+    assert.match(result.text, /nativeControlSelector='\[data-native-control\],\.sr-only'/);
+    assert.match(result.text, /controlsWithin\(root,'select'\)/);
+    result = await call('/assets/icons/monitor.svg');
+    assert.equal(result.response.status, 200);
+    assert.match(result.text, /<svg/);
+    result = await call('/assets/icons/message-square.svg');
+    assert.equal(result.response.status, 200);
+    assert.match(result.text, /<svg/);
+    result = await call('/assets/icons/settings-2.svg');
+    assert.equal(result.response.status, 200);
+    assert.match(result.text, /<svg/);
     result = await call('/assets/markdown-renderer.js');
     assert.equal(result.response.status, 200);
     assert.match(result.text, /math_block/);
+    result = await call('/assets/admin.js');
+    assert.equal(result.response.status, 200);
+    assert.match(result.text, /api\/admin\/schedule-specials\?date=/);
+    assert.doesNotMatch(result.text, /api\/admin\/special-schedule\?date=/);
+    assert.doesNotMatch(result.text, /setServiceState\(/);
+    assert.equal((await call('/assets/screen-saver.js')).response.status, 404);
+    assert.equal((await call('/assets/screen-saver.css')).response.status, 404);
+    for (const wallpaper of ['soft-architecture','quiet-ocean','moon-surface','mountain-dawn']) assert.equal((await call(`/assets/wallpapers/${wallpaper}.svg`)).response.status, 404);
+    result = await call('/vendor/three.module.js');
+    assert.equal(result.response.status, 404);
+    result = await call('/vendor/qrcode-generator.mjs');
+    assert.equal(result.response.status, 200);
+    assert.match(result.text, /export default qrcode/);
+    assert.equal((await call('/vendor/qrcode-generator.js')).response.status, 404);
+    const oppoFontHead=await worker.fetch(new Request(`${base}/assets/fonts/oppo-sans-4.0.ttf`,{method:'HEAD'}),env);
+    assert.equal(oppoFontHead.status,200);
+    assert.equal(oppoFontHead.headers.get('Content-Type'),'font/ttf');
+    const oppoLicense=await call('/assets/fonts/oppo-sans-4.0-license.txt');
+    assert.equal(oppoLicense.response.status,200);
+    assert.match(oppoLicense.text,/Copyright 2024 Guangdong OPPO Mobile Telecommunications Corp\., Ltd\./);
     const fontResponse = await worker.fetch(new Request(`${base}/vendor/katex/fonts/KaTeX_Main-Regular.woff2`), env);
     assert.equal(fontResponse.status, 200);
     assert.equal(fontResponse.headers.get('Content-Type'), 'font/woff2');
     assert.deepEqual([...new Uint8Array(await fontResponse.arrayBuffer()).slice(0, 4)], [119, 79, 70, 50]);
 
     result = await call('/api/admin/session');
+    assert.equal(result.response.status, 401);
+    assert.equal((await call('/api/admin/classes')).response.status, 401);
+    assert.equal((await call('/api/admin/login', { method: 'POST', body: { password: adminPassword } })).response.status, 403);
+    assert.equal((await call('/api/admin/login', { method: 'POST', body: { password: 'wrong-password-2026' }, origin: base })).response.status, 401);
+    result = await call('/api/admin/login', { method: 'POST', body: { password: adminPassword }, origin: base });
+    assert.equal(result.response.status, 200, result.text);
     const csrf = result.result.data.csrf_token;
     const cookie = result.response.headers.get('Set-Cookie').split(';')[0];
+    defaultCookie = cookie;
+    defaultCsrf = csrf;
     assert.match(result.response.headers.get('Set-Cookie'), /HttpOnly; SameSite=Strict; Secure/);
+    assert.equal((await call('/api/admin/session', { cookie })).result.data.authenticated, true);
     result = await call('/api/display/state');
     assert.equal(result.result.data.settings.mode, 'standard');
+    assert.equal(result.result.data.settings.desktop_clock_style, 'digital');
+    assert.equal('screen_saver_type' in result.result.data.settings, false);
+    assert.equal('standby_clock_style' in result.result.data.settings, false);
     assert.equal(result.result.data.control.source, 'history');
-    assert.equal((await call('/api/admin/display/settings', { method: 'PUT', body: { settings: { mode: 'immersive' } } })).response.status, 403);
+    assert.equal((await call('/api/admin/courses', { method: 'POST', body: { weekday: 1, title: 'No token', start_time: '08:00', end_time: '08:45' }, anonymous: true })).response.status, 401);
+    result = await call('/api/admin/courses', { method: 'POST', body: { weekday: 1, title: '数学', start_time: '08:00', end_time: '08:45', notes: '第一节' }, cookie, csrf });
+    assert.equal(result.response.status, 201);
+    let courseId = result.result.data.id;
+    assert.ok(Number.isSafeInteger(courseId) && courseId > 0);
+    assert.equal((await call('/api/admin/courses', { method: 'POST', body: { weekday: 1, title: '冲突课程', start_time: '08:30', end_time: '09:00' }, cookie, csrf })).response.status, 409);
+    assert.equal((await call('/api/admin/courses', { method: 'POST', body: { weekday: 8, title: '无效', start_time: '08:30', end_time: '09:00' }, cookie, csrf })).response.status, 400);
+    const extraCourses=[];
+    for(let index=0;index<8;index++){
+      const hour=9+index;
+      const created=await call('/api/admin/courses',{method:'POST',body:{weekday:1,title:`周一课程 ${index+1}`,start_time:`${String(hour).padStart(2,'0')}:00`,end_time:`${String(hour).padStart(2,'0')}:45`,notes:''},cookie,csrf});
+      assert.equal(created.response.status,201);extraCourses.push(created.result.data);
+    }
+    let weeklyCourses=(await call('/api/admin/courses')).result.data;
+    assert.equal(weeklyCourses.filter(item=>item.weekday===1).length,9,'the weekly schedule must allow more than four courses in a day');
+    let courseTemplate=await call('/api/admin/course-templates',{method:'POST',body:{name:'自动化测试课程表',courses:weeklyCourses.map(({weekday,title,start_time,end_time,notes})=>({weekday,title,start_time,end_time,notes}))},cookie,csrf});
+    assert.equal(courseTemplate.response.status,201);assert.equal(courseTemplate.result.data.courses.length,9);
+    assert.equal((await call(`/api/admin/course-templates/${courseTemplate.result.data.id}/apply`,{method:'POST',body:{confirm_replace:true},cookie,csrf})).response.status,200);
+    weeklyCourses=(await call('/api/admin/courses')).result.data;assert.equal(weeklyCourses.filter(item=>item.weekday===1).length,9);
+    courseId=weeklyCourses.find(item=>item.title==='数学').id;
+    let copiedDay=await call('/api/admin/courses/copy-day',{method:'POST',body:{source_weekday:1,target_weekday:7},cookie,csrf});
+    assert.equal(copiedDay.response.status,201);assert.equal(copiedDay.result.data.count,9);
+    assert.equal((await call('/api/admin/courses/copy-day',{method:'POST',body:{source_weekday:1,target_weekday:7},cookie,csrf})).response.status,409,'overlapping day copy must be rejected');
+    const sundayCourses=(await call('/api/admin/courses')).result.data.filter(item=>item.weekday===7);
+    for(const item of sundayCourses)assert.equal((await call(`/api/admin/courses/${item.id}`,{method:'DELETE',cookie,csrf})).response.status,200);
+    assert.equal((await call(`/api/admin/course-templates/${courseTemplate.result.data.id}`,{method:'DELETE',cookie,csrf})).response.status,200);
+    result = await call('/api/admin/tasks', { method: 'POST', body: { title: '完成练习', content: '第 3 页 1—5 题', due_date: '2026-10-01', show_on_display: true }, cookie, csrf });
+    assert.equal(result.response.status, 201);
+    const taskId = result.result.data.id;
+    assert.ok(Number.isSafeInteger(taskId) && taskId > 0);
+    result = await call('/api/admin/announcements', { method: 'POST', body: { title: '课间通知', content: '请整理实验器材。', pinned: true, display_duration_seconds: 120, reminder_enabled: true, reminder_duration_seconds: 3 }, cookie, csrf });
+    assert.equal(result.response.status, 201);
+    const announcementId = result.result.data.id;
+    assert.equal(result.result.data.pinned, 1);
+    assert.equal(result.result.data.display_duration_seconds, 120);
+    assert.equal(result.result.data.reminder_duration_seconds, 3);
+    assert.ok(Number.isSafeInteger(announcementId) && announcementId > 0);
+    assert.equal((await call(`/api/admin/announcements/${announcementId}/publish`, { method: 'POST', body: {}, cookie, csrf })).response.status, 200);
+    result = await call('/api/display/state');
+    assert.equal(result.result.data.announcement.id, announcementId);
+    assert.equal(result.result.data.announcement.reminder_enabled, 1);
+    assert.equal(result.result.data.announcement.reminder_duration_seconds, 3);
+    assert.equal(result.result.data.tasks.some(task => task.id === taskId), true);
+    assert.equal((await call(`/api/admin/announcements/${announcementId}/stop`, { method: 'POST', body: {}, cookie, csrf })).response.status, 200);
+    result = await call('/api/display/state');
+    assert.equal(result.result.data.announcement, null);
+    assert.equal((await call('/api/admin/workspace/preferences', { method: 'PUT', body: { quick_tools: ['random-draw'] }, cookie, csrf })).response.status, 400);
+    result = await call('/api/admin/workspace/preferences', { method: 'PUT', body: { quick_tools: ['courses','whiteboard','media'], search_history: ['课间通知'] }, cookie, csrf });
+    assert.equal(result.response.status, 200);
+    const workspace = await call('/api/admin/workspace/preferences');
+    assert.deepEqual(workspace.result.data.quick_tools, ['courses','whiteboard','media']);
+    assert.equal(Object.hasOwn(workspace.result.data, 'recent_items'), false);
+    result = await call('/api/admin/workspace/preferences', { method: 'PUT', body: { quick_tools: ['queue','display-control','courses'] }, cookie, csrf });
+    assert.equal(result.response.status, 200);
+    assert.deepEqual((await call('/api/admin/workspace/preferences')).result.data.quick_tools, ['queue','display-control','courses']);
+
+    const todayParts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone:'Asia/Shanghai', year:'numeric', month:'2-digit', day:'2-digit' }).formatToParts(new Date()).filter(part=>part.type!=='literal').map(part=>[part.type,part.value]));
+    const scheduleDate = `${todayParts.year}-${todayParts.month}-${todayParts.day}`;
+    result = await call('/api/admin/schedule-specials', { method:'POST', body:{ schedule_date:scheduleDate, action:'add', title:'临时实验课', start_time:'22:00', end_time:'23:00', notes:'专项验证 notes-match-xyz' }, cookie, csrf });
+    assert.equal(result.response.status, 201);
+    const specialId=result.result.data.id;
+    assert.equal((await call(`/api/admin/schedule-specials?date=${scheduleDate}`)).result.data[0].title,'临时实验课');
+    assert.equal((await call('/api/admin/search/global?q=notes-match-xyz')).result.data.groups.flatMap(group=>group.items).some(item=>item.title==='临时实验课'),true);
+    result = await call('/api/admin/search/global?q=临时实验课');
+    assert.equal(result.result.data.groups.flatMap(group=>group.items).some(item=>item.title==='临时实验课'),true);
+    assert.equal((await call(`/api/admin/schedule-specials/${specialId}`, { method:'DELETE', cookie, csrf })).response.status,200);
+
+    const remoteWhiteboardTerminalId='test-whiteboard-terminal-0002', remoteWhiteboardToken='c'.repeat(43);
+    result=await call('/api/display/pairing-code',{method:'POST',body:{terminal_id:remoteWhiteboardTerminalId,terminal_token:remoteWhiteboardToken,terminal_name:'白板测试终端'}});
+    assert.equal(result.response.status,201);
+    result=await call('/api/admin/devices/pair',{method:'POST',body:{code:result.result.data.code,terminal_name:'白板测试终端'},cookie,csrf});
+    assert.equal(result.response.status,200);
+    const remoteWhiteboardHeaders={'X-ClassNote-Terminal':remoteWhiteboardTerminalId,'X-ClassNote-Terminal-Token':remoteWhiteboardToken};
+    result=await call('/api/display/heartbeat',{method:'POST',body:{terminal_id:remoteWhiteboardTerminalId,terminal_token:remoteWhiteboardToken,terminal_name:'白板测试终端',mode:'whiteboard',kind:'screen',interaction_state:{active_tool:'whiteboard',whiteboard_active:true,whiteboard_local_active:false}},extraHeaders:remoteWhiteboardHeaders});
+    assert.equal(result.response.status,200);
+    selectedDisplayTerminalId=remoteWhiteboardTerminalId;
+    assert.equal((await call('/api/admin/whiteboard/status')).result.data.revision,0);
+    assert.equal(Object.hasOwn((await call('/api/admin/whiteboard/status')).result.data,'document'),false);
+    const whiteboardModeSettings=(await call('/api/admin/display/settings')).result.data.settings;
+    await call('/api/admin/display/settings',{method:'PUT',body:{settings:{...whiteboardModeSettings,mode:'whiteboard'}},cookie,csrf});
+    const initialWhiteboardState=await call('/api/display/state?whiteboard_revision=-1',{extraHeaders:remoteWhiteboardHeaders});
+    assert.equal(Object.hasOwn(initialWhiteboardState.result.data.whiteboard,'document'),true,'a screen must fetch remote strokes on its first board revision');
+    const unchangedWhiteboardState=await call('/api/display/state?whiteboard_revision=0',{extraHeaders:remoteWhiteboardHeaders});
+    assert.equal(Object.hasOwn(unchangedWhiteboardState.result.data.whiteboard,'document'),false,'an unchanged board revision must not resend the vector document');
+    await call('/api/admin/display/settings',{method:'PUT',body:{settings:whiteboardModeSettings},cookie,csrf});
+    assert.equal((await call('/api/display/whiteboard',{method:'POST',body:{strokes:[{private:'local'}]},extraHeaders:remoteWhiteboardHeaders})).response.status,403);
+    result=await call('/api/display/whiteboard/ownership',{method:'POST',body:{active:true},extraHeaders:remoteWhiteboardHeaders});
+    assert.equal(result.response.status,200);
+    assert.equal((await call('/api/admin/whiteboard/session',{method:'POST',body:{action:'begin'},cookie,csrf})).response.status,409);
+    assert.equal((await call('/api/admin/display/control',{method:'PUT',body:{source:'history',entry_id:null,page:1},cookie,csrf})).response.status,200,'local whiteboard ownership must not block unrelated display controls');
+    await call('/api/display/whiteboard/ownership',{method:'POST',body:{active:false},extraHeaders:remoteWhiteboardHeaders});
+    const beginRemoteWhiteboard=async(session_id='')=>{const started=await call('/api/admin/whiteboard/session',{method:'POST',body:{action:'begin',...(session_id?{session_id}:{})},cookie,csrf});assert.equal(started.response.status,200);return{session_id:started.result.data.session_id,revision:started.result.data.revision,document:started.result.data.document};};
+    let remoteBoardSession=await beginRemoteWhiteboard();
+    assert.equal(remoteBoardSession.document.strokes.length,0,'a new remote whiteboard session starts with a cleared document');
+    result=await call('/api/admin/whiteboard',{method:'POST',body:{action:'push',session_id:remoteBoardSession.session_id,base_revision:remoteBoardSession.revision,stroke:{tool:'pen',color:'#FFFFFF',width:3,points:[{x:0.1,y:0.2},{x:0.8,y:0.7}]}},cookie,csrf});
+    assert.equal(result.response.status,200);assert.equal(result.result.data.document.strokes.length,1);
+    result=await call('/api/admin/whiteboard',{method:'POST',body:{action:'undo',session_id:remoteBoardSession.session_id,base_revision:result.result.data.revision},cookie,csrf});
+    assert.equal(result.result.data.document.strokes.length,0);assert.equal(result.result.data.document.redo.length,1);
+    result=await call('/api/admin/whiteboard',{method:'POST',body:{action:'redo',session_id:remoteBoardSession.session_id,base_revision:result.result.data.revision},cookie,csrf});
+    assert.equal(result.result.data.document.strokes.length,1);
+    result=await call('/api/admin/whiteboard',{method:'POST',body:{action:'background',session_id:remoteBoardSession.session_id,base_revision:result.result.data.revision,background:'graphite',background_color:'#191B1F'},cookie,csrf});
+    result=await call('/api/admin/whiteboard',{method:'POST',body:{action:'page_create',session_id:remoteBoardSession.session_id,base_revision:result.result.data.revision},cookie,csrf});
+    result=await call('/api/admin/whiteboard',{method:'POST',body:{action:'push',session_id:remoteBoardSession.session_id,base_revision:result.result.data.revision,stroke:{tool:'pen',color:'#FFFFFF',width:3,points:[{x:0.3,y:0.4}]}},cookie,csrf});
+    assert.equal(result.result.data.document.pages.length,2);
+    await call('/api/admin/whiteboard/session',{method:'POST',body:{action:'end',session_id:remoteBoardSession.session_id},cookie,csrf});
+    const invalidStrokeSession=await beginRemoteWhiteboard();
+    assert.equal(invalidStrokeSession.document.pages.length,1,'a new session discards all previous pages');
+    assert.equal(invalidStrokeSession.document.pages[0].background,'graphite','a new session keeps the selected whiteboard background');
+    assert.equal(invalidStrokeSession.document.pages[0].background_color,'#191B1F','a new session keeps the selected background color');
+    assert.equal(invalidStrokeSession.document.pages[0].strokes.length,0,'a new session removes old strokes from every page');
+    assert.equal(invalidStrokeSession.document.pages[0].redo.length,0,'a new session removes redo history');
+    assert.equal((await call('/api/admin/whiteboard',{method:'POST',body:{action:'push',session_id:invalidStrokeSession.session_id,base_revision:invalidStrokeSession.revision,stroke:{tool:'text',points:[{x:0.2,y:0.3}]}},cookie,csrf})).response.status,400);
+    await call('/api/admin/whiteboard/session',{method:'POST',body:{action:'end',session_id:invalidStrokeSession.session_id},cookie,csrf});
+    remoteBoardSession=await beginRemoteWhiteboard();
+    result=await call('/api/admin/whiteboard',{method:'POST',body:{action:'push',session_id:remoteBoardSession.session_id,base_revision:remoteBoardSession.revision,stroke:{tool:'text',color:'#AACCEE',width:4,text:'课堂重点',points:[{x:0.2,y:0.3}]}},cookie,csrf});
+    assert.equal(result.response.status,200);assert.equal(result.result.data.document.strokes[0].text,'课堂重点');
+    const whiteboardCurrentRevision=result.result.data.revision;
+    result=await call('/api/admin/whiteboard/snapshots',{method:'POST',body:{title:'几何复习板书'},cookie,csrf});
+    assert.equal(result.response.status,201);const whiteboardSnapshotId=result.result.data.id;
+    result=await call('/api/admin/whiteboard',{method:'POST',body:{action:'clear',session_id:remoteBoardSession.session_id,confirm:true,base_revision:whiteboardCurrentRevision},cookie,csrf});
+    assert.equal(result.result.data.document.strokes.length,0);
+    result=await call('/api/admin/whiteboard',{method:'POST',body:{action:'undo',session_id:remoteBoardSession.session_id,base_revision:result.result.data.revision},cookie,csrf});
+    assert.equal(result.result.data.document.strokes.length,1,'undo restores the strokes removed by clear');
+    result=await call('/api/admin/whiteboard',{method:'POST',body:{action:'redo',session_id:remoteBoardSession.session_id,base_revision:result.result.data.revision},cookie,csrf});
+    assert.equal(result.result.data.document.strokes.length,0,'redo reapplies clear');
+    result=await call('/api/admin/whiteboard',{method:'POST',body:{action:'undo',session_id:remoteBoardSession.session_id,base_revision:result.result.data.revision},cookie,csrf});
+    assert.equal(result.result.data.document.strokes.length,1);
+    result=await call(`/api/admin/whiteboard/snapshots/${whiteboardSnapshotId}/restore`,{method:'POST',body:{confirm:true,base_revision:result.result.data.revision},cookie,csrf});
+    assert.equal(result.result.data.document.strokes.length,1);
+    assert.equal((await call('/api/admin/whiteboard/snapshots')).result.data[0].title,'几何复习板书');
+    await call('/api/admin/whiteboard/session',{method:'POST',body:{action:'end',session_id:remoteBoardSession.session_id},cookie,csrf});
+    const staleStrokeSession=await beginRemoteWhiteboard();
+    assert.equal((await call('/api/admin/whiteboard',{method:'POST',body:{action:'push',session_id:staleStrokeSession.session_id,base_revision:0,stroke:{tool:'pen',points:[{x:0,y:0}]}},cookie,csrf})).response.status,409);
+    await call('/api/admin/whiteboard/session',{method:'POST',body:{action:'end',session_id:staleStrokeSession.session_id},cookie,csrf});
+    result=await call('/api/admin/whiteboard');
+    let geometryRevision=result.result.data.revision;
+    remoteBoardSession=await beginRemoteWhiteboard();geometryRevision=remoteBoardSession.revision;
+    for(const tool of ['ruler','triangle','protractor','compass','axes']){
+      result=await call('/api/admin/whiteboard',{method:'POST',body:{action:'push',session_id:remoteBoardSession.session_id,base_revision:geometryRevision,stroke:{tool,color:'#202020',width:3,points:[{x:.2,y:.25},{x:.7,y:.7}]}},cookie,csrf});
+      assert.equal(result.response.status,200,`${tool} should be accepted by the shared whiteboard API`);
+      assert.equal(result.result.data.document.strokes.at(-1).tool,tool);
+      geometryRevision=result.result.data.revision;
+    }
+    sqlite.prepare('UPDATE display_terminals SET last_seen=? WHERE terminal_id=?').run(new Date(Date.now()-31000).toISOString(),remoteWhiteboardTerminalId);
+
+    result=await call('/api/admin/information-layouts',{method:'POST',body:{name:'测试布局',preset:'custom',widgets:[{id:'clock_1',type:'clock',x:0,y:0,w:5,h:2},{id:'qr_1',type:'qr',title:'课堂资料',x:6,y:0,w:4,h:3,settings:{value:'https://example.com/class'}}]},cookie,csrf});
+    assert.equal(result.response.status,201);const layoutId=result.result.data.id;
+    assert.equal((await call('/api/admin/information-layouts',{method:'POST',body:{name:'非法布局',widgets:[{type:'clock',x:11,y:0,w:2,h:1}]},cookie,csrf})).response.status,400);
+    const previousTarget=selectedDisplayTerminalId;
+    const layoutDevices=[['test-layout-terminal-0004','d'.repeat(43),'布局测试设备 D'],['test-layout-terminal-0005','e'.repeat(43),'布局测试设备 E']];
+    for(const [id,token,name] of layoutDevices){
+      const pairing=await call('/api/display/pairing-code',{method:'POST',body:{terminal_id:id,terminal_token:token,terminal_name:name}});
+      assert.equal(pairing.response.status,201,pairing.text);
+      assert.equal((await call('/api/admin/devices/pair',{method:'POST',body:{code:pairing.result.data.code,terminal_name:name},cookie,csrf})).response.status,200);
+      assert.equal((await call('/api/display/heartbeat',{method:'POST',body:{terminal_id:id,terminal_token:token,terminal_name:name,mode:'standard',page:1,kind:'screen'}})).response.status,200);
+    }
+    const deviceBLayout=await call('/api/admin/information-layouts/apply',{method:'POST',body:{layout_id:layoutId,terminal_ids:layoutDevices.map(([id])=>id)},cookie,csrf});
+    assert.equal(deviceBLayout.response.status,202,deviceBLayout.text);assert.equal(deviceBLayout.result.data.devices.length,2);
+    assert.deepEqual(deviceBLayout.result.data.devices.map(item=>item.terminal_id).sort(),layoutDevices.map(([id])=>id).sort());
+    const [layoutDeviceD,layoutDeviceE]=layoutDevices;
+    const deviceBState=await call('/api/display/state',{extraHeaders:{'X-ClassNote-Terminal':layoutDeviceD[0],'X-ClassNote-Terminal-Token':layoutDeviceD[1]}});
+    const deviceCState=await call('/api/display/state',{extraHeaders:{'X-ClassNote-Terminal':layoutDeviceE[0],'X-ClassNote-Terminal-Token':layoutDeviceE[1]}});
+    assert.equal(deviceBState.result.data.information_layout.id,`layout_${layoutId}`);
+    assert.equal(deviceCState.result.data.information_layout.id,`layout_${layoutId}`);
+    const secondDeviceLayout=await call('/api/admin/information-layouts',{method:'POST',body:{name:'仅供大屏 B',preset:'single',widgets:[{id:'clock_b',type:'clock',x:0,y:0,w:12,h:6}]},cookie,csrf});
+    assert.equal(secondDeviceLayout.response.status,201);
+    assert.equal((await call(`/api/admin/information-layouts/${secondDeviceLayout.result.data.id}/activate`,{method:'PUT',body:{},cookie,csrf,extraHeaders:{'X-ClassNote-Target-Terminal':layoutDeviceD[0]}})).response.status,200);
+    const updatedDeviceB=await call('/api/display/state',{extraHeaders:{'X-ClassNote-Terminal':layoutDeviceD[0],'X-ClassNote-Terminal-Token':layoutDeviceD[1]}});
+    const untouchedDeviceC=await call('/api/display/state',{extraHeaders:{'X-ClassNote-Terminal':layoutDeviceE[0],'X-ClassNote-Terminal-Token':layoutDeviceE[1]}});
+    assert.equal(updatedDeviceB.result.data.information_layout.name,'仅供大屏 B');
+    assert.equal(untouchedDeviceC.result.data.information_layout.id,`layout_${layoutId}`,'activating a layout for one device must not overwrite another device');
+    for(const [id] of layoutDevices)await call(`/api/admin/devices/${id}/unbind`,{method:'POST',body:{},cookie,csrf});
+    selectedDisplayTerminalId=previousTarget;
+    assert.equal((await call(`/api/admin/information-layouts/${layoutId}/activate`,{method:'PUT',body:{},cookie,csrf})).response.status,200);
+    result=await call('/api/display/state');assert.equal(result.result.data.settings.mode,'information');assert.ok([layoutId,`layout_${layoutId}`].includes(result.result.data.information_layout.id));
+    result=await call('/api/admin/display-plans',{method:'POST',body:{name:'当天演示计划',plan_date:scheduleDate,start_time:'00:00',end_time:'23:59',priority:100,enabled:true,settings:{mode:'desktop_clock'}},cookie,csrf});
+    assert.equal(result.response.status,201);const planId=result.result.data.id;
+    result=await call('/api/display/state');assert.equal(result.result.data.active_plan.id,planId);assert.equal(result.result.data.settings.mode,'desktop_clock');
+    await call(`/api/admin/display-plans/${planId}`,{method:'DELETE',cookie,csrf});
+    result=await call('/api/display/state');assert.equal(result.result.data.settings.mode,'information');
+    result=await call('/api/admin/display-scenarios');assert.ok(result.result.data.some(item=>item.name==='开始上课'));
+    result=await call('/api/admin/display-scenarios',{method:'POST',body:{name:'自定义沉浸场景',icon:'monitor-play',settings:{mode:'immersive',theme:'dark'}},cookie,csrf});
+    assert.equal(result.response.status,201);const scenarioId=result.result.data.id;
+    await call('/api/display/heartbeat',{method:'POST',body:{terminal_id:remoteWhiteboardTerminalId,terminal_token:remoteWhiteboardToken,terminal_name:'白板测试终端',mode:'whiteboard',kind:'screen'},extraHeaders:{'X-ClassNote-Terminal':remoteWhiteboardTerminalId,'X-ClassNote-Terminal-Token':remoteWhiteboardToken}});
+    result=await call(`/api/admin/display-scenarios/${scenarioId}/apply`,{method:'PUT',body:{},cookie,csrf});assert.equal(result.response.status,200);assert.equal(result.result.data.command.status,'pending');
+    const pendingDisplayCommand=result.result.data.command;
+    const commandById=await call(`/api/admin/display/commands?ids=${encodeURIComponent(pendingDisplayCommand.command_id)}`,{cookie});
+    assert.equal(commandById.response.status,200);assert.equal(commandById.result.data[0].status,'pending');
+    assert.equal(commandById.result.data[0].target_terminal_id,remoteWhiteboardTerminalId);
+    const activeCommands=await call('/api/admin/display/commands?active=1',{cookie});
+    assert.ok(activeCommands.result.data.some(command=>command.command_id===pendingDisplayCommand.command_id),'pending terminal command must be recoverable after a page reload');
+    result=await call('/api/admin/display/settings',{method:'PUT',body:{settings:{mode:'standard'}},cookie,csrf});assert.equal(result.response.status,200);
+    assert.equal((await call(`/api/admin/display-scenarios/${scenarioId}`,{method:'DELETE',cookie,csrf})).response.status,200);
+
+    assert.ok((await call('/api/admin/display-config/history')).result.data.some(item => item.action === 'settings'));
+    result=await call('/api/admin/display/settings',{method:'PUT',body:{settings:{mode:'standard',theme:'dark',title_size:50}},cookie,csrf});
+    assert.equal(result.response.status,200);
+    result=await call('/api/admin/display-config/presets',{method:'POST',body:{name:'测试展示预设',settings:{mode:'immersive',theme:'light',title_size:60}},cookie,csrf});
+    assert.equal(result.response.status,201);const displayPresetId=result.result.data.id;
+    assert.equal((await call('/api/admin/display-config/presets',{method:'POST',body:{name:'测试展示预设',settings:{}},cookie,csrf})).response.status,409);
+    result=await call(`/api/admin/display-config/presets/${displayPresetId}`,{method:'PUT',body:{name:'已编辑展示预设',settings:{mode:'immersive',theme:'dark',title_size:62}},cookie,csrf});
+    assert.equal(result.response.status,200);assert.equal(result.result.data.name,'已编辑展示预设');assert.equal(result.result.data.settings.title_size,62);
+    result=await call('/api/admin/display-config/presets',{method:'POST',body:{name:'展示预设副本',settings:result.result.data.settings},cookie,csrf});
+    assert.equal(result.response.status,201);const displayPresetCopyId=result.result.data.id;
+    result=await call(`/api/admin/display-config/presets/${displayPresetId}/apply`,{method:'POST',body:{},cookie,csrf});
+    assert.equal(result.response.status,200);assert.equal(result.result.data.settings.mode,'immersive');assert.equal(result.result.data.settings.title_size,62);
+    result=await call('/api/admin/display-config/history',{cookie});
+    assert.ok(result.result.data.some(item=>item.action==='preset'&&!item.is_undone));
+    result=await call('/api/admin/display-config/history/action',{method:'POST',body:{action:'undo'},cookie,csrf});
+    assert.equal(result.response.status,200);assert.equal(result.result.data.settings.mode,'standard');assert.equal(result.result.data.settings.title_size,50);
+    result=await call('/api/admin/display-config/history/action',{method:'POST',body:{action:'redo'},cookie,csrf});
+    assert.equal(result.response.status,200);assert.equal(result.result.data.settings.mode,'immersive');assert.equal(result.result.data.settings.title_size,62);
+    assert.equal((await call(`/api/admin/display-config/presets/${displayPresetCopyId}`,{method:'DELETE',cookie,csrf})).response.status,200);
+    assert.equal((await call(`/api/admin/display-config/presets/${displayPresetId}`,{method:'DELETE',cookie,csrf})).response.status,200);
+
+    assert.equal((await call(`/api/admin/tasks/${taskId}`, { method: 'DELETE', cookie, csrf })).response.status, 200);
+    assert.equal((await call(`/api/admin/courses/${courseId}`, { method: 'DELETE', cookie, csrf })).response.status, 200);
+    assert.equal((await call('/api/admin/display/settings', { method: 'PUT', body: { settings: { mode: 'immersive' } }, anonymous: true })).response.status, 401);
     result = await call('/api/admin/display/settings', {
-      method: 'PUT', body: { settings: { mode: 'immersive', theme: 'light', title_size: 64, library_visible: false } }, cookie, csrf
+      method: 'PUT', body: { settings: { mode: 'immersive', theme: 'light', title_size: 64, library_visible: false, layout: 'equal', black_screen: true, frozen: true } }, cookie, csrf
     });
     assert.equal(result.response.status, 200);
     assert.equal(result.result.data.settings.mode, 'immersive');
     assert.equal(result.result.data.settings.title_size, 64);
+    assert.equal(result.result.data.settings.layout, 'equal');
+    assert.equal(result.result.data.settings.black_screen, true);
+    assert.equal(result.result.data.settings.frozen, true);
     assert.equal((await call('/api/admin/display/settings', {
       method: 'PUT', body: { settings: { body_size: 100 } }, cookie, csrf
     })).response.status, 400);
+    result = await call('/api/admin/display/settings', {
+      method: 'PUT', body: { settings: { desktop_clock_style: 'dot', desktop_clock_dot_size: 9, desktop_clock_seconds: true, countdown_duration_seconds: 60, countdown_end_behavior: 'desktop_clock' } }, cookie, csrf
+    });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.result.data.settings.desktop_clock_style, 'dot');
+    assert.equal(result.result.data.settings.desktop_clock_dot_size, 9);
+    for (const desktop_clock_style of ['digital','dot','seven_segment','flip','outline','pixel','particles','analog']) {
+      result = await call('/api/admin/display/settings', { method: 'PUT', body: { settings: { desktop_clock_style } }, cookie, csrf });
+      assert.equal(result.response.status, 200);
+      assert.equal(result.result.data.settings.desktop_clock_style, desktop_clock_style);
+    }
+    assert.equal((await call('/api/admin/display/settings', { method: 'PUT', body: { settings: { desktop_clock_style: 'matrix' } }, cookie, csrf })).response.status, 400);
+    const legacySettings = JSON.parse(sqlite.prepare('SELECT settings_json AS settings FROM display_device_states WHERE terminal_id=?').get(selectedDisplayTerminalId).settings);
+    legacySettings.mode='standby'; legacySettings.desktop_clock_style='digital'; legacySettings.standby_clock_style='dot'; legacySettings.screen_saver_type = 'fluid-glass'; legacySettings.auto_standby=true; legacySettings.title_size = 66;
+    sqlite.prepare('UPDATE display_device_states SET settings_json=? WHERE terminal_id=?').run(JSON.stringify(legacySettings), selectedDisplayTerminalId);
+    result = await call('/api/admin/display/settings');
+    assert.equal(result.result.data.settings.mode, 'desktop_clock');
+    assert.equal(result.result.data.settings.desktop_clock_style, 'dot');
+    assert.equal('screen_saver_type' in result.result.data.settings, false);
+    assert.equal('auto_standby' in result.result.data.settings, false);
+    assert.equal(result.result.data.settings.title_size, 66);
+    assert.equal('screen_saver_dynamic' in result.result.data.settings, false);
+    result = await call('/api/admin/display/settings', { method: 'PUT', body: { settings: { screen_saver_type: 'ambient' } }, cookie, csrf });
+    assert.equal(result.response.status, 200);
+    assert.equal((await call('/api/admin/display/countdown', { method: 'POST', body: { action: 'start' }, anonymous: true })).response.status, 401);
+    result = await call('/api/admin/display/countdown', { method: 'POST', body: { action: 'start' }, cookie, csrf });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.result.data.settings.countdown_status, 'running');
+    assert.ok(Date.parse(result.result.data.settings.countdown_end_at) > Date.now());
+    result = await call('/api/admin/display/countdown', { method: 'POST', body: { action: 'pause' }, cookie, csrf });
+    assert.equal(result.result.data.settings.countdown_status, 'paused');
+    assert.ok(result.result.data.settings.countdown_remaining_seconds > 0);
+    result = await call('/api/admin/display/countdown', { method: 'POST', body: { action: 'resume' }, cookie, csrf });
+    assert.equal(result.result.data.settings.countdown_status, 'running');
+    result = await call('/api/admin/display/countdown', { method: 'POST', body: { action: 'reset' }, cookie, csrf });
+    assert.equal(result.result.data.settings.countdown_status, 'idle');
+    await call('/api/admin/display/countdown', { method: 'POST', body: { action: 'start' }, cookie, csrf });
+    const countdownRow = sqlite.prepare('SELECT settings_json AS settings FROM display_device_states WHERE terminal_id=?').get(selectedDisplayTerminalId);
+    const expiredCountdown = JSON.parse(countdownRow.settings);
+    expiredCountdown.countdown_end_at = new Date(Date.now() - 1000).toISOString();
+    sqlite.prepare('UPDATE display_device_states SET settings_json=? WHERE terminal_id=?').run(JSON.stringify(expiredCountdown), selectedDisplayTerminalId);
+    result = await call('/api/display/state');
+    assert.equal(result.result.data.settings.countdown_status, 'finished');
+    assert.equal(result.result.data.settings.mode, 'desktop_clock');
+    assert.equal((await call('/api/admin/display/timer', { method: 'POST', body: { action: 'start', timer_type: 'countup' }, anonymous: true })).response.status, 401);
+    result = await call('/api/admin/display/timer', { method: 'POST', body: { action: 'start', timer_type: 'countup', title: '答题用时' }, cookie, csrf });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.result.data.settings.timer_status, 'running');
+    assert.equal(result.result.data.settings.timer_type, 'countup');
+    assert.ok(Date.parse(result.result.data.settings.timer_started_at));
+    result = await call('/api/admin/display/timer', { method: 'POST', body: { action: 'pause', timer_type: 'countup' }, cookie, csrf });
+    assert.equal(result.result.data.settings.timer_status, 'paused');
+    assert.equal(result.result.data.settings.timer_started_at, '');
+    result = await call('/api/admin/display/timer', { method: 'POST', body: { action: 'reset', timer_type: 'countup' }, cookie, csrf });
+    assert.equal(result.result.data.settings.timer_elapsed_seconds, 0);
+    assert.equal((await call('/api/admin/display/timer', { method: 'POST', body: { action: 'start', timer_type: 'date', target_at: '2020-01-01T00:00:00.000Z' }, cookie, csrf })).response.status, 400);
+    result = await call('/api/admin/display/timer', { method: 'POST', body: { action: 'start', timer_type: 'focus', title: '专注练习', focus_seconds: 60, break_seconds: 30, cycles: 2 }, cookie, csrf });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.result.data.settings.timer_phase, 'focus');
+    let focusSettings = JSON.parse(sqlite.prepare('SELECT settings_json AS settings FROM display_device_states WHERE terminal_id=?').get(selectedDisplayTerminalId).settings);
+    focusSettings.countdown_end_at = new Date(Date.now() - 1000).toISOString();
+    sqlite.prepare('UPDATE display_device_states SET settings_json=? WHERE terminal_id=?').run(JSON.stringify(focusSettings), selectedDisplayTerminalId);
+    result = await call('/api/display/state');
+    assert.equal(result.result.data.settings.timer_phase, 'break');
+    focusSettings = JSON.parse(sqlite.prepare('SELECT settings_json AS settings FROM display_device_states WHERE terminal_id=?').get(selectedDisplayTerminalId).settings);
+    focusSettings.countdown_end_at = new Date(Date.now() - 1000).toISOString();
+    sqlite.prepare('UPDATE display_device_states SET settings_json=? WHERE terminal_id=?').run(JSON.stringify(focusSettings), selectedDisplayTerminalId);
+    result = await call('/api/display/state');
+    assert.equal(result.result.data.settings.timer_phase, 'focus');
+    assert.equal(result.result.data.settings.timer_cycle_index, 2);
     assert.equal((await call('/api/admin/entries', {
       method: 'POST', body: { date: '2026-10-01', title: 'No token', content: 'x' }
-    })).response.status, 403);
+    , anonymous: true })).response.status, 401);
     assert.equal((await call('/api/admin/entries', {
       method: 'POST', body: { date: '2026-02-30', title: '', content: 'x' }, cookie, csrf
     })).response.status, 400);
+    await call('/api/admin/drafts/2026-10-01', {
+      method: 'PUT', body: { title: 'Draft before publish', content: 'Draft body.' }, cookie, csrf
+    });
+    await call('/api/admin/drafts/2026-10-01', {
+      method: 'PUT', body: { title: 'Draft before publish updated', content: 'Updated draft body.' }, cookie, csrf
+    });
+    assert.equal((await call('/api/admin/drafts/2026-10-01')).result.data.title, 'Draft before publish updated');
 
     result = await call('/api/admin/entries', {
-      method: 'POST', body: { date: '2026-10-01', title: 'Fractions', content: 'A published note.' }, cookie, csrf
+      method: 'POST', body: { date: '2026-10-01', title: 'Fractions', content: 'A published note.', request_id: 'publish-request-0000000001' }, cookie, csrf
     });
     assert.equal(result.response.status, 201);
     const entryId = result.result.data.id;
+    result = await call('/api/admin/entries', {
+      method: 'POST', body: { date: '2026-10-01', title: 'Fractions', content: 'A published note.', request_id: 'publish-request-0000000001' }, cookie, csrf
+    });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.result.data.id, entryId);
+    assert.equal(result.result.data.replayed, true);
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM knowledge_versions WHERE entry_id=?').get(entryId).count, 1);
+    assert.equal((await call('/api/admin/drafts/2026-10-01')).result.data, null);
+    assert.equal((await call('/api/admin/entries', {
+      method: 'POST', body: { date: '2026-10-01', title: 'Changed payload', content: 'A published note.', request_id: 'publish-request-0000000001' }, cookie, csrf
+    })).response.status, 409);
     result = await call('/api/admin/entries', {
       method: 'POST', body: { date: '2026-10-01', title: 'Duplicate', content: 'Must not replace.' }, cookie, csrf
     });
     assert.equal(result.response.status, 409);
     assert.equal(result.result.data.existing_entry.id, entryId);
     assert.equal(result.result.data.edit_path, `/admin.html?edit=${entryId}`);
+    result = await call('/api/admin/search?q=Fractions&limit=10&offset=0');
+    assert.equal(result.result.data[0].id, entryId);
+    assert.equal(result.result.data[0].status, 'published');
+    result = await call('/api/admin/search?q=2026-10-01&limit=10&offset=0');
+    assert.equal(result.result.data.some(entry => entry.id === entryId), true);
 
     const extraEntries = [];
     for (const [date, title] of [['2026-10-02', 'Pagination two'], ['2026-10-03', 'Pagination three']]) {
@@ -169,29 +652,237 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     result = await call('/api/display/state');
     assert.equal(result.result.data.control.entry_id, entryId);
     assert.equal(result.result.data.control.source, 'queue');
-    assert.equal((await call('/api/admin/display/control', { method: 'PUT', body: { entry_id: 999999 } })).response.status, 403);
+    assert.equal((await call('/api/admin/display/control', { method: 'PUT', body: { entry_id: 999999 }, anonymous: true })).response.status, 401);
     assert.equal((await call('/api/display/heartbeat', {
       method: 'POST', body: { terminal_id: 'test-screen-terminal-0001', entry_id: entryId, page: 2, mode: 'immersive', kind: 'screen' }, origin: 'https://attacker.test'
     })).response.status, 403);
+    const displayState = (await call('/api/display/state')).result.data;
+    const terminalId = 'test-screen-terminal-0001';
+    const terminalToken = 'a'.repeat(43);
+    result = await call('/api/display/pairing-code', { method: 'POST', body: { terminal_id: terminalId, terminal_token: terminalToken, terminal_name: '待配对大屏' } });
+    assert.equal(result.response.status, 201);
+    const pairingCode = result.result.data.code;
+    assert.match(pairingCode, /^\d{6}$/);
+    assert.equal((await call('/api/display/state', { extraHeaders: { 'X-ClassNote-Terminal': terminalId } })).response.status, 409);
+    const wrongPairingCode=`${pairingCode[0]==='9'?'8':String(Number(pairingCode[0])+1)}${pairingCode.slice(1)}`;
+    assert.equal((await call('/api/admin/devices/pair', { method:'POST', body:{ code:wrongPairingCode }, cookie, csrf })).response.status, 400);
+    result = await call('/api/admin/devices/pair', { method:'POST', body:{ code:pairingCode, terminal_name:'课堂大屏' }, cookie, csrf });
+    assert.equal(result.response.status, 200);
+    assert.equal((await call('/api/display/pairing-status', { method:'POST', body:{ terminal_id:terminalId, code:pairingCode } })).result.data.paired, true);
+    const fontBytes=Uint8Array.from([119,79,70,50,0,1,2,3]);
+    result=await call('/api/admin/desktop-clock/fonts',{method:'POST',raw:fontBytes,type:'font/woff2',extraHeaders:{'X-Filename':'ClassNote-Mono.woff2','X-Font-Name':'ClassNote Mono'}});
+    assert.equal(result.response.status,201,result.text);
+    const fontId=result.result.data.id;
+    assert.equal((await call(`/api/admin/desktop-clock/fonts/${fontId}`)).response.status,200);
+    result=await call(`/api/display/desktop-clock/fonts/${fontId}`,{extraHeaders:{'X-ClassNote-Terminal':terminalId,'X-ClassNote-Terminal-Token':terminalToken}});
+    assert.equal(result.response.status,200);
+    assert.equal(result.response.headers.get('Content-Type'),'font/woff2');
+    assert.equal((await call('/api/admin/display/settings',{method:'PUT',body:{settings:{desktop_clock_font:'custom',desktop_clock_custom_font_id:fontId}},cookie,csrf})).response.status,200);
+    result=await call(`/api/admin/desktop-clock/fonts/${fontId}`,{method:'DELETE'});
+    assert.equal(result.response.status,200,result.text);
+    result=await call('/api/admin/display/settings');
+    assert.equal(result.result.data.settings.desktop_clock_font,'oppo-sans');
+    assert.equal(result.result.data.settings.desktop_clock_custom_font_id,'');
+    const deviceB='test-screen-terminal-0002',deviceC='test-screen-terminal-0003';
+    const tokenB='b'.repeat(43),tokenC='c'.repeat(43);
+    for(const [id,token,name] of [[deviceB,tokenB,'大屏 B'],[deviceC,tokenC,'大屏 C']]){
+      const pairing=await call('/api/display/pairing-code',{method:'POST',body:{terminal_id:id,terminal_token:token,terminal_name:name}});
+      assert.equal(pairing.response.status,201,pairing.text);
+      const paired=await call('/api/admin/devices/pair',{method:'POST',body:{code:pairing.result.data.code,terminal_name:name},cookie,csrf});
+      assert.equal(paired.response.status,200,paired.text);
+      const heartbeat=await call('/api/display/heartbeat',{method:'POST',body:{terminal_id:id,terminal_token:token,terminal_name:name,mode:'standard',page:1,kind:'screen'}});
+      assert.equal(heartbeat.response.status,200,heartbeat.text);
+    }
+    const target=(id)=>({'X-ClassNote-Target-Terminal':id});
+    for(const [id,mode] of [[terminalId,'standard'],[deviceB,'desktop_clock'],[deviceC,'immersive']]){
+      const response=await call(`/api/admin/devices/${id}/mode`,{method:'POST',body:{mode},cookie,csrf});
+      assert.equal(response.response.status,202,response.text);
+      assert.equal(response.result.data.settings.mode,mode);
+    }
+    for(const [id,mode] of [[terminalId,'standard'],[deviceB,'desktop_clock'],[deviceC,'immersive']]){
+      const response=await call('/api/admin/display/settings',{cookie,extraHeaders:target(id)});
+      assert.equal(response.result.data.settings.mode,mode,`display settings leaked across devices: ${id}`);
+      const commands=sqlite.prepare("SELECT target_terminal_id,status FROM display_commands WHERE command_type='settings' AND target_terminal_id=? ORDER BY created_at DESC LIMIT 1").get(id);
+      assert.equal(commands?.target_terminal_id,id);
+    }
+    const savedTargetBeforeNoSelection=selectedDisplayTerminalId;
+    selectedDisplayTerminalId='';
+    const commandCountBeforeNoSelection=sqlite.prepare('SELECT COUNT(*) AS count FROM display_commands').get().count;
+    const noTargetStatus=await call('/api/admin/display/status',{cookie,csrf});
+    assert.equal(noTargetStatus.result.data.terminal,null,'without an explicit terminal, status must not leak the most recently seen device');
+    assert.equal(noTargetStatus.result.data.online,false);
+    const noTargetWhiteboard=await call('/api/admin/whiteboard/status',{cookie,csrf});
+    assert.equal(noTargetWhiteboard.result.data.ownership.state,'DISCONNECTED','whiteboard ownership must follow the selected terminal, not a global latest device');
+    assert.equal((await call('/api/admin/whiteboard/session',{method:'POST',body:{action:'begin'},cookie,csrf})).response.status,409,'remote whiteboard must require an explicitly selected terminal');
+    const noTargetSave=await call('/api/admin/display/settings',{method:'PUT',body:{settings:{mode:'standard'}},cookie,csrf});
+    assert.equal(noTargetSave.response.status,200);
+    assert.equal(noTargetSave.result.data.command.status,'unassigned','saving class defaults without a selected screen must not create a terminal command');
+    assert.equal(noTargetSave.result.data.command.target_terminal_id,null);
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM display_commands').get().count,commandCountBeforeNoSelection,'no target must never be inferred from a most-recently-seen device');
+    selectedDisplayTerminalId=savedTargetBeforeNoSelection;
+    const batchA=await call(`/api/admin/devices/${terminalId}/mode`,{method:'POST',body:{mode:'standard'},cookie,csrf});
+    const batchC=await call(`/api/admin/devices/${deviceC}/mode`,{method:'POST',body:{mode:'standard'},cookie,csrf});
+    assert.equal(batchA.response.status,202);assert.equal(batchC.response.status,202);
+    assert.equal((await call('/api/admin/display/settings',{cookie,extraHeaders:target(deviceB)})).result.data.settings.mode,'desktop_clock','batch changes must leave an unselected device unchanged');
+    for(const [id,token,name] of [[terminalId,terminalToken,'大屏 A'],[deviceB,tokenB,'大屏 B'],[deviceC,tokenC,'大屏 C']]){
+      const heartbeat=await call('/api/display/heartbeat',{method:'POST',body:{terminal_id:id,terminal_token:token,terminal_name:name,mode:'standard',page:1,kind:'screen'}});
+      assert.equal(heartbeat.response.status,200,heartbeat.text);
+    }
+    const blackScreenBatchKey='batch-black-screen-test-0001';
+    const blackScreenBatch=await call('/api/admin/display/commands/batch',{method:'POST',body:{target_terminal_ids:[terminalId,deviceB],operation:'black_screen_on',idempotency_key:blackScreenBatchKey},cookie,csrf});
+    assert.equal(blackScreenBatch.response.status,202,blackScreenBatch.text);
+    assert.equal(blackScreenBatch.result.data.devices.length,2);
+    assert.ok(blackScreenBatch.result.data.devices.every(item=>item.status==='pending'&&item.command.target_terminal_id===item.terminal_id));
+    assert.equal((await call('/api/admin/display/settings',{cookie,extraHeaders:target(terminalId)})).result.data.settings.black_screen,true);
+    assert.equal((await call('/api/admin/display/settings',{cookie,extraHeaders:target(deviceB)})).result.data.settings.black_screen,true);
+    assert.equal((await call('/api/admin/display/settings',{cookie,extraHeaders:target(deviceC)})).result.data.settings.black_screen,false,'batch operations must not change unselected terminals');
+    const sameBatchRetry=await call('/api/admin/display/commands/batch',{method:'POST',body:{target_terminal_ids:[terminalId,deviceB],operation:'black_screen_on',idempotency_key:blackScreenBatchKey},cookie,csrf});
+    assert.ok(sameBatchRetry.result.data.devices.every(item=>item.deduplicated),'repeating the same batch idempotency key must reuse commands');
+    const blackScreenCommands=sqlite.prepare("SELECT target_terminal_id AS terminal_id,command_id FROM display_commands WHERE target_terminal_id IN (?,?) AND command_type='settings' AND payload LIKE ? ORDER BY created_at DESC").all(terminalId,deviceB,'%"batch_operation":"black_screen_on"%');
+    assert.equal(blackScreenCommands.length,2,'one batch submission must create at most one task for each selected terminal');
+    sqlite.prepare("UPDATE display_commands SET status='applied',applied_at=? WHERE command_id=?").run(new Date().toISOString(),blackScreenCommands.find(item=>item.terminal_id===terminalId).command_id);
+    sqlite.prepare("UPDATE display_commands SET status='failed',error='测试终端拒绝应用' WHERE command_id=?").run(blackScreenCommands.find(item=>item.terminal_id===deviceB).command_id);
+    const retryOnlyFailed=await call('/api/admin/display/commands/batch',{method:'POST',body:{target_terminal_ids:[deviceB],operation:'black_screen_on',idempotency_key:'batch-black-screen-retry-0001'},cookie,csrf});
+    assert.equal(retryOnlyFailed.result.data.devices.length,1);
+    assert.equal(retryOnlyFailed.result.data.devices[0].terminal_id,deviceB,'a retry can target only the failed terminal');
+    assert.equal(sqlite.prepare('SELECT status FROM display_commands WHERE command_id=?').get(blackScreenCommands.find(item=>item.terminal_id===terminalId).command_id).status,'applied','retrying a batch must not resubmit an already successful terminal');
+    const syncBatch=await call('/api/admin/display/commands/batch',{method:'POST',body:{target_terminal_ids:[terminalId,deviceB],operation:'sync',idempotency_key:'batch-sync-test-0001'},cookie,csrf});
+    assert.equal(syncBatch.response.status,202,syncBatch.text);
+    assert.equal(syncBatch.result.data.devices.length,2);
+    assert.equal((await call('/api/admin/display/settings',{cookie,extraHeaders:target(deviceC)})).result.data.settings.black_screen,false,'batch sync must leave unselected screens untouched');
+    result = await call('/api/admin/devices');
+    assert.equal(result.result.data.filter(device => [terminalId,deviceB,deviceC].includes(device.terminal_id)&&device.status==='bound').length,3);
+    selectedDisplayTerminalId = terminalId;
+    let latestDisplayState = (await call('/api/display/state')).result.data;
+    // Leaving a locally used whiteboard must work while the local control lock
+    // is on and must not erase the shared whiteboard document.
+    const savedBoard = { pages:[{id:'saved_page',name:'第 1 页',background:'white',background_color:'#FFFFFF',strokes:[{tool:'pen',color:'#202020',width:4,points:[{x:.1,y:.2},{x:.8,y:.7}]}],redo:[]}],active_page_id:'saved_page' };
+    sqlite.prepare('UPDATE whiteboard_state SET document_json=?,revision=revision+1,updated_at=? WHERE class_id=?').run(JSON.stringify(savedBoard),new Date().toISOString(),'default');
+    const lockedBoardSettings={...(await call('/api/admin/display/settings',{extraHeaders:{'X-ClassNote-Target-Terminal':terminalId}})).result.data.settings,mode:'whiteboard',local_controls_enabled:false};
+    assert.equal((await call('/api/admin/display/settings',{method:'PUT',body:{settings:lockedBoardSettings},cookie,csrf,extraHeaders:{'X-ClassNote-Target-Terminal':terminalId}})).response.status,200);
+    const localExit=await call('/api/display/local-control',{method:'POST',body:{action:'mode',mode:'standard'},extraHeaders:{'X-ClassNote-Terminal':terminalId,'X-ClassNote-Terminal-Token':terminalToken}});
+    assert.equal(localExit.response.status,202,localExit.text,'local exit is queued for terminal confirmation but must not be blocked by the local lock');
+    const afterLocalExit=await call('/api/display/state',{extraHeaders:{'X-ClassNote-Terminal':terminalId,'X-ClassNote-Terminal-Token':terminalToken}});
+    assert.equal(afterLocalExit.result.data.settings.mode,'standard');
+    assert.equal((await call('/api/admin/whiteboard')).result.data.document.pages[0].strokes.length,1,'leaving whiteboard preserves saved strokes');
+    const emptyWeather=await call('/api/admin/information-layouts',{method:'POST',body:{name:'空坐标天气测试',preset:'custom',widgets:[{id:'weather_empty',type:'weather',geometry_unit:'percent',x:0,y:0,w:40,h:30,settings:{latitude:'',longitude:''}}]},cookie,csrf});
+    assert.equal(emptyWeather.response.status,400,'weather widgets cannot silently use zero coordinates');
+    await call('/api/admin/display/settings',{method:'PUT',body:{settings:latestDisplayState.settings},cookie,csrf,extraHeaders:{'X-ClassNote-Target-Terminal':terminalId}});
+    latestDisplayState=(await call('/api/display/state',{extraHeaders:{'X-ClassNote-Terminal':terminalId,'X-ClassNote-Terminal-Token':terminalToken}})).result.data;
     await call('/api/display/heartbeat', {
-      method: 'POST', body: { terminal_id: 'test-screen-terminal-0001', entry_id: entryId, page: 2, mode: 'immersive', kind: 'screen' }
+      method: 'POST', body: {
+        terminal_id: terminalId, terminal_token: terminalToken, terminal_name: '课堂大屏', resolution: '1920x1080', user_agent: 'Test Browser',
+        uptime_seconds: 120, latency_ms: 38, entry_id: entryId, page: 2, mode: 'immersive', kind: 'screen',
+        received_config_revision: latestDisplayState.config_revision, applied_config_revision: latestDisplayState.config_revision,
+        received_control_revision: latestDisplayState.control.revision, applied_control_revision: latestDisplayState.control.revision,
+        interaction_state: {
+          active_tool: 'annotation', whiteboard_active: false, annotation_active: true, whiteboard_page: 3,
+          whiteboard_pages: 5, whiteboard_sync: '已同步', timer_status: 'running', timer_type: 'countdown',
+          timer_remaining_seconds: 241, image_zoom_active: true, image_zoom_scale: 1.75,
+          fullscreen: true, toolbar_visible: false, local_controls_enabled: true
+        }
+      }
     });
     result = await call('/api/admin/display/status');
     assert.equal(result.result.data.online, true);
+    assert.equal(result.result.data.online_state, 'online');
     assert.equal(result.result.data.entry_id, entryId);
+    assert.equal(result.result.data.terminal.name, '课堂大屏');
+    assert.equal(result.result.data.terminal.resolution, '1920x1080');
+    assert.equal(result.result.data.terminal.latency_ms, 38);
+    assert.deepEqual(result.result.data.terminal.interaction_state, {
+      active_tool: 'annotation', whiteboard_active: false, whiteboard_local_active: false, whiteboard_state: 'IDLE',
+      whiteboard_remote_session_id: '', whiteboard_remote_expires_at: '', annotation_active: true, whiteboard_page: 3,
+      whiteboard_pages: 5, whiteboard_sync: '已同步', timer_status: 'running', timer_type: 'countdown',
+      timer_remaining_seconds: 241, image_zoom_active: true, image_zoom_scale: 1.75,
+      fullscreen: true, toolbar_visible: false, local_controls_enabled: true
+    });
+    assert.equal(result.result.data.sync_status, 'applied');
+    assert.equal((await call('/api/admin/students', { anonymous: true })).response.status, 401);
+    assert.equal((await call('/api/admin/students')).response.status, 404);
+    assert.equal((await call('/api/admin/students', { method:'POST', body:{ students:[{name:'未保存'}] }, cookie, csrf })).response.status, 404);
+    assert.equal((await call('/api/display/students')).response.status, 401);
+    const terminalHeaders = { 'X-ClassNote-Terminal':terminalId, 'X-ClassNote-Terminal-Token':terminalToken };
+    assert.equal((await call('/api/display/students', { extraHeaders:terminalHeaders })).response.status, 404);
+    assert.equal((await call('/api/display/roll-call', { method:'POST', body:{ action:'draw', session_id:'lesson_session_2026', count:1 }, extraHeaders:terminalHeaders })).response.status, 404);
+    // Preserve existing legacy records for backup and recovery; they are no longer accessible as a product feature.
+    const legacyTimestamp=new Date().toISOString(),legacyStudentIds=[];
+    for(const [name,group] of [['林予安','第一组'],['周以宁','第一组'],['陈知夏','第二组']]){
+      const inserted=sqlite.prepare("INSERT INTO class_students(class_id,name,group_name,status,created_at,updated_at) VALUES('default',?,?,'active',?,?)").run(name,group,legacyTimestamp,legacyTimestamp);legacyStudentIds.push(Number(inserted.lastInsertRowid));
+    }
+    for(const [index,studentId] of legacyStudentIds.entries())sqlite.prepare('INSERT INTO classroom_roll_call_draws(class_id,session_id,draw_id,student_id,drawn_at) VALUES(?,?,?,?,?)').run('default','legacy_session_2026',`legacy_draw_${index+1}`,studentId,legacyTimestamp);
+    result = await call('/api/admin/display/status');
+    const realScreenSeenAt = result.result.data.last_seen;
     await call('/api/display/heartbeat', {
-      method: 'POST', body: { terminal_id: 'test-preview-terminal-0001', entry_id: entryId, page: 1, mode: 'standard', kind: 'preview' }
+      method: 'POST', body: { terminal_id: terminalId, entry_id: entryId, page: 1, mode: 'standard', kind: 'preview' }
     });
     result = await call('/api/admin/display/status');
     assert.equal(result.result.data.mode, 'immersive');
+    assert.equal(result.result.data.last_seen, realScreenSeenAt);
+    sqlite.prepare("UPDATE display_terminals SET last_seen=? WHERE terminal_id=?").run(new Date(Date.now() - 20000).toISOString(), terminalId);
+    result = await call('/api/admin/display/status');
+    assert.equal(result.result.data.online_state, 'unstable');
+    assert.equal(result.result.data.online, false);
+    sqlite.prepare("UPDATE display_terminals SET last_seen=? WHERE terminal_id=?").run(new Date(Date.now() - 31000).toISOString(), terminalId);
+    result = await call('/api/admin/display/status');
+    assert.equal(result.result.data.online_state, 'offline');
     assert.equal((await call('/api/admin/queue', { method: 'PUT', body: { ids: [999999] }, cookie, csrf })).response.status, 400);
-    assert.equal((await call('/api/admin/queue', { method: 'PUT', body: { ids: [] } })).response.status, 403);
+    assert.equal((await call('/api/admin/queue', { method: 'PUT', body: { ids: [] }, anonymous: true })).response.status, 401);
 
     const png = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2]);
-    assert.equal((await call('/api/admin/media', { method: 'POST', raw: png, type: 'image/png' })).response.status, 403);
+    assert.equal((await call('/api/admin/media', { method: 'POST', raw: png, type: 'image/png', anonymous: true })).response.status, 401);
     result = await call('/api/admin/media', { method: 'POST', raw: png, type: 'image/png', cookie, csrf });
     assert.equal(result.response.status, 201);
     const imageUrl = result.result.data.url;
+    const customWallpaperId = imageUrl.split('/').pop();
+    result = await call('/api/admin/integrity', { cookie });
+    assert.equal(result.result.data.media_integrity.status, 'ok');
+    assert.equal(result.result.data.media_integrity.checked, 1);
+    await env.BUCKET.delete(`media/image/${customWallpaperId}`);
+    result = await call('/api/admin/integrity', { cookie });
+    assert.equal(result.result.data.integrity, 'failed');
+    assert.equal(result.result.data.media_integrity.missing_count, 1);
+    assert.equal(result.result.data.violations.some(item => item.type === 'missing_media_objects'), true);
+    await env.BUCKET.put(`media/image/${customWallpaperId}`, png, { httpMetadata: { contentType: 'image/png' } });
+    const libraryBeforeUpload=await call('/api/admin/desktop-clock/wallpapers');
+    assert.equal(libraryBeforeUpload.response.status,200);
+    assert.equal(libraryBeforeUpload.result.data.some(item=>item.id===customWallpaperId),false,'ordinary media must not be listed as a clock wallpaper');
+    result=await call('/api/admin/desktop-clock/wallpapers',{method:'POST',raw:png,type:'image/png',extraHeaders:{'X-Filename':'Clock Background.png','X-Asset-Name':'Clock Background'}});
+    assert.equal(result.response.status,201,result.text);
+    const dedicatedWallpaperId=result.result.data.id;
+    assert.equal(result.result.data.name,'Clock Background');
+    result=await call('/api/admin/desktop-clock/wallpapers');
+    assert.equal(result.result.data.some(item=>item.id===dedicatedWallpaperId),true);
+    assert.equal(result.result.data.find(item=>item.id===dedicatedWallpaperId).kind,'image');
+    assert.equal(result.result.data.some(item=>item.id===customWallpaperId),false);
+    result=await call(`/api/admin/desktop-clock/wallpapers/${dedicatedWallpaperId}`,{method:'PUT',body:{name:'Renamed Clock'}});
+    assert.equal(result.response.status,200);
+    assert.equal(result.result.data.name,'Renamed Clock');
+    result=await call(`/api/admin/desktop-clock/wallpapers/${dedicatedWallpaperId}`);
+    assert.equal(result.response.status,200);
+    assert.equal(result.response.headers.get('Content-Type'),'image/png');
+    result=await call(`/api/display/desktop-clock/wallpapers/${dedicatedWallpaperId}`,{extraHeaders:{'X-ClassNote-Terminal':terminalId,'X-ClassNote-Terminal-Token':terminalToken}});
+    assert.equal(result.response.status,200,result.text);
+    assert.equal(result.response.headers.get('Content-Type'),'image/png');
+    result=await call(`/api/admin/desktop-clock/wallpapers/${dedicatedWallpaperId}`,{method:'DELETE'});
+    assert.equal(result.response.status,200,result.text);
+    assert.equal((await call(`/api/admin/desktop-clock/wallpapers/${dedicatedWallpaperId}`)).response.status,404);
+    result=await call(`/api/admin/media/${customWallpaperId}`,{method:'PUT',body:{filename:'Classroom wallpaper'}});
+    assert.equal(result.response.status,200);
+    assert.equal(result.result.data.filename,'Classroom wallpaper');
+    result = await call('/api/admin/wallpaper',{method:'PUT',body:{wallpaper_id:'built-in:quiet-ocean',settings:{fit:'cover',focus_x:44,focus_y:60,overlay:.3}},cookie,csrf});
+    assert.equal(result.response.status,400);
+    result = await call('/api/admin/wallpaper',{method:'PUT',body:{wallpaper_id:`custom:${customWallpaperId}`,settings:{fit:'cover',focus_x:44,focus_y:60,overlay:.3}},cookie,csrf});
+    assert.equal(result.response.status,200);assert.equal(result.result.data.wallpaper_id,`custom:${customWallpaperId}`);
+    result = await call('/api/display/state',{extraHeaders:{'X-ClassNote-Terminal':terminalId,'X-ClassNote-Terminal-Token':terminalToken}});
+    assert.equal(result.result.data.wallpaper.wallpaper_id,`custom:${customWallpaperId}`);
+    result = await call(`/api/admin/devices/${terminalId}/wallpaper`,{method:'PUT',body:{wallpaper_id:`custom:${customWallpaperId}`},cookie,csrf});
+    assert.equal(result.response.status,200);
+    result = await call('/api/display/state',{extraHeaders:{'X-ClassNote-Terminal':terminalId,'X-ClassNote-Terminal-Token':terminalToken}});
+    assert.equal(result.result.data.wallpaper.wallpaper_id,`custom:${customWallpaperId}`);
+    assert.equal((await call(`/api/admin/devices/${terminalId}/wallpaper`,{method:'DELETE',cookie,csrf})).response.status,200);
+    result = await call('/api/display/state',{extraHeaders:{'X-ClassNote-Terminal':terminalId,'X-ClassNote-Terminal-Token':terminalToken}});
+    assert.equal(result.result.data.wallpaper.wallpaper_id,`custom:${customWallpaperId}`);
     result = await call(imageUrl);
     assert.equal(result.response.headers.get('Content-Type'), 'image/png');
     assert.equal(Buffer.from(result.text).length > 0, true);
@@ -205,9 +896,44 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     result = await call(result.result.data.url, { range: 'bytes=4-7' });
     assert.equal(result.response.status, 206);
     assert.equal(result.response.headers.get('Content-Type'), 'video/mp4');
+    const pdf = new TextEncoder().encode('%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF');
+    result = await call('/api/admin/media', { method:'POST', raw:pdf, type:'application/pdf', cookie, csrf });
+    assert.equal(result.response.status,201);assert.equal(result.result.data.kind,'pdf');
+    const pdfUrl=result.result.data.url;result=await call(pdfUrl);assert.equal(result.response.headers.get('Content-Type'),'application/pdf');assert.equal(result.text.startsWith('%PDF-1.4'),true);
+    const pdfAssetId=pdfUrl.split('/').at(-1);
+    result=await call(`/api/admin/media/${pdfAssetId}/use`,{method:'POST',body:{},cookie,csrf});assert.equal(result.response.status,200);const mediaLastUsedAt=result.result.data.last_used_at;assert.ok(mediaLastUsedAt);
+    result=await call('/api/admin/media');assert.equal(result.result.data.find(item=>item.id===pdfAssetId).last_used_at,mediaLastUsedAt,'recent-use metadata is returned by the library endpoint');
+    const mediaModeBeforeQueue=(await call('/api/display/state')).result.data.settings.mode;
+    result=await call('/api/admin/media/queue',{method:'PUT',body:{playback_mode:'restore',items:[{media_id:pdfAssetId,duration_seconds:30,fit:'contain'}]},cookie,csrf});
+    assert.equal(result.response.status,200);assert.equal(result.result.data.items[0].duration,30);assert.equal(result.result.data.playback_mode,'restore');assert.equal(result.result.data.command,null);
+    result=await call('/api/display/state');assert.equal(result.result.data.settings.mode,mediaModeBeforeQueue,'saving a queue must not change the screen mode');assert.equal(result.result.data.media_queue[0].kind,'pdf');
+    result=await call('/api/admin/media/queue/apply',{method:'POST',body:{playback_mode:'restore',switch_mode:false},cookie,csrf});
+    assert.equal(result.response.status,200);assert.equal(result.result.data.command,null);assert.equal(result.result.data.terminal_id,terminalId);
+    result=await call('/api/display/state');assert.equal(result.result.data.settings.mode,mediaModeBeforeQueue,'applying playback rules alone must not switch display mode');assert.equal(result.result.data.media_playback_mode,'restore');
+    const collection=await call('/api/admin/media/collections',{method:'POST',body:{name:'回归媒体合集'},cookie,csrf});assert.equal(collection.response.status,201);
+    result=await call(`/api/admin/media/collections/${collection.result.data.id}`,{method:'PUT',body:{items:[pdfAssetId]},cookie,csrf});assert.equal(result.response.status,200);
+    result=await call('/api/admin/media/collections');assert.equal(result.result.data.find(row=>row.id===collection.result.data.id).items[0].media_id,pdfAssetId);
+    const createdPlaylist=await call(`/api/admin/media/collections/${collection.result.data.id}/to-playlist`,{method:'POST',body:{name:'回归播放列表'},cookie,csrf});assert.equal(createdPlaylist.response.status,201);
+    result=await call(`/api/admin/media/playlists/${createdPlaylist.result.data.id}`,{method:'PUT',body:{name:'回归播放列表',playback_mode:'loop',items:[{media_id:pdfAssetId,duration_seconds:45,fit:'contain',video_end_behavior:'next'}]},cookie,csrf});assert.equal(result.response.status,200);
+    result=await call(`/api/admin/media/playlists/${createdPlaylist.result.data.id}/apply`,{method:'POST',body:{switch_mode:false},cookie,csrf});assert.equal(result.response.status,200);assert.equal(result.result.data.command,null);
+    result=await call(`/api/admin/media/${pdfAssetId}`,{method:'DELETE',cookie,csrf});assert.equal(result.response.status,409,'a resource currently queued on a terminal must not be removed');
+    assert.ok(await env.BUCKET.get(`media/pdf/${pdfAssetId}`),'a rejected deletion must preserve the private object');
+    await call('/api/admin/media/queue',{method:'PUT',body:{items:[]},cookie,csrf});
+    sqlite.prepare('DELETE FROM display_device_media_queue WHERE terminal_id=?').run(terminalId);
+    result=await call(`/api/admin/media/${pdfAssetId}`,{method:'DELETE',cookie,csrf});
+    assert.equal(result.response.status,200,result.text);assert.equal(result.result.data.id,pdfAssetId);
+    assert.ok(await env.BUCKET.get(`media/pdf/${pdfAssetId}`),'moving an item to trash must preserve its private object');
+    assert.equal((await call('/api/admin/media')).result.data.some(item=>item.id===pdfAssetId),false,'trashed resources must leave the active library');
+    assert.equal((await call('/api/admin/media/trash')).result.data.some(item=>item.id===pdfAssetId),true,'trashed resources must be listed in the media recycle bin');
+    result=await call(`/api/admin/media/${pdfAssetId}/restore`,{method:'POST',body:{},cookie,csrf});assert.equal(result.response.status,200,result.text);
+    assert.equal((await call('/api/admin/media')).result.data.some(item=>item.id===pdfAssetId),true,'restore must return the asset to the active library');
+    result=await call(`/api/admin/media/${pdfAssetId}`,{method:'DELETE',cookie,csrf});assert.equal(result.response.status,200,result.text);
+    result=await call(`/api/admin/media/${pdfAssetId}/permanent`,{method:'DELETE',cookie,csrf});assert.equal(result.response.status,200,result.text);
+    assert.equal(await env.BUCKET.get(`media/pdf/${pdfAssetId}`),null,'permanent deletion removes the private object after confirming storage');
+    assert.equal((await call('/api/admin/media/trash')).result.data.some(item=>item.id===pdfAssetId),false,'permanent deletion removes the trash record');
 
     const publishAt = new Date(Date.now() + 60000).toISOString();
-    assert.equal((await call('/api/admin/scheduled', { method: 'POST', body: { date: '2026-11-15', title: 'Scheduled', content: 'Later', publish_at: publishAt } })).response.status, 403);
+    assert.equal((await call('/api/admin/scheduled', { method: 'POST', body: { date: '2026-11-15', title: 'Scheduled', content: 'Later', publish_at: publishAt }, anonymous: true })).response.status, 401);
     result = await call('/api/admin/scheduled', { method: 'POST', body: { date: '2026-11-15', title: 'Scheduled', content: 'Later', publish_at: publishAt }, cookie, csrf });
     assert.equal(result.response.status, 201);
     const scheduleId = result.result.data.id;
@@ -262,9 +988,20 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(result.result.data.skipped, 2);
     assert.equal(result.result.data.conflicts.length, 1);
 
+    await call('/api/admin/courses', { method: 'POST', body: { weekday: 2, title: '快照课程', start_time: '09:00', end_time: '09:40' }, cookie, csrf });
+    await call('/api/admin/tasks', { method: 'POST', body: { title: '快照任务', content: '保留任务', show_on_display: true }, cookie, csrf });
+
     result = await call('/api/admin/backups', { method: 'POST', body: {}, cookie, csrf });
     assert.equal(result.response.status, 201);
     const filename = result.result.data.filename;
+    const snapshot = await call(`/api/admin/backups/${encodeURIComponent(filename)}/download`);
+    assert.equal(Array.isArray(snapshot.result.class_schedule), true);
+    assert.equal(snapshot.result.whiteboard_snapshots.some(item=>item.title==='几何复习板书'),true);
+    assert.equal(snapshot.result.class_schedule.some(item => item.title === '快照课程'), true);
+    assert.equal(snapshot.result.learning_tasks.some(item => item.title === '快照任务'), true);
+    assert.equal(snapshot.result.class_students.length, 3);
+    assert.equal(snapshot.result.classroom_roll_call_draws.length, 3);
+    assert.equal(typeof snapshot.result.display_state.settings, 'string');
     await call('/api/admin/entries', {
       method: 'POST', body: { date: '2026-10-05', title: 'After snapshot', content: 'Should roll back.' }, cookie, csrf
     });
@@ -275,12 +1012,143 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(result.result.data.pre_restore_backup, true);
     result = await call('/api/knowledge');
     assert.equal(result.result.data.some(entry => entry.date === '2026-10-05'), false);
+    assert.equal((await call('/api/admin/courses')).result.data.some(item => item.title === '快照课程'), true);
+    assert.equal((await call('/api/admin/tasks')).result.data.some(item => item.title === '快照任务'), true);
+    assert.equal((await call('/api/admin/students')).response.status, 404,'student roster endpoints stay unavailable after restore');
+    assert.equal(Number(sqlite.prepare('SELECT COUNT(*) AS count FROM class_students').get().count),3,'historic student records remain preserved in the database');
+    assert.equal(Number(sqlite.prepare('SELECT COUNT(*) AS count FROM classroom_roll_call_draws').get().count),3,'historic roll-call records remain preserved in the database');
+    assert.equal((await call('/api/admin/whiteboard/snapshots')).result.data.some(item=>item.title==='几何复习板书'),true);
     result = await call('/api/admin/backups');
     assert.equal(result.result.data.filter(backup => backup.kind === 'pre-restore').length, 1);
     result = await call('/api/admin/integrity');
     assert.equal(result.result.data.integrity, 'ok');
     assert.equal(result.result.data.foreign_key_violations, 0);
+    result=await call(`/api/admin/backups/${encodeURIComponent(filename)}`,{method:'DELETE',cookie,csrf});
+    assert.equal(result.response.status,200,result.text);
+    assert.equal((await call('/api/admin/backups')).result.data.some(item=>item.filename===filename),false,'deleted backup no longer appears in metadata listing');
+    assert.equal((await call(`/api/admin/backups/${encodeURIComponent(filename)}/download`)).response.status,404,'deleted backup object is no longer downloadable');
+
+    const classCreated = await call('/api/admin/classes', {
+      method: 'POST', body: { name: '隔离测试班级', class_code: 'ISOLATION_TEST', notes: 'API tenant isolation' }, cookie, csrf
+    });
+    assert.equal(classCreated.response.status, 201);
+    const classId = classCreated.result.data.class_id;
+    result = await call('/api/admin/classes/active', { method: 'PUT', body: { class_id: classId }, cookie, csrf });
+    assert.equal(result.response.status, 200);
+    result = await call('/api/admin/session', { cookie });
+    assert.equal(result.result.data.active_class_id, classId);
+    result = await call('/api/admin/entries', {
+      method: 'POST', body: { date: '2026-12-01', title: '隔离内容', content: '只属于测试班级。' }, cookie, csrf
+    });
+    assert.equal(result.response.status, 201);
+    const classEntryId = result.result.data.id;
+    result = await call('/api/admin/entries', { cookie });
+    assert.deepEqual(result.result.data.map(entry => entry.id), [classEntryId]);
+    result = await call('/api/display/state', { extraHeaders: { 'X-ClassNote-Preview-Class': classId }, cookie });
+    assert.equal(result.response.status, 200);
+    result = await call(`/api/knowledge/${classEntryId}`, { extraHeaders: { 'X-ClassNote-Preview-Class': classId }, cookie });
+    assert.equal(result.result.data.title, '隔离内容');
+    result = await call('/api/admin/classes/active', { method: 'PUT', body: { class_id: 'default' }, cookie, csrf });
+    assert.equal(result.response.status, 200);
+    result=await call(`/api/admin/devices/${deviceC}/move`,{method:'POST',body:{target_class_id:classId},cookie,csrf});
+    assert.equal(result.response.status,200,result.text);
+    assert.equal((await call('/api/admin/devices',{cookie})).result.data.some(item=>item.terminal_id===deviceC),false,'moved terminal is no longer listed in its source class');
+    result=await call('/api/admin/classes/active',{method:'PUT',body:{class_id:classId},cookie,csrf});
+    assert.equal(result.response.status,200);
+    assert.equal((await call('/api/admin/devices',{cookie})).result.data.some(item=>item.terminal_id===deviceC&&item.status==='bound'),true,'terminal appears in its destination class');
+    result=await call(`/api/admin/devices/${deviceC}/mode`,{method:'POST',body:{mode:'desktop_clock'},cookie,csrf});
+    assert.equal(result.response.status,202,result.text);
+    result=await call('/api/display/state',{extraHeaders:{'X-ClassNote-Preview-Class':classId,'X-ClassNote-Preview-Terminal':deviceC},cookie});
+    assert.equal(result.response.status,200,result.text);
+    assert.equal(result.result.data.settings.mode,'desktop_clock','authenticated preview loads the selected terminal-scoped display state');
+    result=await call('/api/display/state',{extraHeaders:{'X-ClassNote-Preview-Class':classId,'X-ClassNote-Preview-Terminal':deviceB},cookie});
+    assert.equal(result.response.status,403,'preview cannot read a terminal bound to another class');
+    result=await call(`/api/admin/devices/${deviceC}/move`,{method:'POST',body:{target_class_id:'default'},cookie,csrf});
+    assert.equal(result.response.status,200,result.text);
+    result=await call('/api/admin/classes/active',{method:'PUT',body:{class_id:'default'},cookie,csrf});
+    assert.equal(result.response.status,200);
+    result = await call('/api/admin/entries');
+    assert.equal(result.result.data.some(entry => entry.title === '隔离内容'), false);
+    result = await call(`/api/knowledge/${classEntryId}`);
+    assert.notEqual(result.result.data.title, '隔离内容');
+    result = await call('/api/admin/classes');
+    assert.equal(result.result.data.find(row => row.class_id === classId).entry_count, 1);
+    await call('/api/admin/classes/active',{method:'PUT',body:{class_id:'default'},cookie,csrf});
+    result=await call(`/api/admin/devices/${terminalId}/unbind`,{method:'POST',body:{},cookie,csrf});
+    assert.equal(result.response.status,200);
+    result=await call('/api/admin/display/status');
+    assert.notEqual(result.result.data.terminal?.id,terminalId,'after unbinding, status falls back to a different currently bound screen');
+    assert.equal((await call('/api/display/state',{extraHeaders:{'X-ClassNote-Terminal':terminalId,'X-ClassNote-Terminal-Token':terminalToken}})).response.status,409);
+    const rebindToken='b'.repeat(43);
+    result=await call('/api/display/pairing-code',{method:'POST',body:{terminal_id:terminalId,terminal_token:rebindToken,terminal_name:'副屏'}});
+    assert.equal(result.response.status,201);
+    const rebindCode=result.result.data.code;
+    await call('/api/admin/classes/active',{method:'PUT',body:{class_id:classId},cookie,csrf});
+    result=await call('/api/admin/devices/pair',{method:'POST',body:{code:rebindCode,terminal_name:'副屏'},cookie,csrf});
+    assert.equal(result.response.status,200);
+    result=await call('/api/display/heartbeat',{method:'POST',body:{terminal_id:terminalId,terminal_token:rebindToken,terminal_name:'副屏',mode:'standard',page:1,kind:'screen'}});
+    assert.equal(result.response.status,200);
+    pairedTerminalCredentials.set(terminalId,{token:rebindToken});
+    result=await call('/api/admin/devices',{cookie});
+    assert.equal(result.result.data.some(device=>device.terminal_id===terminalId&&device.online_state==='online'),true,JSON.stringify(result.result.data));
+    assert.equal((await call('/api/admin/display/status',{cookie})).result.data.online_state,'online');
+    assert.equal((await call(`/api/admin/devices/${terminalId}`,{method:'DELETE',cookie,csrf})).response.status,409,'bound terminal records cannot be deleted before unbinding');
+    result=await call(`/api/admin/devices/${terminalId}/unbind`,{method:'POST',body:{},cookie,csrf});
+    assert.equal(result.response.status,200);
+    result=await call(`/api/admin/devices/${terminalId}`,{method:'DELETE',cookie,csrf});
+    assert.equal(result.response.status,200,result.text);
+    assert.equal((await call('/api/admin/devices',{cookie})).result.data.some(item=>item.terminal_id===terminalId),false,'an unbound terminal record can be deleted independently');
+    assert.equal((await call('/api/admin/classes',{cookie})).result.data.find(row=>row.class_id===classId).entry_count,1,'deleting a terminal does not delete class content');
+
+    const targetClass = await call('/api/admin/classes', {
+      method: 'POST', body: { name: '复制目标班级', class_code: 'COPY_TARGET' }, cookie, csrf
+    });
+    assert.equal(targetClass.response.status, 201);
+    const imageBytes = new Uint8Array([137,80,78,71,13,10,26,10]);
+    const upload = await call('/api/admin/media', {
+      method: 'POST', raw: imageBytes, type: 'image/png', cookie, csrf,
+      extraHeaders: { 'X-Filename': encodeURIComponent('课堂示意图.png') }
+    });
+    assert.equal(upload.response.status, 201);
+    const sourceMediaUrl = upload.result.data.url;
+    const copySource = await call('/api/admin/entries', {
+      method: 'POST', body: { date: '2026-12-03', title: '带图片的知识点', content: `![示意图](${sourceMediaUrl})` }, cookie, csrf
+    });
+    assert.equal(copySource.response.status, 201);
+    const secondCopySource = await call('/api/admin/entries', {
+      method: 'POST', body: { date: '2026-12-04', title: '批量复制的第二条', content: '保留来源班级的正文与日期。' }, cookie, csrf
+    });
+    assert.equal(secondCopySource.response.status, 201);
+    const copyResult = await call(`/api/admin/classes/${targetClass.result.data.class_id}/copy-entries`, {
+      method: 'POST', body: { entry_ids: [copySource.result.data.id, secondCopySource.result.data.id] }, cookie, csrf
+    });
+    assert.equal(copyResult.response.status, 201, copyResult.text);
+    assert.equal(copyResult.result.data.entries.length, 2);
+    assert.equal(copyResult.result.data.media_count, 1);
+    await call('/api/admin/classes/active', { method: 'PUT', body: { class_id: targetClass.result.data.class_id }, cookie, csrf });
+    const targetEntries = await call('/api/admin/entries', { cookie });
+    assert.equal(targetEntries.result.data.length, 2);
+    const copiedImageEntry = targetEntries.result.data.find(entry => entry.title === '带图片的知识点');
+    const copiedPlainEntry = targetEntries.result.data.find(entry => entry.title === '批量复制的第二条');
+    assert.ok(copiedImageEntry);
+    assert.ok(copiedPlainEntry);
+    assert.equal(copiedPlainEntry.date, '2026-12-04');
+    const copiedUrlMatch = copiedImageEntry.content.match(/\/api\/media\/image\/([A-Za-z0-9_-]+)/);
+    assert.ok(copiedUrlMatch);
+    assert.notEqual(copiedUrlMatch[1], sourceMediaUrl.split('/').pop());
+    const copiedMedia = (await call('/api/admin/media', { cookie })).result.data.find(asset => asset.id === copiedUrlMatch[1]);
+    assert.ok(copiedMedia);
+    assert.equal((await call(`/api/media/image/${copiedUrlMatch[1]}`, { cookie, extraHeaders: { 'X-ClassNote-Preview-Class': targetClass.result.data.class_id } })).response.status, 200);
+    await call('/api/admin/classes/active', { method: 'PUT', body: { class_id: classId }, cookie, csrf });
+    const duplicateCopy = await call(`/api/admin/classes/${targetClass.result.data.class_id}/copy-entries`, {
+      method: 'POST', body: { entry_ids: [copySource.result.data.id] }, cookie, csrf
+    });
+    assert.equal(duplicateCopy.response.status, 409);
+    result = await call('/api/admin/logout', { method: 'POST', body: {}, cookie, csrf });
+    assert.equal(result.response.status, 200);
+    assert.equal((await call('/api/admin/session', { anonymous: true })).response.status, 401);
   } finally {
+    env.DB.closeAll();
     sqlite.close();
     await rm(temporaryDir, { recursive: true, force: true });
   }

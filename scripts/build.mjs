@@ -6,6 +6,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
 const publicDir = path.join(root, 'public');
 const workerSource = path.join(root, 'worker', 'index.js');
+const packageJson = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+const buildDate = new Date().toISOString();
 
 async function listFiles(dir, prefix = '') {
   const files = [];
@@ -19,7 +21,7 @@ async function listFiles(dir, prefix = '') {
 
 const mimeTypes = {
   '.css': 'text/css; charset=utf-8', '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml', '.txt': 'text/plain; charset=utf-8', '.webmanifest': 'application/manifest+json',
   '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.otf': 'font/otf'
 };
@@ -32,25 +34,39 @@ await Promise.all([mkdir(serverDir, { recursive: true }), mkdir(metadataDir, { r
 
 const assets = {};
 for (const file of await listFiles(publicDir)) {
-  const contents = await readFile(path.join(publicDir, file));
+  let contents = await readFile(path.join(publicDir, file));
   const urlPath = `/${file.split(path.sep).join('/')}`;
   const contentType = mimeTypes[path.extname(file).toLowerCase()] || 'application/octet-stream';
   const binary = contentType.startsWith('font/');
+  if (!binary && path.extname(file).toLowerCase() === '.html') {
+    contents = Buffer.from(contents.toString('utf8').replaceAll('__CLASSNOTE_VERSION__', packageJson.version).replaceAll('__CLASSNOTE_BUILD__', buildDate));
+  }
   assets[urlPath] = { contentType, ...(binary ? { encoding: 'base64', body: contents.toString('base64') } : { body: contents.toString('utf8') }) };
 }
-
 const lucideIcons = [
-  'layout-dashboard', 'library-big', 'plus', 'monitor-play', 'ellipsis', 'file-pen', 'clock', 'trash-2', 'settings',
+  'layout-dashboard', 'library-big', 'plus', 'monitor', 'monitor-play', 'move-up-right', 'circle', 'ellipsis', 'file-pen', 'clock', 'trash-2', 'settings', 'settings-2',
   'search', 'calendar-days', 'list-video', 'refresh-cw', 'eye', 'wifi', 'wifi-off', 'chevron-left', 'chevron-right',
   'pencil', 'save', 'rotate-ccw', 'sliders-horizontal', 'bold', 'italic', 'list', 'list-ordered', 'quote', 'heading-2',
   'code', 'link', 'image', 'video', 'x', 'circle-alert', 'file-text', 'file-clock', 'database', 'download', 'upload',
-  'chevron-down', 'chevron-up', 'external-link', 'copy', 'rotate-cw', 'calendar-clock', 'circle-check', 'arrow-left', 'check', 'trash'
+  'chevron-down', 'chevron-up', 'external-link', 'copy', 'rotate-cw', 'calendar-clock', 'circle-check', 'arrow-left', 'check', 'trash',
+  'monitor-off', 'pause', 'sun-moon', 'folder-cog', 'activity', 'play', 'clock-3', 'timer', 'sparkles',
+  'blend', 'waves', 'boxes', 'globe', 'wind', 'list-checks', 'megaphone', 'circle-stop', 'maximize', 'minimize', 'grid-2x2', 'repeat-2', 'layers-3', 'send'
+  , 'square-pen', 'images', 'layout-grid', 'calendar-plus', 'panels-top-left', 'book-open', 'moon', 'cloud-sun', 'qr-code', 'image-plus', 'file', 'file-plus', 'highlighter', 'arrow-up', 'arrow-down', 'check', 'x', 'circle-help', 'info', 'history', 'life-buoy', 'shield-check', 'message-square', 'school', 'log-out', 'command', 'search-x', 'calendar-range', 'user-round-plus', 'users-round', 'archive', 'archive-restore', 'user-round-check', 'shuffle', 'focus', 'scan-search',
+  'minus', 'eraser', 'paint-bucket', 'maximize-2', 'pipette', 'hand', 'grip-vertical', 'pointer', 'move', 'square', 'type', 'ruler', 'triangle', 'circle', 'undo-2', 'redo-2', 'pen-tool', 'pen', 'paintbrush', 'link-2', 'triangle-alert', 'octagon-alert', 'bookmark-plus', 'arrow-up-right', 'eye-off', 'lock', 'bring-to-front', 'send-to-back', 'upload-cloud', 'zoom-in', 'zoom-out', 'folder-plus', 'list-plus', 'circle-play'
 ];
 const lucideDir = path.join(root, 'node_modules', 'lucide-static', 'icons');
 for (const icon of lucideIcons) {
   const contents = await readFile(path.join(lucideDir, `${icon}.svg`), 'utf8');
   assets[`/assets/icons/${icon}.svg`] = { contentType: 'image/svg+xml', body: contents };
 }
+const embeddedIconNames = new Set(lucideIcons);
+for (const [assetPath, asset] of Object.entries(assets)) {
+  if (!assetPath.endsWith('.html')) continue;
+  for (const [, iconName] of asset.body.matchAll(/data-lucide="([a-z0-9-]+)"/g)) {
+    if (!embeddedIconNames.has(iconName)) throw new Error(`HTML refers to an icon that is not embedded locally: ${assetPath} → ${iconName}`);
+  }
+}
+assets['/vendor/qrcode-generator.mjs'] = { contentType: 'text/javascript; charset=utf-8', body: await readFile(path.join(root,'node_modules','qrcode-generator','dist','qrcode.mjs'),'utf8') };
 
 const source = await readFile(workerSource, 'utf8');
 const assetToken = "'__CLASSNOTE_ASSET_JSON__'";

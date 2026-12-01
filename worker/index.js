@@ -1,18 +1,56 @@
 const ASSETS = JSON.parse('__CLASSNOTE_ASSET_JSON__');
+const decodedAssetBodies = new Map();
 
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
 const MAX_TITLE = 300;
 const MAX_CONTENT = 100000;
 const SESSION_COOKIE = 'classnote.sid';
 const SESSION_TTL = 14 * 24 * 60 * 60;
+const backupOperations = new Map();
 const encoder = new TextEncoder();
 const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
   mode: 'standard', theme: 'dark', title_size: 58, body_size: 30, line_height: 1.7,
   library_visible: true, library_width: 23, show_brand: true, show_clock: true,
   hide_header_in_immersive: false,
-  auto_standby: false, empty_strategy: 'latest', wake_on_publish: true,
-  auto_page_turn: false, page_interval: 12
+  empty_strategy: 'latest', wake_on_publish: true,
+  auto_page_turn: false, page_interval: 12,
+  layout: 'standard', black_screen: false, frozen: false, auto_play: false, loop_playback: true, switch_interval: 30,
+  desktop_clock_style: 'digital', desktop_clock_hour12: false, desktop_clock_seconds: false,
+  desktop_clock_ampm: false, desktop_clock_colon: 'solid', desktop_clock_date: true,
+  desktop_clock_weekday: true, desktop_clock_date_format: 'long', desktop_clock_position: 'center',
+  desktop_clock_date_size: 24, desktop_clock_date_color: '#C4C4C4', desktop_clock_date_weight: 450,
+  desktop_clock_weekday_size: 20, desktop_clock_weekday_color: '#929292', desktop_clock_weekday_weight: 400,
+  desktop_clock_align: 'center', desktop_clock_size: 190, desktop_clock_color: '#F2F2F2',
+  desktop_clock_font: 'oppo-sans', desktop_clock_custom_font_id: '', desktop_clock_weight: 350,
+  desktop_clock_opacity: 1, desktop_clock_letter_spacing: -0.075, desktop_clock_shadow: 0.15,
+  desktop_clock_dot_shape: 'circle', desktop_clock_dot_size: 7, desktop_clock_dot_gap: 7,
+  desktop_clock_digit_brightness: 1, desktop_clock_seven_glow: 0.35, desktop_clock_seven_off_segments: 0.12,
+  desktop_clock_flip_animation: true, desktop_clock_flip_speed: 0.24, desktop_clock_outline_width: 2,
+  desktop_clock_pixel_size: 6, desktop_clock_particle_size: 2, desktop_clock_particle_density: 0.62,
+  desktop_clock_particle_speed: 1, desktop_clock_effects: 'subtle', desktop_clock_number_particles: true,
+  desktop_clock_background_particles: false, desktop_clock_background: '#050608', desktop_clock_brightness: 1,
+  desktop_clock_layouts: [], desktop_clock_active_layout_id: 'default',
+  countdown_title: '', countdown_mode: 'duration', countdown_duration_seconds: 2700,
+  countdown_target_at: '', countdown_end_at: '', countdown_remaining_seconds: 2700,
+  countdown_status: 'idle', countdown_end_behavior: 'hold',
+  timer_type: 'countdown', timer_title: '', timer_status: 'idle', timer_started_at: '', timer_display_mode: 'fullscreen', timer_previous_mode: 'standard',
+  timer_elapsed_seconds: 0, timer_focus_seconds: 1500, timer_break_seconds: 300,
+  timer_focus_cycles: 4, timer_cycle_index: 1, timer_phase: 'focus',
+  information_layout: 'main-aside', information_dynamic_mode: 'smart', information_priority_profile: 'balanced',
+  information_clock: true, information_today: true, information_latest: true,
+  information_show_courses: true, information_show_tasks: true, information_show_announcements: true, information_show_events: true,
+  information_layout_config: null,
+  time_zone: 'Asia/Shanghai', active_plan_id: '', active_plan_updated_at: '', plan_base_settings: null,
+  local_controls_enabled: true, image_zoom_enabled: true, image_double_tap_zoom: true, image_zoom_max: 3,
+  image_default_fit: 'contain', whiteboard_smoothing: 'standard', whiteboard_stylus_priority: false,
+  whiteboard_finger_writing: true, toolbar_auto_hide_seconds: 4, toolbar_fixed_visible: false
 });
+
+const WIDGET_TYPES = new Set(['clock','date','course','countdown','tasks','announcement','today','latest','text','image','qr','weather']);
+const TOOL_IDS = new Set(['courses','tasks','announcements','timers','library','queue','display-control','settings','whiteboard','layouts','plans','scenarios','media','search','special-schedule']);
+const CLOCK_STYLES = new Set(['digital','dot','seven_segment','flip','outline','pixel','particles','analog']);
+const CLOCK_WIDGET_TYPES = new Set(['date_week','week_number','academic_week','class_name','current_course','next_course','course_countdown','exam_countdown','date_countdown','announcement','course_reminder','task','text','image','logo','timetable','quote']);
+const weatherCache = new Map();
 
 class HttpError extends Error {
   constructor(status, message, data = null) {
@@ -64,10 +102,19 @@ function randomToken(size = 32) {
   const bytes = crypto.getRandomValues(new Uint8Array(size));
   return encodeBase64Url(bytes);
 }
+function randomHex(size = 16) {
+  return [...crypto.getRandomValues(new Uint8Array(size))].map(byte => byte.toString(16).padStart(2, '0')).join('').toUpperCase();
+}
+
 
 async function signature(value, secret) {
   const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return encodeBase64Url(new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(value))));
+}
+
+async function sha256Hex(value) {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(String(value))));
+  return [...digest].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 function safeEqual(left, right) {
@@ -95,6 +142,43 @@ function cookieValue(request, name) {
 function getDb(env) {
   if (!env.DB) error(503, '站点数据库尚未连接。');
   return env.DB;
+}
+
+function classDb(db, classId = 'default') {
+  if (!/^[A-Za-z0-9_-]{3,80}$/.test(String(classId || ''))) error(400, '班级上下文无效。');
+  if (typeof db.forClass !== 'function') error(503, '当前数据库适配器尚未启用班级隔离。');
+  return db.forClass(classId);
+}
+
+async function displayClassDb(request, db, env) {
+  const previewClassId = request.headers.get('X-ClassNote-Preview-Class');
+  if (previewClassId) {
+    const session = await readSession(request, db, env);
+    if (!isAuthenticatedSession(session) || session.active_class_id !== previewClassId) error(403, '预览班级与当前管理会话不匹配。');
+    const selected = await first(db, "SELECT class_id,status FROM classes WHERE class_id=?", previewClassId);
+    if (!selected) error(404, '找不到该班级。');
+    return classDb(db, previewClassId);
+  }
+  const terminalId = request.headers.get('X-ClassNote-Terminal') || '';
+  if (terminalId && /^[A-Za-z0-9_-]{16,80}$/.test(terminalId)) {
+    const binding = await first(db, "SELECT class_id,status,credential_hash FROM class_devices WHERE terminal_id=?", terminalId);
+    if (!binding || binding.status !== 'bound') error(409, '该大屏尚未绑定班级，请先完成终端配对。', { pairing_required: true });
+    if (binding.credential_hash) {
+      const supplied = request.headers.get('X-ClassNote-Terminal-Token') || '';
+      if (!safeEqual(binding.credential_hash, await sha256Hex(supplied))) error(403, '大屏终端凭证无效，请重新配对。', { pairing_required: true });
+    }
+    return classDb(db, binding.class_id);
+  }
+  return classDb(db, 'default');
+}
+
+async function previewTerminalForClass(request, rootDb, classId) {
+  const terminalId = request.headers.get('X-ClassNote-Preview-Terminal') || '';
+  if (!terminalId) return null;
+  if (!/^[A-Za-z0-9_-]{16,80}$/.test(terminalId)) error(400, '预览终端标识无效。');
+  const binding = await first(rootDb, 'SELECT class_id,status FROM class_devices WHERE terminal_id=?', terminalId);
+  if (!binding || binding.status !== 'bound' || binding.class_id !== classId) error(403, '预览终端不属于当前班级或已经解除绑定。');
+  return terminalId;
 }
 
 function requireSecret(env) {
@@ -129,7 +213,7 @@ async function readSession(request, db, env) {
   let expected;
   try { expected = await signature(sid, requireSecret(env)); } catch { return null; }
   if (!safeEqual(supplied, expected)) return null;
-  const session = await first(db, 'SELECT sid,csrf_token,expires_at FROM admin_sessions WHERE sid=?', sid);
+  const session = await first(db, 'SELECT sid,csrf_token,expires_at,active_class_id FROM admin_sessions WHERE sid=?', sid);
   if (!session || session.expires_at <= timestamp()) {
     if (session) await run(db, 'DELETE FROM admin_sessions WHERE sid=?', sid);
     return null;
@@ -137,15 +221,51 @@ async function readSession(request, db, env) {
   return session;
 }
 
-async function issueSession(request, db, env) {
-  const existing = await readSession(request, db, env);
-  if (existing) return { session: existing, cookie: null };
+function isAuthenticatedSession(session) {
+  // Only issueAdminSession creates this namespace, and the cookie is signed with
+  // the server secret. Existing anonymous sessions from older releases fail closed.
+  return Boolean(session?.sid && session.sid.startsWith('admin_'));
+}
+
+async function verifyAdminPassword(password, configured, env) {
+  configured = typeof configured === 'string' ? configured : '';
+  const match = configured.match(/^pbkdf2-sha256\$(\d{6})\$([A-Za-z0-9_-]{22})\$([A-Za-z0-9_-]{43})$/);
+  if (!match || typeof password !== 'string' || password.length < 12 || password.length > 512) return false;
+  const iterations = Number(match[1]);
+  if (iterations < 150000 || iterations > 600000) return false;
+  try {
+    const key = await crypto.subtle.importKey('raw', encoder.encode(`${password}\0${requireSecret(env)}`), 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: decodeBase64Url(match[2]), iterations, hash: 'SHA-256' }, key, 256);
+    return safeEqual(encodeBase64Url(new Uint8Array(bits)), match[3]);
+  } catch { return false; }
+}
+
+async function hashAdminPassword(password, env) {
+  const iterations = 210000;
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const key = await crypto.subtle.importKey('raw', encoder.encode(`${password}\0${requireSecret(env)}`), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations, hash: 'SHA-256' }, key, 256);
+  return `pbkdf2-sha256$${iterations}$${encodeBase64Url(salt)}$${encodeBase64Url(new Uint8Array(bits))}`;
+}
+
+async function readAdminSecuritySettings(db, env) {
+  const row = await first(db, 'SELECT login_enabled,password_hash,updated_at FROM admin_security_settings WHERE id=1');
+  return {
+    login_enabled: Number(row?.login_enabled ?? 1) !== 0,
+    has_password: Boolean(row?.password_hash || env.ADMIN_PASSWORD_HASH),
+    password_hash: row?.password_hash || env.ADMIN_PASSWORD_HASH || '',
+    stored_password_hash: row?.password_hash || '',
+    updated_at: row?.updated_at || ''
+  };
+}
+
+async function issueAdminSession(db, env) {
   const secret = requireSecret(env);
-  const sid = randomToken();
+  const sid = `admin_${randomToken()}`;
   const csrf = randomToken();
   const created = timestamp();
   const expires = new Date(Date.now() + SESSION_TTL * 1000).toISOString();
-  await run(db, 'INSERT INTO admin_sessions(sid,csrf_token,expires_at,created_at) VALUES(?,?,?,?)', sid, csrf, expires, created);
+  await run(db, 'INSERT INTO admin_sessions(sid,csrf_token,expires_at,created_at,active_class_id) VALUES(?,?,?,?,?)', sid, csrf, expires, created, 'default');
   const signed = `${sid}.${await signature(sid, secret)}`;
   const cookie = `${SESSION_COOKIE}=${encodeURIComponent(signed)}; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=${SESSION_TTL}`;
   return { session: { sid, csrf_token: csrf, expires_at: expires }, cookie };
@@ -153,7 +273,8 @@ async function issueSession(request, db, env) {
 
 async function requireCsrf(request, db, env) {
   const session = await readSession(request, db, env);
-  if (!session || !safeEqual(request.headers.get('X-CSRF-Token'), session.csrf_token)) {
+  if (!isAuthenticatedSession(session)) error(401, '管理会话已失效，请重新登录。');
+  if (!safeEqual(request.headers.get('X-CSRF-Token'), session.csrf_token)) {
     error(403, '写入请求缺少有效的会话 CSRF Token。');
   }
   return session;
@@ -215,7 +336,8 @@ function mediaType(bytes, declared) {
   if (declared === 'image/webp' && ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return ['image', 'image/webp'];
   if (declared === 'video/mp4' && ascii(4, 8) === 'ftyp') return ['video', 'video/mp4'];
   if (declared === 'video/webm' && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return ['video', 'video/webm'];
-  error(400, '仅支持 PNG、JPEG、GIF、WebP、MP4 和 WebM 文件。');
+  if (declared === 'application/pdf' && ascii(0, 5) === '%PDF-') return ['pdf', 'application/pdf'];
+  error(400, '仅支持 PNG、JPEG、GIF、WebP、MP4、WebM 和 PDF 文件。');
 }
 
 function isValidDate(value) {
@@ -246,32 +368,320 @@ function validId(value) {
   return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
+function validClockTime(value) { return typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value); }
+function validateCourse(input) {
+  const weekday = Number(input?.weekday);
+  const title = input?.title;
+  const start = input?.start_time;
+  const end = input?.end_time;
+  const notes = input?.notes ?? '';
+  if (!Number.isInteger(weekday) || weekday < 1 || weekday > 7) error(400, '请选择星期一至星期日。');
+  if (typeof title !== 'string' || !title.trim() || title.trim().length > 120) error(400, '课程名称为必填项，最多 120 个字符。');
+  if (!validClockTime(start) || !validClockTime(end) || start >= end) error(400, '课程时间无效，结束时间必须晚于开始时间。');
+  if (typeof notes !== 'string' || notes.length > 1000) error(400, '课程备注不能超过 1000 个字符。');
+  return { weekday, title: title.trim(), start_time: start, end_time: end, notes };
+}
+function validateTask(input) {
+  const title = input?.title;
+  const content = input?.content ?? '';
+  const dueDate = input?.due_date ?? '';
+  const status = input?.status ?? 'open';
+  const show = input?.show_on_display ?? false;
+  if (typeof title !== 'string' || !title.trim() || title.trim().length > MAX_TITLE) error(400, '任务标题为必填项，最多 300 个字符。');
+  if (typeof content !== 'string' || content.length > MAX_CONTENT) error(400, '任务内容不能超过 100000 个字符。');
+  if (dueDate !== '' && !isValidDate(dueDate)) error(400, '截止日期必须是有效的 YYYY-MM-DD。');
+  if (!['open', 'done'].includes(status)) error(400, '任务状态无效。');
+  if (typeof show !== 'boolean') error(400, '大屏显示选项无效。');
+  return { title: title.trim(), content, due_date: dueDate, status, show_on_display: show ? 1 : 0 };
+}
+function validateAnnouncement(input) {
+  const title = input?.title ?? '';
+  const content = input?.content;
+  const scheduledAt = input?.scheduled_at ?? '';
+  const expiresAt = input?.expires_at ?? '';
+  const pinned = input?.pinned ?? false;
+  const displayDuration = input?.display_duration_seconds ?? 0;
+  const reminderEnabled = input?.reminder_enabled ?? true;
+  const reminderDuration = input?.reminder_duration_seconds ?? 3;
+  if (typeof title !== 'string' || title.length > MAX_TITLE) error(400, '公告标题不能超过 300 个字符。');
+  if (typeof content !== 'string' || !content.trim() || content.length > MAX_CONTENT) error(400, '公告正文为必填项，最多 100000 个字符。');
+  for (const [label, value] of [['发布时间', scheduledAt], ['失效时间', expiresAt]]) {
+    if (value !== '' && (typeof value !== 'string' || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString() !== value)) error(400, `${label}无效。`);
+  }
+  if (scheduledAt && expiresAt && expiresAt <= scheduledAt) error(400, '公告失效时间必须晚于发布时间。');
+  if (typeof pinned !== 'boolean' || typeof reminderEnabled !== 'boolean') error(400, '公告显示选项无效。');
+  if (!Number.isSafeInteger(Number(displayDuration)) || Number(displayDuration) < 0 || Number(displayDuration) > 86400) error(400, '公告展示时长须为 0 至 86400 秒。');
+  if (!Number.isSafeInteger(Number(reminderDuration)) || Number(reminderDuration) < 1 || Number(reminderDuration) > 15) error(400, '公告提醒时长须为 1 至 15 秒。');
+  return { title: title.trim(), content, scheduled_at: scheduledAt, expires_at: expiresAt, pinned: pinned ? 1 : 0, display_duration_seconds: Number(displayDuration), reminder_enabled: reminderEnabled ? 1 : 0, reminder_duration_seconds: Number(reminderDuration) };
+}
+
+async function activeAnnouncement(db) {
+  const now = timestamp();
+  await run(db, `UPDATE classroom_announcements SET status='published',published_at=CASE WHEN published_at='' THEN ? ELSE published_at END,updated_at=?
+    WHERE status='scheduled' AND scheduled_at<>'' AND scheduled_at<=?`, now, now, now);
+  await run(db, "UPDATE classroom_announcements SET status='expired',updated_at=? WHERE status='published' AND expires_at<>'' AND expires_at<=?", now, now);
+  const active = await all(db, `SELECT id,title,content,published_at,expires_at,updated_at,pinned,display_duration_seconds,reminder_enabled,reminder_duration_seconds FROM classroom_announcements
+    WHERE status='published' AND (scheduled_at='' OR scheduled_at<=?) AND (expires_at='' OR expires_at>?)
+    ORDER BY pinned DESC,published_at DESC,id DESC LIMIT 100`, now, now);
+  const nowMs = Date.now();
+  const expiredByDuration = active.filter(item => {
+    const duration = Number(item.display_duration_seconds) || 0;
+    const publishedAt = Date.parse(item.published_at || '');
+    return duration > 0 && Number.isFinite(publishedAt) && publishedAt + duration * 1000 <= nowMs;
+  });
+  if (expiredByDuration.length) {
+    await db.batch(expiredByDuration.map(item => db.prepare("UPDATE classroom_announcements SET status='expired',updated_at=? WHERE id=? AND status='published'").bind(now, item.id)));
+  }
+  return active.find(item => !expiredByDuration.some(expired => Number(expired.id) === Number(item.id))) || null;
+}
+
+const DESKTOP_CLOCK_CONFIG_KEYS = [
+  'desktop_clock_style','desktop_clock_hour12','desktop_clock_seconds','desktop_clock_ampm','desktop_clock_colon',
+  'desktop_clock_date','desktop_clock_weekday','desktop_clock_date_format','desktop_clock_position','desktop_clock_align',
+  'desktop_clock_date_size','desktop_clock_date_color','desktop_clock_date_weight','desktop_clock_weekday_size','desktop_clock_weekday_color','desktop_clock_weekday_weight',
+  'desktop_clock_size','desktop_clock_color','desktop_clock_font','desktop_clock_custom_font_id','desktop_clock_weight',
+  'desktop_clock_opacity','desktop_clock_letter_spacing','desktop_clock_shadow','desktop_clock_dot_shape','desktop_clock_dot_size',
+  'desktop_clock_dot_gap','desktop_clock_digit_brightness','desktop_clock_seven_glow','desktop_clock_seven_off_segments',
+  'desktop_clock_flip_animation','desktop_clock_flip_speed','desktop_clock_outline_width','desktop_clock_pixel_size',
+  'desktop_clock_particle_size','desktop_clock_particle_density','desktop_clock_particle_speed','desktop_clock_effects',
+  'desktop_clock_number_particles','desktop_clock_background_particles','desktop_clock_background','desktop_clock_brightness'
+];
+
+function validateDesktopClockLayouts(value, baseConfig) {
+  const finite = (value, min, max, fallback) => { const number = Number(value); return Math.round(Math.max(min, Math.min(max, Number.isFinite(number) ? number : fallback)) * 100) / 100; };
+  const source = Array.isArray(value) ? value : [];
+  if (source.length > 20) error(400, '桌面时钟最多保存 20 套布局。');
+  const ids = new Set();
+  return source.map((layout, index) => {
+    if (!layout || typeof layout !== 'object' || Array.isArray(layout)) error(400, `桌面时钟布局 ${index + 1} 无效。`);
+    const id = typeof layout.id === 'string' && /^[A-Za-z0-9_-]{4,80}$/.test(layout.id) ? layout.id : '';
+    if (!id || ids.has(id)) error(400, '桌面时钟布局编号无效或重复。');
+    ids.add(id);
+    const name = typeof layout.name === 'string' ? layout.name.trim() : '';
+    if (!name || name.length > 80) error(400, '桌面时钟布局名称须为 1 至 80 个字符。');
+    const rawConfig = layout.config && typeof layout.config === 'object' && !Array.isArray(layout.config) ? layout.config : {};
+    const config = {};
+    for (const key of DESKTOP_CLOCK_CONFIG_KEYS) {
+      const fallback = baseConfig[key];
+      const candidate = rawConfig[key] === undefined ? fallback : rawConfig[key];
+      if (candidate === undefined) continue;
+      config[key] = candidate;
+    }
+    if (!CLOCK_STYLES.has(config.desktop_clock_style)) config.desktop_clock_style = baseConfig.desktop_clock_style || 'digital';
+    if (!['center','left','right','top','bottom'].includes(config.desktop_clock_position)) config.desktop_clock_position = 'center';
+    if (!['left','center','right'].includes(config.desktop_clock_align)) config.desktop_clock_align = 'center';
+    if (!['oppo-sans','system-mono','system-sans','system-serif','system-rounded','system-digital','custom'].includes(config.desktop_clock_font)) config.desktop_clock_font = 'oppo-sans';
+    if (!['solid','blink','hidden'].includes(config.desktop_clock_colon)) config.desktop_clock_colon = 'solid';
+    if (!['long','numeric','iso','month-day'].includes(config.desktop_clock_date_format)) config.desktop_clock_date_format = 'long';
+    if (!['circle','square'].includes(config.desktop_clock_dot_shape)) config.desktop_clock_dot_shape = 'circle';
+    if (!['static','subtle','full'].includes(config.desktop_clock_effects)) config.desktop_clock_effects = 'subtle';
+    for (const [key,min,max,fallback] of [['desktop_clock_size',80,400,190],['desktop_clock_weight',200,900,350],['desktop_clock_date_size',12,72,24],['desktop_clock_date_weight',200,900,450],['desktop_clock_weekday_size',12,72,20],['desktop_clock_weekday_weight',200,900,400],['desktop_clock_opacity',.25,1,1],['desktop_clock_letter_spacing',-.15,.2,-.075],['desktop_clock_shadow',0,1,.15],['desktop_clock_dot_size',1,18,7],['desktop_clock_dot_gap',1,14,7],['desktop_clock_digit_brightness',.2,1,1],['desktop_clock_seven_glow',0,1,.35],['desktop_clock_seven_off_segments',0,.5,.12],['desktop_clock_flip_speed',.1,1.2,.24],['desktop_clock_outline_width',1,8,2],['desktop_clock_pixel_size',2,14,6],['desktop_clock_particle_size',1,8,2],['desktop_clock_particle_density',.1,1,.62],['desktop_clock_particle_speed',.2,3,1],['desktop_clock_brightness',.1,1,1]]) config[key] = finite(config[key],min,max,fallback);
+    for (const key of ['desktop_clock_hour12','desktop_clock_seconds','desktop_clock_ampm','desktop_clock_date','desktop_clock_weekday','desktop_clock_flip_animation','desktop_clock_number_particles','desktop_clock_background_particles']) config[key] = config[key] === true;
+    for (const [key,fallback] of [['desktop_clock_color','#F2F2F2'],['desktop_clock_background','#050608'],['desktop_clock_date_color','#C4C4C4'],['desktop_clock_weekday_color','#929292']]) if (!/^#[0-9a-fA-F]{6}$/.test(String(config[key] || ''))) config[key] = fallback;
+    config.desktop_clock_color = config.desktop_clock_color.toUpperCase(); config.desktop_clock_background = config.desktop_clock_background.toUpperCase(); config.desktop_clock_date_color = config.desktop_clock_date_color.toUpperCase(); config.desktop_clock_weekday_color = config.desktop_clock_weekday_color.toUpperCase();
+    if (config.desktop_clock_custom_font_id && !/^[A-Za-z0-9_-]{16,80}$/.test(config.desktop_clock_custom_font_id)) config.desktop_clock_custom_font_id = '';
+    const wallpaperSource = layout.wallpaper && typeof layout.wallpaper === 'object' ? layout.wallpaper : {};
+    const wallpaperId = typeof wallpaperSource.id === 'string' && (/^custom:[A-Za-z0-9_-]{20,80}$/.test(wallpaperSource.id) || wallpaperSource.id === '') ? wallpaperSource.id : '';
+    const idsInCarousel = Array.isArray(wallpaperSource.carousel) ? wallpaperSource.carousel.filter(item => typeof item === 'string' && /^custom:[A-Za-z0-9_-]{20,80}$/.test(item)).slice(0,20) : [];
+    const wallpaper = {
+      id: wallpaperId,
+      carousel: idsInCarousel,
+      fit: ['cover','contain'].includes(wallpaperSource.fit) ? wallpaperSource.fit : 'cover',
+      focus_x: finite(wallpaperSource.focus_x ?? 50,0,100,50),
+      focus_y: finite(wallpaperSource.focus_y ?? 50,0,100,50),
+      scale: finite(wallpaperSource.scale ?? 100,100,300,100),
+      brightness: finite(wallpaperSource.brightness ?? 1,0,1,1),
+      blur: finite(wallpaperSource.blur ?? 0,0,24,0),
+      overlay_color: /^#[0-9a-fA-F]{6}$/.test(String(wallpaperSource.overlay_color || '')) ? String(wallpaperSource.overlay_color).toUpperCase() : '#000000',
+      overlay: finite(wallpaperSource.overlay ?? 0,0,.8,0),
+      interval_seconds: finite(wallpaperSource.interval_seconds ?? 60,15,86400,60),
+      transition: ['fade','cut'].includes(wallpaperSource.transition) ? wallpaperSource.transition : 'fade'
+    };
+    const widgetIds = new Set();
+    const widgets = (Array.isArray(layout.widgets) ? layout.widgets : []).slice(0,40).map((widget, widgetIndex) => {
+      if (!widget || typeof widget !== 'object' || !CLOCK_WIDGET_TYPES.has(widget.type)) error(400, `桌面时钟小组件 ${widgetIndex + 1} 类型无效。`);
+      const widgetId = typeof widget.id === 'string' && /^[A-Za-z0-9_-]{4,80}$/.test(widget.id) ? widget.id : '';
+      if (!widgetId || widgetIds.has(widgetId)) error(400, '桌面时钟小组件编号无效或重复。');
+      widgetIds.add(widgetId);
+      const settings = widget.settings && typeof widget.settings === 'object' && !Array.isArray(widget.settings) ? widget.settings : {};
+      return {
+        id: widgetId, type: widget.type,
+        title: typeof widget.title === 'string' ? widget.title.slice(0,120) : '',
+        x: finite(widget.x ?? 5,0,95,5),
+        y: finite(widget.y ?? 5,0,95,5),
+        w: finite(widget.w ?? 24,5,100,24),
+        h: finite(widget.h ?? 12,5,100,12),
+        visible: widget.visible !== false, locked: widget.locked === true,
+        settings: {
+          text: typeof settings.text === 'string' ? settings.text.slice(0,3000) : '',
+          value: typeof settings.value === 'string' ? settings.value.slice(0,2048) : '',
+          target_at: typeof settings.target_at === 'string' && Number.isFinite(Date.parse(settings.target_at)) ? settings.target_at : '',
+          start_date: typeof settings.start_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(settings.start_date) ? settings.start_date : '',
+          week_offset: Math.round(Math.max(-5,Math.min(5,Number(settings.week_offset ?? 0)))),
+          color: /^#[0-9a-fA-F]{6}$/.test(String(settings.color || '')) ? String(settings.color).toUpperCase() : '#F2F2F2',
+          font_size: finite(settings.font_size ?? 24,12,96,24),
+          align: ['left','center','right'].includes(settings.align) ? settings.align : 'left',
+          media_id: typeof settings.media_id === 'string' && /^[A-Za-z0-9_-]{20,80}$/.test(settings.media_id) ? settings.media_id : '',
+          fit: ['cover','contain'].includes(settings.fit) ? settings.fit : 'contain'
+        }
+      };
+    });
+    return { id, name, config, wallpaper, widgets, updated_at: typeof layout.updated_at === 'string' ? layout.updated_at : timestamp() };
+  });
+}
+
 function validateDisplaySettings(input, current = DEFAULT_DISPLAY_SETTINGS) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) error(400, '大屏设置格式无效。');
   const next = { ...current };
-  const enums = { mode: ['standard', 'immersive', 'standby'], theme: ['dark', 'light', 'system'], empty_strategy: ['latest', 'standby'] };
+  // Preserve legacy custom information layouts, while exposing only one information mode.
+  if (input.mode === 'custom_information' || input.mode === 'information_custom') input = { ...input, mode: 'information' };
+  const enums = {
+    mode: ['standard', 'immersive', 'desktop_clock', 'countdown', 'information', 'media', 'whiteboard'],
+    theme: ['dark', 'light', 'system'], empty_strategy: ['latest'], layout: ['standard', 'full', 'equal'],
+    desktop_clock_style: [...CLOCK_STYLES], desktop_clock_position: ['center', 'left', 'right', 'top', 'bottom'],
+    desktop_clock_align: ['left','center','right'], desktop_clock_colon: ['solid','blink','hidden'],
+    desktop_clock_date_format: ['long','numeric','iso','month-day'],
+    desktop_clock_font: ['oppo-sans','system-mono','system-sans','system-serif','system-rounded','system-digital','custom'],
+    desktop_clock_dot_shape: ['circle','square'], desktop_clock_effects: ['static','subtle','full'],
+    countdown_mode: ['duration', 'date'], countdown_status: ['idle', 'running', 'paused', 'finished'],
+    timer_type: ['countdown', 'countup', 'focus', 'date'], timer_status: ['idle', 'running', 'paused', 'finished'],
+    timer_phase: ['focus', 'break'], timer_display_mode: ['floating', 'fullscreen'],
+    timer_previous_mode: ['standard', 'immersive', 'desktop_clock', 'information', 'media'],
+    countdown_end_behavior: ['hold', 'desktop_clock', 'standard'],
+    information_layout: ['main-aside', 'columns', 'single'],
+    information_dynamic_mode: ['smart','static'], information_priority_profile: ['balanced','schedule-first','tasks-first'],
+    image_default_fit: ['contain', 'cover'], whiteboard_smoothing: ['low-latency', 'standard', 'smooth']
+  };
+  const legacyMode = input.mode === 'standby';
   for (const [key, allowed] of Object.entries(enums)) {
     if (input[key] === undefined) continue;
+    if (key === 'mode' && legacyMode) { next.mode = 'desktop_clock'; continue; }
+    if (key === 'empty_strategy' && input[key] === 'standby') { next.empty_strategy = 'latest'; continue; }
+    if (key === 'countdown_end_behavior' && input[key] === 'standby') { next.countdown_end_behavior = 'desktop_clock'; continue; }
+    if (key === 'timer_previous_mode' && input[key] === 'standby') { next.timer_previous_mode = 'desktop_clock'; continue; }
     if (!allowed.includes(input[key])) error(400, `大屏设置 ${key} 无效。`);
     next[key] = input[key];
   }
-  const numbers = { title_size: [40, 88], body_size: [20, 54], line_height: [1.3, 2.2], library_width: [18, 34], page_interval: [5, 180] };
+  const numbers = {
+    title_size: [40, 88], body_size: [20, 54], line_height: [1.3, 2.2], library_width: [18, 34], page_interval: [5, 180], switch_interval: [5, 3600],
+    desktop_clock_size: [80, 400], desktop_clock_weight: [200, 900], desktop_clock_opacity: [.25, 1], desktop_clock_letter_spacing: [-.15, .2], desktop_clock_shadow: [0, 1],
+    desktop_clock_date_size: [12,72], desktop_clock_date_weight: [200,900], desktop_clock_weekday_size: [12,72], desktop_clock_weekday_weight: [200,900],
+    desktop_clock_dot_size: [1, 18], desktop_clock_dot_gap: [1, 14], desktop_clock_digit_brightness: [.2, 1], desktop_clock_seven_glow: [0, 1], desktop_clock_seven_off_segments: [0, .5],
+    desktop_clock_flip_speed: [.1, 1.2], desktop_clock_outline_width: [1, 8], desktop_clock_pixel_size: [2, 14], desktop_clock_particle_size: [1, 8], desktop_clock_particle_density: [.1, 1], desktop_clock_particle_speed: [.2, 3], desktop_clock_brightness: [.1,1],
+    countdown_duration_seconds: [30, 86400], countdown_remaining_seconds: [0, 86400],
+    timer_elapsed_seconds: [0, 86400], timer_focus_seconds: [60, 10800], timer_break_seconds: [30, 3600],
+    timer_focus_cycles: [1, 12], timer_cycle_index: [1, 12], image_zoom_max: [2, 4], toolbar_auto_hide_seconds: [1, 30]
+  };
   for (const [key, [minimum, maximum]] of Object.entries(numbers)) {
     if (input[key] === undefined) continue;
     const value = Number(input[key]);
     if (!Number.isFinite(value) || value < minimum || value > maximum) error(400, `大屏设置 ${key} 超出范围。`);
-    next[key] = key === 'line_height' ? Math.round(value * 100) / 100 : Math.round(value);
+    const decimalKeys = new Set([
+      'line_height','desktop_clock_opacity','desktop_clock_letter_spacing','desktop_clock_shadow','desktop_clock_digit_brightness','desktop_clock_seven_glow',
+      'desktop_clock_seven_off_segments','desktop_clock_flip_speed','desktop_clock_particle_density','desktop_clock_particle_speed','desktop_clock_brightness','image_zoom_max'
+    ]);
+    next[key] = decimalKeys.has(key) ? Math.round(value * 100) / 100 : Math.round(value);
   }
-  for (const key of ['library_visible', 'show_brand', 'show_clock', 'hide_header_in_immersive', 'auto_standby', 'wake_on_publish', 'auto_page_turn']) {
+  for (const key of [
+    'library_visible', 'show_brand', 'show_clock', 'hide_header_in_immersive', 'wake_on_publish', 'auto_page_turn', 'black_screen', 'frozen', 'auto_play', 'loop_playback',
+    'desktop_clock_hour12','desktop_clock_seconds','desktop_clock_ampm','desktop_clock_date','desktop_clock_weekday','desktop_clock_flip_animation','desktop_clock_number_particles','desktop_clock_background_particles',
+    'information_clock', 'information_today', 'information_latest', 'information_show_courses', 'information_show_tasks', 'information_show_announcements', 'information_show_events', 'local_controls_enabled', 'image_zoom_enabled',
+    'image_double_tap_zoom', 'whiteboard_stylus_priority', 'whiteboard_finger_writing', 'toolbar_fixed_visible'
+  ]) {
     if (input[key] === undefined) continue;
     if (typeof input[key] !== 'boolean') error(400, `大屏设置 ${key} 必须为布尔值。`);
     next[key] = input[key];
+  }
+  // Automatic carousel is intentionally cyclic: callers can enable or pause playback,
+  // but reaching the last eligible item never turns the carousel into a one-shot queue.
+  next.loop_playback = true;
+  for (const key of ['desktop_clock_color','desktop_clock_background','desktop_clock_date_color','desktop_clock_weekday_color']) {
+    if (input[key] === undefined) continue;
+    if (typeof input[key] !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(input[key])) error(400, `大屏设置 ${key} 必须是有效的十六进制颜色。`);
+    next[key] = input[key].toUpperCase();
+  }
+  if (input.countdown_title !== undefined) {
+    if (typeof input.countdown_title !== 'string' || input.countdown_title.length > 120) error(400, '倒计时标题不能超过 120 个字符。');
+    next.countdown_title = input.countdown_title;
+  }
+  if (input.timer_title !== undefined) {
+    if (typeof input.timer_title !== 'string' || input.timer_title.length > 120) error(400, '计时标题不能超过 120 个字符。');
+    next.timer_title = input.timer_title.trim();
+  }
+  if (input.timer_started_at !== undefined) {
+    if (input.timer_started_at !== '' && (typeof input.timer_started_at !== 'string' || !Number.isFinite(Date.parse(input.timer_started_at)))) error(400, '计时开始时间无效。');
+    next.timer_started_at = input.timer_started_at;
+  }
+  for (const key of ['countdown_target_at', 'countdown_end_at']) {
+    if (input[key] === undefined) continue;
+    const value = input[key];
+    if (value !== '' && (typeof value !== 'string' || !Number.isFinite(Date.parse(value)))) error(400, `大屏设置 ${key} 必须是有效的时间。`);
+    next[key] = value;
+  }
+  if (input.time_zone !== undefined) {
+    try { new Intl.DateTimeFormat('zh-CN', { timeZone: input.time_zone }).format(); }
+    catch { error(400, '大屏时区无效。'); }
+    next.time_zone = input.time_zone;
+  }
+  if (input.active_plan_id !== undefined) {
+    if (typeof input.active_plan_id !== 'string' || input.active_plan_id.length > 40) error(400, '当前展示计划标识无效。');
+    next.active_plan_id = input.active_plan_id;
+  }
+  if(input.active_plan_updated_at!==undefined){if(typeof input.active_plan_updated_at!=='string'||input.active_plan_updated_at.length>40)error(400,'计划更新时间无效。');next.active_plan_updated_at=input.active_plan_updated_at;}
+  if (input.plan_base_settings !== undefined) {
+    if (input.plan_base_settings !== null && (!input.plan_base_settings || typeof input.plan_base_settings !== 'object' || Array.isArray(input.plan_base_settings))) error(400, '计划恢复配置无效。');
+    next.plan_base_settings = input.plan_base_settings;
+  }
+  if (input.information_layout_config !== undefined) {
+    const layout=input.information_layout_config;
+    if(layout===null) next.information_layout_config=null;
+    else {
+      if(!layout||typeof layout!=='object'||Array.isArray(layout))error(400,'设备综合信息布局无效。');
+      if(typeof layout.name!=='string'||!layout.name.trim()||layout.name.length>120)error(400,'设备布局名称无效。');
+      const widgets=validateInformationWidgets(layout.widgets||[]);
+      next.information_layout_config={id:String(layout.id||'custom').slice(0,80),name:layout.name.trim(),preset:['main-aside','columns','single','custom'].includes(layout.preset)?layout.preset:'custom',revision:Math.max(1,Math.round(Number(layout.revision)||1)),widgets,updated_at:typeof layout.updated_at==='string'?layout.updated_at:timestamp()};
+    }
+  }
+  const layoutsInput = input.desktop_clock_layouts === undefined ? current.desktop_clock_layouts : input.desktop_clock_layouts;
+  let layouts = validateDesktopClockLayouts(layoutsInput, next);
+  if (!layouts.length) layouts = [{ id:'default', name:'日常布局', config:Object.fromEntries(DESKTOP_CLOCK_CONFIG_KEYS.map(key=>[key,next[key]])),
+    wallpaper:{ id:'',carousel:[],fit:'cover',focus_x:50,focus_y:50,scale:100,brightness:1,blur:0,overlay_color:'#000000',overlay:0,interval_seconds:60,transition:'fade' }, widgets:[], updated_at:timestamp() }];
+  const requestedActiveLayout = typeof input.desktop_clock_active_layout_id === 'string' ? input.desktop_clock_active_layout_id : (current.desktop_clock_active_layout_id || layouts[0].id);
+  const activeLayoutId = layouts.some(layout => layout.id === requestedActiveLayout) ? requestedActiveLayout : layouts[0].id;
+  const activeLayout = layouts.find(layout => layout.id === activeLayoutId);
+  const selectingSavedLayout = activeLayoutId !== (current.desktop_clock_active_layout_id || '');
+  if (selectingSavedLayout && activeLayout?.config) for (const key of DESKTOP_CLOCK_CONFIG_KEYS) if (activeLayout.config[key] !== undefined) next[key] = activeLayout.config[key];
+  const activeClockConfig = Object.fromEntries(DESKTOP_CLOCK_CONFIG_KEYS.map(key => [key,next[key]]));
+  layouts = layouts.map(layout => layout.id === activeLayoutId ? { ...layout, config:activeClockConfig, updated_at:timestamp() } : layout);
+  next.desktop_clock_layouts = layouts;
+  next.desktop_clock_active_layout_id = activeLayoutId;
+  next.desktop_clock_version = 1;
+  if (input.desktop_clock_custom_font_id !== undefined) {
+    if (typeof input.desktop_clock_custom_font_id !== 'string' || (input.desktop_clock_custom_font_id && !/^[A-Za-z0-9_-]{16,80}$/.test(input.desktop_clock_custom_font_id))) error(400,'自定义字体资源标识无效。');
+    next.desktop_clock_custom_font_id = input.desktop_clock_custom_font_id;
   }
   return next;
 }
 
 function decodeDisplaySettings(raw) {
-  try { return validateDisplaySettings(JSON.parse(raw || '{}')); }
+  try {
+    const saved = JSON.parse(raw || '{}');
+    if (saved.mode === 'standby') saved.mode = 'desktop_clock';
+    if (saved.mode === 'custom_information' || saved.mode === 'information_custom') saved.mode = 'information';
+    if (saved.empty_strategy === 'standby') saved.empty_strategy = 'latest';
+    if (saved.countdown_end_behavior === 'standby') saved.countdown_end_behavior = 'desktop_clock';
+    if (saved.timer_previous_mode === 'standby') saved.timer_previous_mode = 'desktop_clock';
+    if (CLOCK_STYLES.has(saved.standby_clock_style) && (!saved.desktop_clock_style || (saved.desktop_clock_style === 'digital' && saved.standby_clock_style !== 'digital'))) saved.desktop_clock_style = saved.standby_clock_style;
+    if (saved.desktop_clock_hour12 === undefined && saved.standby_clock_hour12 !== undefined) saved.desktop_clock_hour12 = saved.standby_clock_hour12 === true || saved.standby_clock_hour12 === 1 || saved.standby_clock_hour12 === 'true';
+    if (saved.desktop_clock_weekday === undefined && saved.standby_clock_weekday !== undefined) saved.desktop_clock_weekday = saved.standby_clock_weekday === true || saved.standby_clock_weekday === 1 || saved.standby_clock_weekday === 'true';
+    delete saved.auto_standby; delete saved.standby_clock_style; delete saved.standby_clock_hour12; delete saved.standby_clock_weekday;
+    if (!Array.isArray(saved.desktop_clock_layouts) || !saved.desktop_clock_layouts.length) {
+      const config = Object.fromEntries(DESKTOP_CLOCK_CONFIG_KEYS.map(key=>[key, saved[key] ?? DEFAULT_DISPLAY_SETTINGS[key]]));
+      saved.desktop_clock_layouts = [{ id:'default',name:'日常布局',config,wallpaper:{id:'',carousel:[],fit:'cover',focus_x:50,focus_y:50,scale:100,brightness:1,blur:0,overlay_color:'#000000',overlay:0,interval_seconds:60,transition:'fade'},widgets:[],updated_at:timestamp() }];
+      saved.desktop_clock_active_layout_id = 'default';
+    }
+    return validateDisplaySettings(saved);
+  }
   catch { return { ...DEFAULT_DISPLAY_SETTINGS }; }
 }
 
@@ -295,6 +705,529 @@ async function readDisplayState(db) {
   return shapeDisplayState(await first(db, 'SELECT * FROM display_state WHERE id=1'));
 }
 
+function parseStoredJson(value, fallback) {
+  try { return JSON.parse(value || ''); } catch { return fallback; }
+}
+
+async function readDeviceDisplayState(db, terminalId, baseState = null) {
+  const base = baseState || await readDisplayState(db);
+  if (!terminalId) return base;
+  const row = await first(db, `SELECT settings_json,config_revision,control_source,current_entry_id,current_page,control_revision,updated_at
+    FROM display_device_states WHERE terminal_id=?`, terminalId);
+  if (!row) return { ...base, target_terminal_id: terminalId, device_override: false };
+  return {
+    ...base,
+    settings: decodeDisplaySettings(row.settings_json),
+    config_revision: Number(row.config_revision || 0),
+    control: {
+      source: row.control_source === 'queue' ? 'queue' : 'history',
+      entry_id: row.current_entry_id == null ? null : Number(row.current_entry_id),
+      page: Math.max(1, Number(row.current_page || 1)),
+      revision: Number(row.control_revision || 0)
+    },
+    updated_at: row.updated_at || null,
+    target_terminal_id: terminalId,
+    device_override: true
+  };
+}
+
+async function selectedDisplayTargetId(request, rootDb, classId) {
+  const targetId = request.headers.get('X-ClassNote-Target-Terminal') || '';
+  if (!targetId) return null;
+  if (!/^[A-Za-z0-9_-]{16,80}$/.test(targetId)) error(400, '目标大屏标识无效。');
+  const device = await first(rootDb, "SELECT terminal_id FROM class_devices WHERE terminal_id=? AND class_id=? AND status='bound'", targetId, classId);
+  if (!device) error(409, '所选大屏已解除绑定或不属于当前班级，请重新选择设备。');
+  return targetId;
+}
+
+function localCalendarParts(date, timeZone) {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(date);
+  const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+  return { date: `${values.year}-${values.month}-${values.day}`, time: `${values.hour}:${values.minute}`, weekday: ({ Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 })[values.weekday] || 1 };
+}
+
+async function applyCurrentDisplayPlan(db, initialState = null, terminalId = null) {
+  let state = initialState || (terminalId ? await readDeviceDisplayState(db, terminalId) : await readDisplayState(db));
+  const zone = state.settings.time_zone || 'Asia/Shanghai';
+  let local;
+  try { local = localCalendarParts(new Date(), zone); } catch { local = localCalendarParts(new Date(), 'UTC'); }
+  const plans = await all(db, 'SELECT id,name,weekdays_json,plan_date,start_time,end_time,priority,settings_json,updated_at FROM display_plans WHERE enabled=1 ORDER BY priority DESC,id');
+  const matches = plans.filter(plan => {
+    if (plan.plan_date) return plan.plan_date === local.date && plan.start_time <= local.time && local.time < plan.end_time;
+    return parseStoredJson(plan.weekdays_json, []).includes(local.weekday) && plan.start_time <= local.time && local.time < plan.end_time;
+  }).sort((a,b)=>Number(b.priority)-Number(a.priority)||Number(Boolean(b.plan_date))-Number(Boolean(a.plan_date))||Number(a.id)-Number(b.id));
+  const active = matches[0] || null;
+  const activeId = active ? String(active.id) : '';
+  if (activeId === state.settings.active_plan_id && (!active || active.updated_at === state.settings.active_plan_updated_at)) return { ...state, active_plan: active ? { id: Number(active.id), name: active.name } : null, plan_conflicts: matches.slice(1).map(row => ({ id: Number(row.id), name: row.name })) };
+  let base = state.settings.plan_base_settings || null;
+  let next;
+  if (active) {
+    if (!state.settings.active_plan_id) {
+      base = { ...state.settings, active_plan_id: '', active_plan_updated_at:'', plan_base_settings: null };
+    }
+    const requested = parseStoredJson(active.settings_json, {});
+    next = validateDisplaySettings({ ...base, ...requested, active_plan_id: activeId, active_plan_updated_at:active.updated_at||'', plan_base_settings: base }, base || state.settings);
+  } else if (state.settings.active_plan_id && base) {
+    next = validateDisplaySettings({ ...base, active_plan_id: '', active_plan_updated_at:'', plan_base_settings: null }, state.settings);
+  } else {
+    return { ...state, active_plan: null, plan_conflicts: matches.slice(1).map(row => ({ id: Number(row.id), name: row.name })) };
+  }
+  await saveDisplaySettingsCommand(db, state, next, 'settings', terminalId);
+  state = terminalId ? await readDeviceDisplayState(db, terminalId) : await readDisplayState(db);
+  return { ...state, active_plan: active ? { id: Number(active.id), name: active.name } : null, plan_conflicts: matches.slice(1).map(row => ({ id: Number(row.id), name: row.name })) };
+}
+
+function validateInformationWidgets(widgets) {
+  if (!Array.isArray(widgets) || widgets.length > 24) error(400, '布局最多支持 24 个小组件。');
+  const ids = new Set();
+  return widgets.map((widget, index) => {
+    if (!widget || typeof widget !== 'object' || !WIDGET_TYPES.has(widget.type)) error(400, `第 ${index + 1} 个小组件类型无效。`);
+    const id = typeof widget.id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(widget.id) ? widget.id : `widget_${index + 1}`;
+    if (ids.has(id)) error(400, '小组件标识不能重复。'); ids.add(id);
+    const percentGeometry = widget.geometry_unit === 'percent';
+    let x = Number(widget.x ?? 0), y = Number(widget.y ?? index), w = Number(widget.w ?? 4), h = Number(widget.h ?? 2);
+    if (percentGeometry) {
+      if (![x,y,w,h].every(Number.isFinite) || x < 0 || y < 0 || w < 3 || h < 3 || x > 97 || y > 97 || x + w > 100.001 || y + h > 100.001) error(400, '小组件百分比位置或尺寸无效。');
+      x=Math.round(x*100)/100;y=Math.round(y*100)/100;w=Math.round(w*100)/100;h=Math.round(h*100)/100;
+    } else {
+      if (![x,y,w,h].every(Number.isInteger) || x < 0 || x > 11 || y < 0 || y > 23 || w < 1 || w > 12 || h < 1 || h > 8 || x + w > 12) error(400, '小组件网格位置或尺寸无效。');
+      // Convert the former 12×24 layout to normalized canvas geometry. Existing layouts
+      // retain their exact relative placement while new edits can be freely positioned.
+      x=Math.round((x/12)*10000)/100; y=Math.round((y/24)*10000)/100;
+      w=Math.round((w/12)*10000)/100; h=Math.round((h/24)*10000)/100;
+    }
+    const settings = widget.settings && typeof widget.settings === 'object' && !Array.isArray(widget.settings) ? widget.settings : {};
+    if (widget.type === 'course' && settings.view !== undefined && !['today','current','next','timeline','week'].includes(settings.view)) error(400, '课程表组件展示方式无效。');
+    if (widget.type === 'latest') {
+      if (settings.auto_play !== undefined && typeof settings.auto_play !== 'boolean') error(400, '历史知识点轮播状态无效。');
+      if (settings.rotate_interval_seconds !== undefined) {
+        const interval = Number(settings.rotate_interval_seconds);
+        if (!Number.isFinite(interval) || interval < 5 || interval > 3600) error(400, '历史知识点轮播间隔需为 5 至 3600 秒。');
+        settings.rotate_interval_seconds = Math.round(interval);
+      }
+      settings.auto_play = settings.auto_play === true;
+    }
+    if (widget.type === 'text' && (typeof settings.text !== 'string' || settings.text.length > 1000)) error(400, '文字小组件内容最多 1000 个字符。');
+    if (widget.type === 'image' && (typeof settings.url !== 'string' || !/^\/api\/media\/image\/[A-Za-z0-9_-]{20,80}$/.test(settings.url))) error(400, '图片小组件需要已上传的图片资源。');
+    if (widget.type === 'qr' && (typeof settings.value !== 'string' || !settings.value.trim() || settings.value.length > 2048)) error(400, '二维码内容不能为空且不能超过 2048 个字符。');
+    if (widget.type === 'weather') {
+      if (settings.latitude === undefined || settings.latitude === null || String(settings.latitude).trim() === '' ||
+          settings.longitude === undefined || settings.longitude === null || String(settings.longitude).trim() === '') {
+        error(400, '天气小组件需要填写学校所在地的纬度和经度。');
+      }
+      const latitude = Number(settings.latitude), longitude = Number(settings.longitude);
+      if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90 || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) error(400, '天气小组件需要有效的经纬度。');
+      settings.latitude = latitude; settings.longitude = longitude;
+    }
+    const resizeMode=['fixed','adaptive','smart'].includes(widget.resize_mode)?widget.resize_mode:'fixed';
+    const styleInput=widget.style_config&&typeof widget.style_config==='object'&&!Array.isArray(widget.style_config)?widget.style_config:{};
+    const style_config={};
+    if(typeof styleInput.background==='string'&&/^#[0-9a-fA-F]{6}$/.test(styleInput.background))style_config.background=styleInput.background.toUpperCase();
+    if(typeof styleInput.color==='string'&&/^#[0-9a-fA-F]{6}$/.test(styleInput.color))style_config.color=styleInput.color.toUpperCase();
+    if(Number.isFinite(Number(styleInput.font_size)))style_config.font_size=Math.max(12,Math.min(96,Number(styleInput.font_size)));
+    if(['left','center','right'].includes(styleInput.align))style_config.align=styleInput.align;
+    if(typeof styleInput.show_background==='boolean')style_config.show_background=styleInput.show_background;
+    return { id, type: widget.type, geometry_unit:'percent', x, y, w, h, z_index:Math.max(0,Math.min(999,Math.round(Number(widget.z_index)||0))), visible:widget.visible!==false, locked:widget.locked===true, resize_mode:resizeMode, title: String(widget.title || '').slice(0, 80), settings, style_config };
+  });
+}
+
+function validatePlan(input, current = null) {
+  const name = input?.name ?? current?.name;
+  if (typeof name !== 'string' || !name.trim() || name.length > 120) error(400, '计划名称为必填项，最多 120 个字符。');
+  const start = input?.start_time ?? current?.start_time;
+  const end = input?.end_time ?? current?.end_time;
+  if (!validClockTime(start) || !validClockTime(end) || start >= end) error(400, '计划时段无效，结束时间必须晚于开始时间。');
+  const planDate = input?.plan_date ?? current?.plan_date ?? '';
+  if (planDate && !isValidDate(planDate)) error(400, '计划日期无效。');
+  let weekdays = input?.weekdays ?? parseStoredJson(current?.weekdays_json, []);
+  if (!Array.isArray(weekdays) || weekdays.some(day => !Number.isInteger(day) || day < 1 || day > 7)) error(400, '计划星期需为 1 至 7。');
+  weekdays = [...new Set(weekdays)].sort((a,b) => a-b);
+  if (!planDate && !weekdays.length) error(400, '请选择计划星期或指定日期。');
+  const priority = Number(input?.priority ?? current?.priority ?? 0);
+  if (!Number.isInteger(priority) || priority < -100 || priority > 100) error(400, '计划优先级需在 -100 至 100 之间。');
+  const enabled = input?.enabled ?? (current ? Number(current.enabled) === 1 : true);
+  if (typeof enabled !== 'boolean') error(400, '计划开关值无效。');
+  const rawSettings = input?.settings ?? parseStoredJson(current?.settings_json, {});
+  if (!rawSettings || typeof rawSettings !== 'object' || Array.isArray(rawSettings)) error(400, '计划展示设置无效。');
+  const settings = validateDisplaySettings(rawSettings);
+  return { name: name.trim(), start_time: start, end_time: end, plan_date: planDate, weekdays, priority, enabled, settings };
+}
+
+function validateScenario(input, current = null) {
+  const name = input?.name ?? current?.name;
+  if (typeof name !== 'string' || !name.trim() || name.length > 120) error(400, '场景名称为必填项，最多 120 个字符。');
+  const icon = input?.icon ?? current?.icon ?? 'monitor-play';
+  if (typeof icon !== 'string' || !/^[a-z0-9-]{1,40}$/.test(icon)) error(400, '场景图标无效。');
+  const raw = input?.settings ?? parseStoredJson(current?.settings_json, {});
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) error(400, '场景设置无效。');
+  const settings = validateDisplaySettings(raw);
+  return { name: name.trim(), icon, settings };
+}
+
+function validateWhiteboardStroke(input) {
+  if (!input || typeof input !== 'object') error(400, '白板笔迹无效。');
+  const tool = input.tool;
+  if (!['pen','ballpoint','pencil','brush','marker','eraser','line','arrow','rect','ellipse','ruler','triangle','protractor','compass','axes','text'].includes(tool)) error(400, '白板工具无效。');
+  const color = typeof input.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(input.color) ? input.color.toUpperCase() : '#FFFFFF';
+  const width = Number(input.width ?? 4);
+  if (!Number.isFinite(width) || width < 1 || width > 32) error(400, '白板笔迹粗细无效。');
+  const points = input.points;
+  if (!Array.isArray(points) || points.length < 1 || points.length > 2000 || points.some(point => !point || !Number.isFinite(Number(point.x)) || !Number.isFinite(Number(point.y)) || Number(point.x) < 0 || Number(point.x) > 1 || Number(point.y) < 0 || Number(point.y) > 1 || (point.p != null && (!Number.isFinite(Number(point.p)) || Number(point.p) < 0 || Number(point.p) > 1)))) error(400, '白板坐标无效。');
+  const text = typeof input.text === 'string' ? input.text.slice(0, 200) : '';
+  if (tool === 'text' && !text.trim()) error(400, '文字笔迹内容不能为空。');
+  return { id: randomToken(12), tool, color, width, points: points.map(point => ({ x: Math.round(Number(point.x) * 10000) / 10000, y: Math.round(Number(point.y) * 10000) / 10000, ...(point.p == null ? {} : { p: Math.round(Number(point.p) * 1000) / 1000 }) })), text, created_at: timestamp() };
+}
+
+function normalizeWhiteboardDocument(input) {
+  const source = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const sourcePages = Array.isArray(source.pages) ? source.pages.slice(0, 50) : [];
+  const pages = sourcePages.map((page, index) => ({
+    id: typeof page?.id === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(page.id) ? page.id : `page_${index + 1}`,
+    name: typeof page?.name === 'string' ? page.name.slice(0, 80) : `第 ${index + 1} 页`,
+    background: ['white','warm','gray','green','graphite','blue','grid','lined','dot','custom'].includes(page?.background) ? page.background : 'white',
+    background_color: typeof page?.background_color === 'string' && /^#[0-9a-fA-F]{6}$/.test(page.background_color) ? page.background_color.toUpperCase() : '#FFFFFF',
+    strokes: Array.isArray(page?.strokes) ? page.strokes.slice(-1500) : [],
+    redo: Array.isArray(page?.redo) ? page.redo.slice(-1500) : [],
+    clear_backup: Array.isArray(page?.clear_backup) ? page.clear_backup.slice(-1500) : [],
+    clear_redo: page?.clear_redo === true
+  }));
+  if (!pages.length) pages.push({
+    id: 'page_1', name: '第 1 页', background: 'white',
+    strokes: Array.isArray(source.strokes) ? source.strokes.slice(-1500) : [],
+    redo: Array.isArray(source.redo) ? source.redo.slice(-1500) : [], clear_backup: [], clear_redo: false
+  });
+  const ids = new Set();
+  for (const page of pages) {
+    if (ids.has(page.id)) page.id = `page_${randomToken(6)}`;
+    ids.add(page.id);
+  }
+  const active = pages.find(page => page.id === source.active_page_id) || pages[0];
+  return {
+    id: typeof source.id === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(source.id) ? source.id : `board_${randomToken(8)}`,
+    name: typeof source.name === 'string' ? source.name.slice(0, 80) : '课堂白板',
+    mode: source.mode === 'annotation' ? 'annotation' : 'board',
+    pages,
+    active_page_id: active.id,
+    annotations: Array.isArray(source.annotations) ? source.annotations.slice(-200) : [],
+    operation_ids: Array.isArray(source.operation_ids) ? source.operation_ids.filter(id => typeof id === 'string').slice(-200) : [],
+    // Keep the original single-canvas fields available for older clients and backups.
+    strokes: active.strokes,
+    redo: active.redo
+  };
+}
+
+function whiteboardActivePage(document) {
+  return document.pages.find(page => page.id === document.active_page_id) || document.pages[0];
+}
+
+function validateWhiteboardPageId(value, document) {
+  const id = String(value || '');
+  const page = document.pages.find(item => item.id === id);
+  if (!page) error(404, '白板页面不存在。');
+  return page;
+}
+
+function applyWhiteboardOperation(document, body) {
+  const page = whiteboardActivePage(document);
+  if (body.action === 'push') {
+    page.strokes.push(validateWhiteboardStroke(body.stroke));
+    if (page.strokes.length > 1500) page.strokes = page.strokes.slice(-1500);
+    page.redo = []; page.clear_redo = false;
+  } else if (body.action === 'undo') {
+    if (page.strokes.length) { const item = page.strokes.pop(); page.redo.push(item); }
+    else if (page.clear_backup.length) { page.strokes = page.clear_backup; page.clear_backup = []; page.redo = []; page.clear_redo = true; }
+  } else if (body.action === 'redo') {
+    if (page.clear_redo) { page.clear_backup = page.strokes.slice(-1500); page.strokes = []; page.redo = []; page.clear_redo = false; }
+    else { const item = page.redo.pop(); if (item) page.strokes.push(item); }
+  } else if (body.action === 'clear') {
+    if (body.confirm !== true) error(400, '清空白板需要明确确认。');
+    page.clear_backup = page.strokes.slice(-1500); page.clear_redo = false;
+    page.strokes = []; page.redo = [];
+  } else if (body.action === 'page_create' || body.action === 'page_duplicate') {
+    if (document.pages.length >= 50) error(409, '一个白板最多支持 50 页。');
+    const copy = body.action === 'page_duplicate';
+    const created = { id: `page_${randomToken(10)}`, name: `第 ${document.pages.length + 1} 页`, background: page.background, background_color:page.background_color,
+      strokes: copy ? structuredClone(page.strokes) : [], redo: [], clear_backup: [], clear_redo: false };
+    const index = document.pages.findIndex(item => item.id === page.id);
+    document.pages.splice(index + 1, 0, created); document.active_page_id = created.id;
+  } else if (body.action === 'page_select') {
+    document.active_page_id = validateWhiteboardPageId(body.page_id, document).id;
+  } else if (body.action === 'page_delete') {
+    const target = validateWhiteboardPageId(body.page_id, document);
+    if (document.pages.length === 1) error(409, '白板至少保留一页。');
+    if (target.strokes.length && body.confirm !== true) error(400, '该页包含笔迹，删除前需要确认。');
+    document.pages = document.pages.filter(item => item.id !== target.id);
+    if (document.active_page_id === target.id) document.active_page_id = document.pages[Math.max(0, document.pages.length - 1)].id;
+  } else if (body.action === 'page_reorder') {
+    if (!Array.isArray(body.page_ids) || body.page_ids.length !== document.pages.length || new Set(body.page_ids).size !== document.pages.length || body.page_ids.some(id => !document.pages.some(item => item.id === id))) error(400, '页面顺序无效。');
+    document.pages = body.page_ids.map(id => document.pages.find(item => item.id === id));
+  } else if (body.action === 'page_rename') {
+    const title = typeof body.name === 'string' ? body.name.trim() : '';
+    if (!title || title.length > 80) error(400, '页面名称需为 1 至 80 个字符。');
+    validateWhiteboardPageId(body.page_id || document.active_page_id, document).name = title;
+  } else if (body.action === 'background') {
+    const background = String(body.background || '');
+    if (!['white','warm','gray','green','graphite','blue','grid','lined','dot','custom'].includes(background)) error(400, '白板背景无效。');
+    const page=validateWhiteboardPageId(body.page_id || document.active_page_id, document);page.background=background;
+    if(body.background_color!==undefined){if(typeof body.background_color!=='string'||!/^#[0-9a-fA-F]{6}$/.test(body.background_color))error(400,'自定义白板颜色无效。');page.background_color=body.background_color.toUpperCase();}
+  } else if (body.action === 'rename') {
+    const title = typeof body.name === 'string' ? body.name.trim() : '';
+    if (!title || title.length > 80) error(400, '白板名称需为 1 至 80 个字符。');
+    document.name = title;
+  } else if (body.action === 'set_mode') {
+    if (!['board','annotation'].includes(body.mode)) error(400, '白板模式无效。');
+    document.mode = body.mode;
+  } else if (body.action === 'annotation_push') {
+    const rawTarget = body.target && typeof body.target === 'object' ? body.target : {};
+    const entryId = rawTarget.entry_id == null ? null : validId(rawTarget.entry_id);
+    if (rawTarget.entry_id != null && !entryId) error(400, '批注知识点无效。');
+    const targetPage = Number(rawTarget.page || 1);
+    if (!Number.isSafeInteger(targetPage) || targetPage < 1 || targetPage > 1000) error(400, '批注页码无效。');
+    const mediaId = rawTarget.media_id == null ? '' : String(rawTarget.media_id);
+    if (mediaId && !/^[A-Za-z0-9_-]{20,80}$/.test(mediaId)) error(400, '批注媒体标识无效。');
+    const target = { entry_id: entryId, version: String(rawTarget.version || '').slice(0, 100), page: targetPage, media_id: mediaId };
+    const key = `${target.entry_id || ''}:${target.version}:${target.page}:${target.media_id}`;
+    let annotation = document.annotations.find(item => item.key === key);
+    if (!annotation) { annotation = { id: `annotation_${randomToken(8)}`, key, target, strokes: [] }; document.annotations.push(annotation); }
+    annotation.strokes.push(validateWhiteboardStroke(body.stroke));
+    if (annotation.strokes.length > 1000) annotation.strokes = annotation.strokes.slice(-1000);
+  } else if (body.action === 'annotation_undo' || body.action === 'annotation_clear') {
+    const key = typeof body.target_key === 'string' ? body.target_key.slice(0, 320) : '';
+    const annotation = document.annotations.find(item => item.key === key);
+    if (!annotation) return;
+    if (body.action === 'annotation_clear') {
+      if (body.confirm !== true) error(400, '清除批注需要明确确认。');
+      document.annotations = document.annotations.filter(item => item.key !== key);
+    } else annotation.strokes.pop();
+  } else {
+    error(400, '白板操作无效。');
+  }
+  const current = whiteboardActivePage(document);
+  document.strokes = current.strokes; document.redo = current.redo;
+  return document;
+}
+
+async function resolveDisplayTerminal(request, rootDb) {
+  const origin = request.headers.get('Origin');
+  if (origin && new URL(origin).host !== new URL(request.url).host) error(403, '大屏本地操作来源无效。');
+  const terminalId = request.headers.get('X-ClassNote-Terminal') || '';
+  const token = request.headers.get('X-ClassNote-Terminal-Token') || '';
+  if (!/^[A-Za-z0-9_-]{16,80}$/.test(terminalId)) error(401, '未识别已绑定的大屏终端。');
+  const binding = await first(rootDb, "SELECT class_id,status,credential_hash,terminal_name FROM class_devices WHERE terminal_id=?", terminalId);
+  if (!binding || binding.status !== 'bound') error(403, '该大屏尚未绑定到班级。');
+  if (binding.credential_hash && !safeEqual(binding.credential_hash, await sha256Hex(token))) error(403, '大屏终端凭证无效。');
+  return { terminalId, binding, db: classDb(rootDb, binding.class_id) };
+}
+
+function readWhiteboardOwnership(terminal) {
+  if (!terminal) return { state: 'DISCONNECTED', local_active: false, remote_active: false, last_seen: null };
+  const lastSeen = terminal.last_seen || null;
+  const age = lastSeen ? (Date.now() - Date.parse(lastSeen)) / 1000 : Number.POSITIVE_INFINITY;
+  const online = Number.isFinite(age) && age <= 30;
+  const interaction = parseStoredJson(terminal.interaction_state_json, {});
+  const localActive = online && interaction.whiteboard_local_active === true;
+  const remoteExpires = Date.parse(interaction.whiteboard_remote_expires_at || '');
+  const remoteActive = online && !localActive && typeof interaction.whiteboard_remote_session_id === 'string'
+    && interaction.whiteboard_remote_session_id.length >= 12 && Number.isFinite(remoteExpires) && remoteExpires > Date.now();
+  return {
+    state: !online ? 'DISCONNECTED' : localActive ? 'LOCAL_ACTIVE' : remoteActive ? 'REMOTE_ACTIVE' : 'IDLE',
+    local_active: localActive, remote_active: remoteActive, last_seen: lastSeen,
+    remote_session_id: remoteActive ? interaction.whiteboard_remote_session_id : null,
+    expires_at: remoteActive ? interaction.whiteboard_remote_expires_at : null
+  };
+}
+
+function scenarioDefaults() {
+  const now = timestamp();
+  return [
+    ['开始上课','monitor-play',{ mode:'standard', black_screen:false, frozen:false }],
+    ['开始考试','timer',{ mode:'countdown', timer_type:'countdown', countdown_mode:'duration', countdown_duration_seconds:2700, countdown_remaining_seconds:2700, countdown_status:'idle', countdown_end_at:'', countdown_title:'考试' }],
+    ['开始自习','book-open',{ mode:'desktop_clock', desktop_clock_style:'digital' }],
+    ['课间休息','clock-3',{ mode:'desktop_clock', desktop_clock_style:'digital' }],
+    ['午休模式','moon',{ mode:'desktop_clock', desktop_clock_effects:'static', desktop_clock_brightness:.5 }],
+    ['放学模式','monitor-off',{ mode:'desktop_clock', desktop_clock_effects:'static', desktop_clock_brightness:.2, desktop_clock_background:'#000000' }]
+  ].map(([name, icon, settings]) => ({ name, icon, settings, created_at: now, updated_at: now }));
+}
+
+async function informationLayout(db) {
+  const row = await first(db, 'SELECT id,name,preset,widgets_json,active,updated_at FROM information_layouts WHERE active=1 ORDER BY id DESC LIMIT 1');
+  return row ? { ...row, id: Number(row.id), active: Boolean(Number(row.active)), widgets: validateInformationWidgets(parseStoredJson(row.widgets_json, [])) } : null;
+}
+
+async function coursesForDate(db, date, weekday) {
+  const [weekly, overrides] = await Promise.all([
+    all(db, 'SELECT id,weekday,title,start_time,end_time,notes FROM class_schedule WHERE weekday=? ORDER BY start_time,id', weekday),
+    all(db, 'SELECT id,action,course_id,title,start_time,end_time,notes FROM class_schedule_specials WHERE schedule_date=? ORDER BY id', date)
+  ]);
+  const cancelled = new Set(overrides.filter(item => item.action === 'cancel').map(item => Number(item.course_id)));
+  const added = overrides.filter(item => item.action === 'add').map(item => ({
+    id: -Number(item.id), weekday, title: item.title, start_time: item.start_time, end_time: item.end_time, notes: item.notes, special: true
+  }));
+  return [...weekly.filter(item => !cancelled.has(Number(item.id))), ...added].sort((a,b) => a.start_time.localeCompare(b.start_time));
+}
+
+async function activeWeatherForLayout(layout) {
+  const weather = layout?.widgets?.find(widget => widget.type === 'weather');
+  if (!weather) return null;
+  const data = await fetchWeather(weather.settings.latitude, weather.settings.longitude);
+  return data ? { ...data, widget_id: weather.id } : null;
+}
+
+async function fetchWeather(latitude, longitude) {
+  const key = `${latitude.toFixed(3)},${longitude.toFixed(3)}`;
+  const cached = weatherCache.get(key);
+  if (cached && Date.now() - cached.at < 10 * 60 * 1000) return cached.data;
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 3500);
+    const response = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(latitude)}&longitude=${encodeURIComponent(longitude)}&current=temperature_2m,relative_humidity_2m,weather_code&timezone=auto`, { signal: controller.signal });
+    clearTimeout(timeout);
+    if (!response.ok) return null;
+    const data = await response.json();
+    const result = data.current && Number.isFinite(Number(data.current.temperature_2m)) ? { temperature: Number(data.current.temperature_2m), humidity: Number(data.current.relative_humidity_2m), code: Number(data.current.weather_code), updated_at: data.current.time } : null;
+    if (result) weatherCache.set(key, { at: Date.now(), data: result });
+    return result;
+  } catch { return cached?.data || null; }
+}
+
+function upsertDeviceDisplayState(db, terminalId, state, now) {
+  return db.prepare(`INSERT INTO display_device_states(terminal_id,settings_json,config_revision,control_source,current_entry_id,current_page,control_revision,updated_at)
+    VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(class_id,terminal_id) DO UPDATE SET settings_json=excluded.settings_json,
+      config_revision=excluded.config_revision,control_source=excluded.control_source,current_entry_id=excluded.current_entry_id,
+      current_page=excluded.current_page,control_revision=excluded.control_revision,updated_at=excluded.updated_at`)
+    .bind(terminalId, JSON.stringify(state.settings), Number(state.config_revision || 0), state.control?.source === 'queue' ? 'queue' : 'history',
+      state.control?.entry_id == null ? null : Number(state.control.entry_id), Math.max(1, Number(state.control?.page || 1)),
+      Number(state.control?.revision || 0), now);
+}
+
+async function saveDisplaySettingsCommand(db, previousState, settings, commandType = 'settings', requestedTerminalId = null, commandMeta = {}) {
+  const now = timestamp();
+  const revision = previousState.config_revision + 1;
+  const commandId = requestedTerminalId ? randomToken(24) : null;
+  // A missing target means this is a saved class default only. Never infer a
+  // physical screen from a global last-seen query: the caller must explicitly
+  // select a terminal before a remote command can be created.
+  const target = requestedTerminalId
+    ? await first(db, "SELECT terminal_id,last_seen,interaction_state_json FROM display_terminals WHERE terminal_id=? AND terminal_kind='screen'", requestedTerminalId)
+    : null;
+  if (requestedTerminalId) {
+    if (previousState.settings.mode === 'whiteboard' && settings.mode !== 'whiteboard') {
+      // Leaving the board is a presentation change, not a destructive board action.
+      // Keep the saved document intact and only release the active interaction lock.
+      if (target?.terminal_id) {
+        const interaction = parseStoredJson(target.interaction_state_json, {});
+        interaction.whiteboard_remote_session_id = '';
+        interaction.whiteboard_remote_expires_at = '';
+        interaction.whiteboard_state = 'IDLE';
+        interaction.whiteboard_local_active = false;
+        await run(db, 'UPDATE display_terminals SET interaction_state_json=? WHERE terminal_id=?', JSON.stringify(interaction), requestedTerminalId);
+      }
+    }
+    const deviceState = { ...previousState, settings, config_revision: revision, target_terminal_id: requestedTerminalId };
+    const statements = [
+      upsertDeviceDisplayState(db, requestedTerminalId, deviceState, now),
+      db.prepare(`UPDATE display_commands SET status='expired',error='被该设备较新的展示状态替代。'
+        WHERE target_terminal_id=? AND status IN ('pending','received')`).bind(requestedTerminalId),
+      db.prepare(`INSERT INTO display_commands(command_id,command_type,revision,target_terminal_id,payload,status,created_at)
+        VALUES(?,?,?,?,?,'pending',?)`).bind(commandId, commandType, revision, requestedTerminalId, JSON.stringify({ mode: settings.mode, target_terminal_id: requestedTerminalId, ...commandMeta }), now)
+    ];
+    await db.batch(statements);
+    return { command_id: commandId, command_type: commandType, revision, target_terminal_id: requestedTerminalId, status: 'pending', created_at: now };
+  }
+  const statements = [
+    db.prepare('UPDATE display_state SET settings=?,config_revision=?,updated_at=? WHERE id=1').bind(JSON.stringify(settings), revision, now),
+  ];
+  if (target?.terminal_id) statements.push(db.prepare(`UPDATE display_commands SET status='expired',error='被该设备较新的展示状态替代。'
+    WHERE target_terminal_id=? AND status IN ('pending','received')`).bind(target.terminal_id));
+  if (previousState.settings.mode === 'whiteboard' && settings.mode !== 'whiteboard') {
+    // Exiting whiteboard must never imply clearing its strokes. Clearing remains
+    // an explicit whiteboard action; this transition only releases the session.
+    if (target?.terminal_id) {
+      const interaction = parseStoredJson(target.interaction_state_json, {});
+      interaction.whiteboard_remote_session_id = '';
+      interaction.whiteboard_remote_expires_at = '';
+      interaction.whiteboard_state = 'IDLE';
+      interaction.whiteboard_local_active = false;
+      statements.push(db.prepare('UPDATE display_terminals SET interaction_state_json=? WHERE terminal_id=?').bind(JSON.stringify(interaction), target.terminal_id));
+    }
+  }
+  await db.batch(statements);
+  return { command_id: commandId, command_type: commandType, revision, target_terminal_id: target?.terminal_id || null, status: target?.terminal_id ? 'pending' : 'unassigned', created_at: now };
+}
+
+async function recordDisplayConfigHistory(db, actorSid, action, from, to, targetTerminalId = null) {
+  const now=timestamp();
+  const scopeSql = targetTerminalId ? 'target_terminal_id=?' : 'target_terminal_id IS NULL';
+  const scopeArgs = targetTerminalId ? [targetTerminalId] : [];
+  await run(db,`DELETE FROM display_config_history WHERE actor_sid=? AND is_undone=1 AND ${scopeSql}`,actorSid,...scopeArgs);
+  const last=await first(db,`SELECT id,created_at,action FROM display_config_history WHERE actor_sid=? AND ${scopeSql} ORDER BY id DESC LIMIT 1`,actorSid,...scopeArgs);
+  const recent=last&&last.action===action&&Date.now()-Date.parse(last.created_at)<3000;
+  if(recent)await run(db,'UPDATE display_config_history SET to_settings_json=?,created_at=?,is_undone=0 WHERE id=?',JSON.stringify(to),now,Number(last.id));
+  else await run(db,'INSERT INTO display_config_history(actor_sid,action,from_settings_json,to_settings_json,is_undone,created_at,target_terminal_id) VALUES(?,?,?,?,0,?,?)',actorSid,action,JSON.stringify(from),JSON.stringify(to),now,targetTerminalId);
+  await run(db,`DELETE FROM display_config_history WHERE actor_sid=? AND ${scopeSql} AND id NOT IN (SELECT id FROM display_config_history WHERE actor_sid=? AND ${scopeSql} ORDER BY id DESC LIMIT 100)`,actorSid,...scopeArgs,actorSid,...scopeArgs);
+}
+
+async function settleExpiredCountdown(db, terminalId = null) {
+  const globalRow = terminalId ? null : await first(db, 'SELECT * FROM display_state WHERE id=1');
+  if (!terminalId && !globalRow) return;
+  const state = terminalId ? await readDeviceDisplayState(db, terminalId) : shapeDisplayState(globalRow);
+  const settings = state.settings;
+  const end = Date.parse(settings.countdown_end_at || '');
+  if (settings.countdown_status !== 'running' || !Number.isFinite(end) || end > Date.now() || settings.timer_type === 'countup') return;
+  const nowMs = Date.now();
+  const persist = async (next, action) => {
+    if (terminalId) {
+      await saveDisplaySettingsCommand(db, state, next, 'countdown', terminalId);
+      await logAction(db, action, terminalId, { mode: next.mode, timer_phase: next.timer_phase || '', cycle: next.timer_cycle_index || 0 });
+      return true;
+    }
+    const revision = Number(globalRow.config_revision || 0) + 1;
+    const now = timestamp();
+    const update = await run(db, 'UPDATE display_state SET settings=?,config_revision=?,updated_at=? WHERE id=1 AND config_revision=?',
+      JSON.stringify(next), revision, now, Number(globalRow.config_revision || 0));
+    if (!Number(update.meta?.changes)) return false;
+    await logAction(db, action, null, { mode: next.mode, timer_phase: next.timer_phase || '', cycle: next.timer_cycle_index || 0 });
+    return true;
+  };
+  if (settings.timer_type === 'focus') {
+    const cycle = Math.max(1, Number(settings.timer_cycle_index) || 1);
+    const cycles = Math.max(1, Number(settings.timer_focus_cycles) || 1);
+    let next;
+    if (settings.timer_phase === 'focus' && cycle < cycles) {
+      const duration = Number(settings.timer_break_seconds) || 300;
+      next = { ...settings, timer_phase: 'break', countdown_duration_seconds: duration,
+        countdown_remaining_seconds: duration, countdown_end_at: new Date(nowMs + duration * 1000).toISOString() };
+    } else if (settings.timer_phase === 'break' && cycle < cycles) {
+      const nextCycle = cycle + 1;
+      const duration = Number(settings.timer_focus_seconds) || 1500;
+      next = { ...settings, timer_phase: 'focus', timer_cycle_index: nextCycle,
+        countdown_duration_seconds: duration, countdown_remaining_seconds: duration,
+        countdown_end_at: new Date(nowMs + duration * 1000).toISOString() };
+    } else {
+      next = { ...settings, timer_status: 'finished', countdown_status: 'finished',
+        countdown_remaining_seconds: 0, countdown_end_at: '', timer_started_at: '' };
+    }
+    if (next.timer_status === 'finished') {
+      const behavior = settings.countdown_end_behavior;
+      next.mode = behavior === 'desktop_clock' || behavior === 'standard' ? behavior : settings.mode;
+      await persist(next, 'display.timer.finished');
+    } else await persist(next, 'display.timer.phase');
+    return;
+  }
+  const behavior = settings.countdown_end_behavior;
+  const next = validateDisplaySettings({
+    ...settings,
+    mode: behavior === 'desktop_clock' || behavior === 'standard' ? behavior : settings.mode,
+    countdown_status: 'finished', timer_status: 'finished', timer_started_at: '', countdown_remaining_seconds: 0, countdown_end_at: ''
+  }, settings);
+  await persist(next, 'display.countdown.finished');
+}
+
+function boundedRevision(value, maximum) {
+  const revision = Number(value);
+  return Number.isSafeInteger(revision) && revision >= 0 ? Math.min(revision, maximum) : 0;
+}
+
 function searchParts(url) {
   const where = [];
   const values = [];
@@ -314,8 +1247,8 @@ function searchParts(url) {
     if (query.length > 300) error(400, '搜索内容不能超过 300 个字符。');
     const trimmed = query.trim();
     if (trimmed) {
-      where.push('(instr(lower(title),lower(?)) > 0 OR instr(lower(content),lower(?)) > 0)');
-      values.push(trimmed, trimmed);
+      where.push('(instr(lower(title),lower(?)) > 0 OR instr(lower(content),lower(?)) > 0 OR instr(lower(date),lower(?)) > 0)');
+      values.push(trimmed, trimmed, trimmed);
     }
   }
   return { where, values };
@@ -364,14 +1297,36 @@ async function duplicateForDate(db, date, exceptId = null) {
   return first(db, "SELECT id,date,title FROM knowledge_entries WHERE date=? AND status='published'", date);
 }
 
-async function addEntry(db, value, changeType = 'create', origin = 'native') {
+async function addEntry(db, value, changeType = 'create', origin = 'native', requestId = null) {
   const created = timestamp();
-  let result;
+  if (requestId) {
+    const existing = await first(db, 'SELECT id,date,title,content,source,created_at,updated_at,status FROM knowledge_entries WHERE client_request_id=?', requestId);
+    if (existing) {
+      if (existing.date !== value.date || existing.title !== value.title || existing.content !== value.content || existing.status !== 'published') {
+        error(409, '此发布请求编号已用于其他内容，请重新尝试发布。');
+      }
+      return existing;
+    }
+  }
   try {
-    result = await run(db, `INSERT INTO knowledge_entries(date,title,content,status,source,origin,created_at,updated_at)
-      VALUES(?,?,?,'published','Cici老师',?,?,?)`, value.date, value.title, value.content, origin, created, created);
+    const statements = [
+      db.prepare(`INSERT INTO knowledge_entries(date,title,content,status,source,origin,created_at,updated_at,client_request_id)
+        VALUES(?,?,?,'published','Cici老师',?,?,?,?)`).bind(value.date, value.title, value.content, origin, created, created, requestId),
+      db.prepare(`INSERT INTO knowledge_versions(entry_id,version_number,title,content,created_at,change_type)
+        SELECT id,1,?,?,?,? FROM knowledge_entries WHERE ${requestId ? 'client_request_id=?' : 'date=? AND status=\'published\''}`)
+        .bind(value.title, value.content, created, changeType, requestId || value.date),
+      db.prepare(`INSERT INTO system_logs(action,target,details,created_at)
+        SELECT 'entry.publish',CAST(id AS TEXT),?,? FROM knowledge_entries WHERE ${requestId ? 'client_request_id=?' : 'date=? AND status=\'published\''}`)
+        .bind(JSON.stringify({ date: value.date, title: value.title, request_id: requestId }), created, requestId || value.date)
+    ];
+    if (origin !== 'import') statements.push(db.prepare('DELETE FROM knowledge_drafts WHERE date=?').bind(value.date));
+    await db.batch(statements);
   } catch (cause) {
-    if (/UNIQUE constraint failed|idx_entries_published_date/i.test(String(cause.message))) {
+    if (/UNIQUE constraint failed|idx_entries_(published_date|client_request_id)|duplicate key value violates unique constraint/i.test(String(cause.message))) {
+      if (requestId) {
+        const existing = await first(db, 'SELECT id,date,title,content,source,created_at,updated_at,status FROM knowledge_entries WHERE client_request_id=?', requestId);
+        if (existing && existing.date === value.date && existing.title === value.title && existing.content === value.content && existing.status === 'published') return existing;
+      }
       const duplicate = await duplicateForDate(db, value.date);
       error(409, '该日期已有正式知识点，请打开原条目编辑。', {
         existing_entry: duplicate,
@@ -380,12 +1335,10 @@ async function addEntry(db, value, changeType = 'create', origin = 'native') {
     }
     throw cause;
   }
-  let id = Number(result?.meta?.last_row_id);
-  if (!Number.isSafeInteger(id) || id < 1) id = Number((await first(db, 'SELECT id FROM knowledge_entries WHERE date=? AND status=?', value.date, 'published'))?.id);
-  await run(db, 'INSERT INTO knowledge_versions(entry_id,version_number,title,content,created_at,change_type) VALUES(?,1,?,?,?,?)',
-    id, value.title, value.content, created, changeType);
-  await logAction(db, 'entry.publish', id, { date: value.date, title: value.title });
-  return first(db, 'SELECT id,date,title,content,source,created_at,updated_at FROM knowledge_entries WHERE id=?', id);
+  const entry = requestId
+    ? await first(db, 'SELECT id,date,title,content,source,created_at,updated_at FROM knowledge_entries WHERE client_request_id=?', requestId)
+    : await first(db, 'SELECT id,date,title,content,source,created_at,updated_at FROM knowledge_entries WHERE date=? AND status=?', value.date, 'published');
+  return entry;
 }
 
 async function publishDue(db) {
@@ -408,29 +1361,70 @@ async function publishDue(db) {
   }
 }
 
-async function createBackup(env, kind = 'manual') {
+async function createBackup(env, kind = 'manual', classId = 'default') {
   if (!env.BUCKET) error(503, '备份存储尚未连接。');
-  const db = getDb(env);
+  const rootDb = getDb(env);
+  const classInfo = await first(rootDb, 'SELECT class_id,name,class_code,status,created_at,updated_at FROM classes WHERE class_id=?', classId);
+  if (!classInfo) error(404, '找不到要备份的班级。');
+  const db = classDb(rootDb, classId);
+  const filename = `classnote-${classId}-${Date.now()}-${randomToken(8)}.json`;
+  const mediaAssets = await all(db, 'SELECT id,kind,filename,content_type,bytes,created_at,deleted_at,last_used_at FROM media_assets ORDER BY id');
+  const mediaPrefix = `media-backups/${filename.replace(/\.json$/,'')}/`;
+  for (const asset of mediaAssets) {
+    const object = await env.BUCKET.get(`media/${asset.kind}/${asset.id}`);
+    if (!object) error(503, `媒体备份失败：缺少资源 ${asset.filename || asset.id}。`);
+    await env.BUCKET.put(`${mediaPrefix}${asset.kind}/${asset.id}`, new Uint8Array(await object.arrayBuffer()), {
+      httpMetadata: { contentType: asset.content_type || object.httpMetadata?.contentType || 'application/octet-stream' }, customMetadata: { source_id: asset.id }
+    });
+  }
   const snapshot = {
     format: 'classnote-d1-backup-v1',
     created_at: timestamp(),
     kind,
+    class_info: classInfo,
     entries: await all(db, 'SELECT * FROM knowledge_entries ORDER BY id'),
     display_queue: await all(db, 'SELECT * FROM display_queue ORDER BY position'),
     scheduled_entries: await all(db, 'SELECT * FROM scheduled_entries ORDER BY id'),
     versions: await all(db, 'SELECT * FROM knowledge_versions ORDER BY id'),
     drafts: await all(db, 'SELECT * FROM knowledge_drafts ORDER BY id'),
     logs: await all(db, 'SELECT * FROM system_logs ORDER BY id'),
-    migration_history: await all(db, 'SELECT * FROM migration_history ORDER BY id')
+    migration_history: await all(db, 'SELECT * FROM migration_history ORDER BY id'),
+    display_state: await first(db, 'SELECT * FROM display_state WHERE id=1'),
+    class_schedule: await all(db, 'SELECT * FROM class_schedule ORDER BY id'),
+    learning_tasks: await all(db, 'SELECT * FROM learning_tasks ORDER BY id'),
+    classroom_announcements: await all(db, 'SELECT * FROM classroom_announcements ORDER BY id'),
+    class_schedule_specials: await all(db,'SELECT * FROM class_schedule_specials ORDER BY id'),
+    class_students: await all(db,'SELECT id,class_id,name,group_name,status,created_at,updated_at FROM class_students ORDER BY id'),
+    classroom_roll_call_draws: await all(db,'SELECT id,class_id,session_id,draw_id,student_id,drawn_at FROM classroom_roll_call_draws ORDER BY id'),
+    display_plans: await all(db,'SELECT * FROM display_plans ORDER BY id'),
+    display_scenarios: await all(db,'SELECT * FROM display_scenarios ORDER BY id'),
+    workspace_preferences: await first(db,'SELECT * FROM workspace_preferences WHERE id=1'),
+    information_layouts: await all(db,'SELECT * FROM information_layouts ORDER BY id'),
+    whiteboard_state: await first(db,'SELECT * FROM whiteboard_state WHERE id=1'),
+    whiteboard_snapshots: await all(db,'SELECT * FROM whiteboard_snapshots ORDER BY id'),
+    display_config_presets: await all(db,'SELECT * FROM display_config_presets ORDER BY id'),
+    display_config_history: await all(db,'SELECT * FROM display_config_history ORDER BY id'),
+    display_device_states: await all(db,'SELECT * FROM display_device_states ORDER BY terminal_id'),
+    media_assets: mediaAssets,
+    desktop_clock_wallpapers: await all(db,'SELECT id,name,created_at FROM desktop_clock_wallpapers WHERE class_id=? ORDER BY id',classId),
+    display_media_queue: await all(db,'SELECT * FROM display_media_queue ORDER BY position'),
+    display_device_media_queue: await all(db,'SELECT * FROM display_device_media_queue ORDER BY terminal_id,position'),
+    media_collections: await all(db,'SELECT * FROM media_collections ORDER BY created_at,id'),
+    media_collection_items: await all(db,'SELECT * FROM media_collection_items ORDER BY collection_id,position'),
+    media_playlists: await all(db,'SELECT * FROM media_playlists ORDER BY created_at,id'),
+    media_playlist_items: await all(db,'SELECT * FROM media_playlist_items ORDER BY playlist_id,position'),
+    media_backup_prefix: mediaPrefix
   };
   const body = JSON.stringify(snapshot);
-  const filename = `classnote-${Date.now()}-${randomToken(8)}.json`;
   await env.BUCKET.put(`backups/${filename}`, body, {
     httpMetadata: { contentType: 'application/json; charset=utf-8' },
-    customMetadata: { created_at: snapshot.created_at, kind, size: String(encoder.encode(body).length) }
+    customMetadata: { created_at: snapshot.created_at, kind, class_id: classId, size: String(encoder.encode(body).length) }
   });
+  const recordKind = kind === 'pre-restore' ? 'pre-restore' : kind === 'manual' ? 'manual' : 'scheduled';
+  await run(rootDb, 'INSERT INTO class_backup_records(backup_id,class_id,filename,kind,bytes,status,error,created_at) VALUES(?,?,?,?,?,\'complete\',\'\',?)',
+    `bk_${randomToken(12)}`, classId, filename, recordKind, encoder.encode(body).length, snapshot.created_at);
   await logAction(db, 'backup.create', filename, { kind, size: encoder.encode(body).length });
-  await pruneBackups(env);
+  await pruneBackups(env, classId);
   return { filename, created_at: snapshot.created_at, size: encoder.encode(body).length, kind };
 }
 
@@ -446,17 +1440,102 @@ async function listBackupObjects(env) {
   return objects;
 }
 
-async function pruneBackups(env) {
-  const retention = Math.max(1, Math.min(1000, Number.parseInt(env.BACKUP_RETENTION || '20', 10) || 20));
-  const objects = (await listBackupObjects(env)).sort((left, right) => String(right.uploaded).localeCompare(String(left.uploaded)));
-  const expired = objects.slice(retention);
-  for (const object of expired) await env.BUCKET.delete(object.key);
+async function listMediaObjectKeys(env) {
+  if (!env.BUCKET?.list) throw new Error('media object listing is unavailable');
+  const keys = new Set();
+  let cursor;
+  let pages = 0;
+  do {
+    const page = await env.BUCKET.list({ prefix: 'media/', cursor, limit: 1000 });
+    for (const object of page.objects || []) if (typeof object.key === 'string') keys.add(object.key);
+    pages++;
+    if (pages >= 10000 && page.truncated) throw new Error('media listing exceeded the safety limit');
+    cursor = page.truncated ? page.cursor : undefined;
+    if (page.truncated && !cursor) throw new Error('media listing did not return a continuation cursor');
+  } while (cursor);
+  return keys;
 }
 
-async function snapshotResponse(env, filename) {
+async function withBackupOperation(classId, label, action) {
+  if (backupOperations.has(classId)) error(409, `该班级正在${backupOperations.get(classId)}，请稍后重试。`);
+  backupOperations.set(classId, label);
+  try { return await action(); }
+  finally { backupOperations.delete(classId); }
+}
+
+async function deleteBackupBundle(env, classId, filename) {
+  if (!env.BUCKET) error(503, '备份存储尚未连接，未删除备份。');
+  if (!/^[A-Za-z0-9_.-]+\.json$/.test(filename)) error(400, '备份文件名无效。');
+  const key = `backups/${filename}`;
+  const object = await env.BUCKET.get(key);
+  const rootDb = getDb(env);
+  const record = await first(rootDb, 'SELECT backup_id FROM class_backup_records WHERE class_id=? AND filename=?', classId, filename);
+  if (!object && !record) error(404, '找不到该班级的备份文件。');
+  if (object && (object.customMetadata?.class_id || 'default') !== classId) error(404, '找不到该班级的备份文件。');
+  const mediaPrefix = `media-backups/${filename.replace(/\.json$/, '')}/`;
+  await run(rootDb, "UPDATE class_backup_records SET status='failed',error='删除处理中' WHERE class_id=? AND filename=?", classId, filename);
+  try {
+    let cursor;
+    do {
+      const page = await env.BUCKET.list({ prefix: mediaPrefix, cursor, limit: 1000 });
+      for (const media of page.objects) await env.BUCKET.delete(media.key);
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+    await env.BUCKET.delete(key);
+    if (await env.BUCKET.get(key)) throw new Error('backup object remains');
+    const remainingMedia = await env.BUCKET.list({ prefix: mediaPrefix, limit: 1 });
+    if (remainingMedia.objects?.length) throw new Error('backup media objects remain');
+    await run(rootDb, 'DELETE FROM class_backup_records WHERE class_id=? AND filename=?', classId, filename);
+    await logAction(classDb(rootDb, classId), 'backup.delete', filename, { bytes: Number(object?.size || 0), kind: object?.customMetadata?.kind || 'manual' });
+    return { filename, deleted: true, metadata_removed: Boolean(record) };
+  } catch (cause) {
+    try { await run(rootDb, "UPDATE class_backup_records SET status='failed',error='删除未完成，请重试' WHERE class_id=? AND filename=?", classId, filename); } catch {}
+    throw new HttpError(502, '备份文件或关联媒体删除未完成，记录已保留；请重试删除。');
+  }
+}
+
+function emptyWhiteboardSession(input) {
+  const previous = normalizeWhiteboardDocument(input);
+  const active = whiteboardActivePage(previous);
+  const page = {
+    id: `page_${randomToken(10)}`, name: '第 1 页',
+    background: active?.background || 'white',
+    background_color: active?.background_color || '#FFFFFF',
+    strokes: [], redo: [], clear_backup: [], clear_redo: false
+  };
+  return {
+    ...previous,
+    id: `board_${randomToken(10)}`,
+    pages: [page], active_page_id: page.id,
+    annotations: [], operation_ids: [], strokes: page.strokes, redo: page.redo
+  };
+}
+
+async function pruneBackups(env, classId = null) {
+  const retention = Math.max(1, Math.min(1000, Number.parseInt(env.BACKUP_RETENTION || '20', 10) || 20));
+  const objects = (await listBackupObjects(env)).filter(object => classId === null || (object.customMetadata?.class_id || 'default') === classId)
+    .sort((left, right) => String(right.uploaded).localeCompare(String(left.uploaded)));
+  const expired = objects.slice(retention);
+  for (const object of expired) {
+    const filename = object.key.slice('backups/'.length);
+    await env.BUCKET.delete(object.key);
+    const prefix = `media-backups/${filename.replace(/\.json$/,'')}/`;
+    let cursor;
+    do {
+      const page = await env.BUCKET.list({ prefix, cursor, limit:1000 });
+      for (const media of page.objects) await env.BUCKET.delete(media.key);
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+    const ownerClassId = object.customMetadata?.class_id || 'default';
+    try { await run(getDb(env), 'DELETE FROM class_backup_records WHERE class_id=? AND filename=?', ownerClassId, filename); } catch {}
+  }
+}
+
+async function snapshotResponse(env, filename, classId = 'default') {
   if (!/^[A-Za-z0-9_.-]+\.json$/.test(filename)) error(400, '备份文件名无效。');
   const object = await env.BUCKET?.get(`backups/${filename}`);
   if (!object) error(404, '找不到备份文件。');
+  if ((object.customMetadata?.class_id || 'default') !== classId) error(404, '找不到该班级的备份文件。');
   return new Response(object.body, {
     headers: responseHeaders({
       'Content-Type': 'application/json; charset=utf-8',
@@ -476,13 +1555,33 @@ async function restoreSnapshot(db, snapshot) {
     db.prepare('DELETE FROM knowledge_drafts'), db.prepare('DELETE FROM system_logs'),
     db.prepare('DELETE FROM migration_history')
   ];
+  if (Array.isArray(snapshot.class_schedule)) statements.push(db.prepare('DELETE FROM class_schedule'));
+  if (Array.isArray(snapshot.learning_tasks)) statements.push(db.prepare('DELETE FROM learning_tasks'));
+  if (Array.isArray(snapshot.classroom_announcements)) statements.push(db.prepare('DELETE FROM classroom_announcements'));
+  if (Array.isArray(snapshot.class_schedule_specials)) statements.push(db.prepare('DELETE FROM class_schedule_specials'));
+  if (Array.isArray(snapshot.classroom_roll_call_draws)) statements.push(db.prepare('DELETE FROM classroom_roll_call_draws'));
+  if (Array.isArray(snapshot.class_students)) statements.push(db.prepare('DELETE FROM class_students'));
+  if (Array.isArray(snapshot.display_plans)) statements.push(db.prepare('DELETE FROM display_plans'));
+  if (Array.isArray(snapshot.display_scenarios)) statements.push(db.prepare('DELETE FROM display_scenarios'));
+  if (Array.isArray(snapshot.information_layouts)) statements.push(db.prepare('DELETE FROM information_layouts'));
+  if (Array.isArray(snapshot.whiteboard_snapshots)) statements.push(db.prepare('DELETE FROM whiteboard_snapshots'));
+  if (Array.isArray(snapshot.display_config_presets)) statements.push(db.prepare('DELETE FROM display_config_presets'));
+  if (Array.isArray(snapshot.display_config_history)) statements.push(db.prepare('DELETE FROM display_config_history'));
+  if (Array.isArray(snapshot.display_device_states)) statements.push(db.prepare('DELETE FROM display_device_states'));
+  if (Array.isArray(snapshot.display_device_media_queue)) statements.push(db.prepare('DELETE FROM display_device_media_queue'));
+  if (Array.isArray(snapshot.media_playlist_items)) statements.push(db.prepare('DELETE FROM media_playlist_items'));
+  if (Array.isArray(snapshot.media_playlists)) statements.push(db.prepare('DELETE FROM media_playlists'));
+  if (Array.isArray(snapshot.media_collection_items)) statements.push(db.prepare('DELETE FROM media_collection_items'));
+  if (Array.isArray(snapshot.media_collections)) statements.push(db.prepare('DELETE FROM media_collections'));
+  if (Array.isArray(snapshot.display_media_queue)) statements.push(db.prepare('DELETE FROM display_media_queue'));
+  if (Array.isArray(snapshot.media_assets)) statements.push(db.prepare('DELETE FROM media_assets'));
   await db.batch(statements);
   const entryRows = snapshot.entries.filter(row => row && Number.isSafeInteger(Number(row.id)) && isValidDate(row.date) &&
     typeof row.title === 'string' && typeof row.content === 'string' && ['published', 'trash'].includes(row.status));
-  const entryStatements = entryRows.map(row => db.prepare(`INSERT INTO knowledge_entries(id,date,title,content,status,source,origin,created_at,updated_at,deleted_at)
-    VALUES(?,?,?,?,?,?,?,?,?,?)`).bind(Number(row.id), row.date, row.title, row.content, row.status,
+  const entryStatements = entryRows.map(row => db.prepare(`INSERT INTO knowledge_entries(id,date,title,content,status,source,origin,created_at,updated_at,deleted_at,client_request_id)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?)`).bind(Number(row.id), row.date, row.title, row.content, row.status,
       String(row.source || 'Cici老师'), String(row.origin || 'restore'), String(row.created_at || timestamp()),
-      String(row.updated_at || timestamp()), row.deleted_at || null));
+      String(row.updated_at || timestamp()), row.deleted_at || null, row.client_request_id || null));
   for (let index = 0; index < entryStatements.length; index += 80) await db.batch(entryStatements.slice(index, index + 80));
 
   const entryIds = new Set(entryRows.map(row => Number(row.id)));
@@ -521,6 +1620,132 @@ async function restoreSnapshot(db, snapshot) {
       Number(row.imported_count) || 0, Number(row.skipped_count) || 0, String(row.created_at || timestamp())));
   for (let index = 0; index < historyStatements.length; index += 80) await db.batch(historyStatements.slice(index, index + 80));
 
+  if (Array.isArray(snapshot.class_schedule)) {
+    const rows = snapshot.class_schedule.filter(row => row && Number.isSafeInteger(Number(row.id)) && Number(row.weekday) >= 1 && Number(row.weekday) <= 7 &&
+      typeof row.title === 'string' && validClockTime(row.start_time) && validClockTime(row.end_time) && row.start_time < row.end_time);
+    const inserts = rows.map(row => db.prepare('INSERT INTO class_schedule(id,weekday,title,start_time,end_time,notes,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)')
+      .bind(Number(row.id), Number(row.weekday), row.title, row.start_time, row.end_time, String(row.notes || ''), String(row.created_at || timestamp()), String(row.updated_at || timestamp())));
+    for (let index = 0; index < inserts.length; index += 80) await db.batch(inserts.slice(index, index + 80));
+  }
+  if (Array.isArray(snapshot.learning_tasks)) {
+    const rows = snapshot.learning_tasks.filter(row => row && Number.isSafeInteger(Number(row.id)) && typeof row.title === 'string' && typeof row.content === 'string' && ['open', 'done'].includes(row.status));
+    const inserts = rows.map(row => db.prepare('INSERT INTO learning_tasks(id,title,content,due_date,status,show_on_display,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)')
+      .bind(Number(row.id), row.title, row.content, String(row.due_date || ''), row.status, Number(row.show_on_display) ? 1 : 0, String(row.created_at || timestamp()), String(row.updated_at || timestamp())));
+    for (let index = 0; index < inserts.length; index += 80) await db.batch(inserts.slice(index, index + 80));
+  }
+  if (Array.isArray(snapshot.classroom_announcements)) {
+    const rows = snapshot.classroom_announcements.filter(row => row && Number.isSafeInteger(Number(row.id)) && typeof row.title === 'string' &&
+      typeof row.content === 'string' && ['draft', 'scheduled', 'published', 'expired'].includes(row.status));
+    const inserts = rows.map(row => db.prepare('INSERT INTO classroom_announcements(id,title,content,status,scheduled_at,expires_at,published_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)')
+      .bind(Number(row.id), row.title, row.content, row.status, String(row.scheduled_at || ''), String(row.expires_at || ''), String(row.published_at || ''), String(row.created_at || timestamp()), String(row.updated_at || timestamp())));
+    for (let index = 0; index < inserts.length; index += 80) await db.batch(inserts.slice(index, index + 80));
+  }
+  if(Array.isArray(snapshot.class_schedule_specials)){
+    const rows=snapshot.class_schedule_specials.filter(row=>row&&isValidDate(row.schedule_date)&&['add','cancel'].includes(row.action));
+    const inserts=rows.map(row=>db.prepare('INSERT INTO class_schedule_specials(id,schedule_date,action,course_id,title,start_time,end_time,notes,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(Number(row.id)||null,row.schedule_date,row.action,Number(row.course_id)||0,String(row.title||''),String(row.start_time||''),String(row.end_time||''),String(row.notes||''),String(row.created_at||timestamp()),String(row.updated_at||timestamp())));
+    for(let index=0;index<inserts.length;index+=80)await db.batch(inserts.slice(index,index+80));
+  }
+  if (Array.isArray(snapshot.class_students)) {
+    const rows = snapshot.class_students.filter(row => row && Number.isSafeInteger(Number(row.id)) && typeof row.name === 'string' && row.name.trim() && row.name.length <= 80 && typeof row.group_name === 'string' && row.group_name.length <= 80 && ['active','archived'].includes(row.status));
+    const classId = String(snapshot.class_info?.class_id || 'default');
+    const inserts = rows.map(row => db.prepare('INSERT INTO class_students(id,class_id,name,group_name,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)')
+      .bind(Number(row.id), classId, row.name, row.group_name, row.status, String(row.created_at || timestamp()), String(row.updated_at || timestamp())));
+    for (let index = 0; index < inserts.length; index += 80) await db.batch(inserts.slice(index, index + 80));
+  }
+  if (Array.isArray(snapshot.classroom_roll_call_draws) && Array.isArray(snapshot.class_students)) {
+    const studentIds = new Set((snapshot.class_students || []).map(row => Number(row.id)));
+    const rows = snapshot.classroom_roll_call_draws.filter(row => row && Number.isSafeInteger(Number(row.id)) && typeof row.session_id === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(row.session_id) && typeof row.draw_id === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(row.draw_id) && studentIds.has(Number(row.student_id)));
+    const classId = String(snapshot.class_info?.class_id || 'default');
+    const inserts = rows.map(row => db.prepare('INSERT INTO classroom_roll_call_draws(id,class_id,session_id,draw_id,student_id,drawn_at) VALUES(?,?,?,?,?,?)')
+      .bind(Number(row.id), classId, row.session_id, row.draw_id, Number(row.student_id), String(row.drawn_at || timestamp())));
+    for (let index = 0; index < inserts.length; index += 80) await db.batch(inserts.slice(index, index + 80));
+  }
+  if(Array.isArray(snapshot.display_plans)){
+    const inserts=snapshot.display_plans.filter(row=>row&&typeof row.name==='string'&&validClockTime(row.start_time)&&validClockTime(row.end_time)&&row.start_time<row.end_time).map(row=>db.prepare('INSERT INTO display_plans(id,name,weekdays_json,plan_date,start_time,end_time,priority,enabled,settings_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)').bind(Number(row.id)||null,row.name,String(row.weekdays_json||'[]'),String(row.plan_date||''),row.start_time,row.end_time,Number(row.priority)||0,Number(row.enabled)?1:0,String(row.settings_json||'{}'),String(row.created_at||timestamp()),String(row.updated_at||timestamp())));
+    for(let index=0;index<inserts.length;index+=80)await db.batch(inserts.slice(index,index+80));
+  }
+  if(Array.isArray(snapshot.display_scenarios)){
+    const inserts=snapshot.display_scenarios.filter(row=>row&&typeof row.name==='string'&&typeof row.settings_json==='string').map(row=>db.prepare('INSERT INTO display_scenarios(id,name,icon,settings_json,created_at,updated_at) VALUES(?,?,?,?,?,?)').bind(Number(row.id)||null,row.name,String(row.icon||'monitor-play'),row.settings_json,String(row.created_at||timestamp()),String(row.updated_at||timestamp())));
+    for(let index=0;index<inserts.length;index+=80)await db.batch(inserts.slice(index,index+80));
+  }
+  if(Array.isArray(snapshot.information_layouts)){
+    const inserts=snapshot.information_layouts.filter(row=>row&&typeof row.name==='string'&&typeof row.widgets_json==='string').map(row=>db.prepare('INSERT INTO information_layouts(id,name,preset,widgets_json,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').bind(Number(row.id)||null,row.name,String(row.preset||'custom'),row.widgets_json,Number(row.active)?1:0,String(row.created_at||timestamp()),String(row.updated_at||timestamp())));
+    for(let index=0;index<inserts.length;index+=80)await db.batch(inserts.slice(index,index+80));
+  }
+  if(Array.isArray(snapshot.media_assets)){
+    const inserts=snapshot.media_assets.filter(row=>row&&/^[A-Za-z0-9_-]{20,80}$/.test(row.id)&&['image','video','pdf'].includes(row.kind)).map(row=>db.prepare('INSERT INTO media_assets(id,kind,filename,content_type,bytes,created_at,deleted_at,last_used_at) VALUES(?,?,?,?,?,?,?,?)').bind(row.id,row.kind,String(row.filename||''),String(row.content_type||''),Number(row.bytes)||1,String(row.created_at||timestamp()),row.deleted_at||null,row.last_used_at||null));
+    for(let index=0;index<inserts.length;index+=80)await db.batch(inserts.slice(index,index+80));
+  }
+  if(Array.isArray(snapshot.desktop_clock_wallpapers)){
+    const classId=String(snapshot.class_info?.class_id||'default');
+    const rows=snapshot.desktop_clock_wallpapers.filter(row=>row&&/^[A-Za-z0-9_-]{20,80}$/.test(row.id)&&Array.isArray(snapshot.media_assets)&&snapshot.media_assets.some(asset=>asset.id===row.id&&asset.kind==='image'));
+    for(const row of rows)await run(db,'INSERT INTO desktop_clock_wallpapers(id,class_id,name,created_at) VALUES(?,?,?,?) ON CONFLICT(class_id,id) DO NOTHING',row.id,classId,String(row.name||'我的壁纸').slice(0,180),String(row.created_at||timestamp()));
+  }
+  if(Array.isArray(snapshot.display_media_queue)){
+    const rows=snapshot.display_media_queue.filter(row=>row&&typeof row.media_id==='string'&&Array.isArray(snapshot.media_assets)&&snapshot.media_assets.some(asset=>asset.id===row.media_id));
+    const inserts=rows.map(row=>db.prepare('INSERT INTO display_media_queue(id,media_id,position,duration_seconds,fit,playback_mode,pdf_auto_page_seconds,video_end_behavior) VALUES(?,?,?,?,?,?,?,?)').bind(Number(row.id)||null,row.media_id,Number(row.position)||0,Math.max(3,Math.min(3600,Number(row.duration_seconds)||12)),row.fit==='cover'?'cover':'contain',['manual','sequence','loop','single-loop','shuffle','stop','restore'].includes(row.playback_mode)?row.playback_mode:'loop',Number.isInteger(Number(row.pdf_auto_page_seconds))&&Number(row.pdf_auto_page_seconds)>=5?Math.min(3600,Number(row.pdf_auto_page_seconds)):null,['next','stop','manual'].includes(row.video_end_behavior)?row.video_end_behavior:'next'));
+    for(let index=0;index<inserts.length;index+=80)await db.batch(inserts.slice(index,index+80));
+  }
+  if(Array.isArray(snapshot.media_collections)){
+    const rows=snapshot.media_collections.filter(row=>row&&/^[A-Za-z0-9_-]{20,80}$/.test(row.id)&&typeof row.name==='string'&&row.name.trim());
+    const inserts=rows.map(row=>db.prepare('INSERT INTO media_collections(id,name,description,created_at,updated_at) VALUES(?,?,?,?,?)').bind(row.id,row.name.slice(0,100),String(row.description||'').slice(0,1000),String(row.created_at||timestamp()),String(row.updated_at||timestamp())));
+    for(let index=0;index<inserts.length;index+=80)await db.batch(inserts.slice(index,index+80));
+  }
+  if(Array.isArray(snapshot.media_collection_items)){
+    const collections=new Set((snapshot.media_collections||[]).map(row=>row.id)),assets=new Set((snapshot.media_assets||[]).map(row=>row.id));
+    const inserts=snapshot.media_collection_items.filter(row=>row&&collections.has(row.collection_id)&&assets.has(row.media_id)).map(row=>db.prepare('INSERT INTO media_collection_items(collection_id,media_id,position,created_at) VALUES(?,?,?,?)').bind(row.collection_id,row.media_id,Math.max(0,Number(row.position)||0),String(row.created_at||timestamp())));
+    for(let index=0;index<inserts.length;index+=80)await db.batch(inserts.slice(index,index+80));
+  }
+  if(Array.isArray(snapshot.media_playlists)){
+    const allowed=new Set(['manual','sequence','loop','single-loop','shuffle','stop','restore']);
+    const rows=snapshot.media_playlists.filter(row=>row&&/^[A-Za-z0-9_-]{20,80}$/.test(row.id)&&typeof row.name==='string'&&row.name.trim());
+    const inserts=rows.map(row=>db.prepare('INSERT INTO media_playlists(id,name,playback_mode,created_at,updated_at) VALUES(?,?,?,?,?)').bind(row.id,row.name.slice(0,100),allowed.has(row.playback_mode)?row.playback_mode:'manual',String(row.created_at||timestamp()),String(row.updated_at||timestamp())));
+    for(let index=0;index<inserts.length;index+=80)await db.batch(inserts.slice(index,index+80));
+  }
+  if(Array.isArray(snapshot.media_playlist_items)){
+    const playlists=new Set((snapshot.media_playlists||[]).map(row=>row.id)),assets=new Set((snapshot.media_assets||[]).map(row=>row.id));
+    const inserts=snapshot.media_playlist_items.filter(row=>row&&playlists.has(row.playlist_id)&&assets.has(row.media_id)).map(row=>db.prepare('INSERT INTO media_playlist_items(playlist_id,media_id,position,duration_seconds,fit,pdf_auto_page_seconds,video_end_behavior) VALUES(?,?,?,?,?,?,?)').bind(row.playlist_id,row.media_id,Math.max(0,Number(row.position)||0),Math.max(3,Math.min(3600,Number(row.duration_seconds)||12)),row.fit==='cover'?'cover':'contain',Number.isInteger(Number(row.pdf_auto_page_seconds))&&Number(row.pdf_auto_page_seconds)>=5?Math.min(3600,Number(row.pdf_auto_page_seconds)):null,['next','stop','manual'].includes(row.video_end_behavior)?row.video_end_behavior:'next'));
+    for(let index=0;index<inserts.length;index+=80)await db.batch(inserts.slice(index,index+80));
+  }
+  if(Array.isArray(snapshot.display_device_media_queue)){
+    const assets=new Set((snapshot.media_assets||[]).map(row=>row.id));
+    const inserts=snapshot.display_device_media_queue.filter(row=>row&&assets.has(row.media_id)&&/^[A-Za-z0-9_-]{16,80}$/.test(row.terminal_id||'')).map(row=>db.prepare('INSERT INTO display_device_media_queue(terminal_id,media_id,position,duration_seconds,fit,start_page,start_at_seconds,playback_mode,pdf_auto_page_seconds,video_end_behavior,return_mode) VALUES(?,?,?,?,?,?,?,?,?,?,?)').bind(row.terminal_id,row.media_id,Math.max(0,Number(row.position)||0),Math.max(3,Math.min(3600,Number(row.duration_seconds)||12)),row.fit==='cover'?'cover':'contain',Math.max(1,Number(row.start_page)||1),Math.max(0,Number(row.start_at_seconds)||0),['manual','sequence','loop','single-loop','shuffle','stop','restore'].includes(row.playback_mode)?row.playback_mode:'manual',Number.isInteger(Number(row.pdf_auto_page_seconds))&&Number(row.pdf_auto_page_seconds)>=5?Math.min(3600,Number(row.pdf_auto_page_seconds)):null,['next','stop','manual'].includes(row.video_end_behavior)?row.video_end_behavior:'next',['standard','immersive','whiteboard','desktop_clock','countdown','information'].includes(row.return_mode)?row.return_mode:''));
+    for(let index=0;index<inserts.length;index+=80)await db.batch(inserts.slice(index,index+80));
+  }
+  if(snapshot.workspace_preferences){const row=snapshot.workspace_preferences;await run(db,'INSERT INTO workspace_preferences(id,quick_tools_json,recent_items_json,search_history_json,course_templates_json,updated_at) VALUES(1,?,?,?,?,?) ON CONFLICT(class_id,id) DO UPDATE SET quick_tools_json=excluded.quick_tools_json,recent_items_json=excluded.recent_items_json,search_history_json=excluded.search_history_json,course_templates_json=excluded.course_templates_json,updated_at=excluded.updated_at',String(row.quick_tools_json||'[]'),'[]',String(row.search_history_json||'[]'),String(row.course_templates_json||'[]'),String(row.updated_at||timestamp()));}
+  if(snapshot.whiteboard_state&&typeof snapshot.whiteboard_state.document_json==='string')await run(db,'INSERT INTO whiteboard_state(id,document_json,revision,updated_at) VALUES(1,?,?,?) ON CONFLICT(class_id,id) DO UPDATE SET document_json=excluded.document_json,revision=excluded.revision,updated_at=excluded.updated_at',snapshot.whiteboard_state.document_json,Number(snapshot.whiteboard_state.revision)||0,String(snapshot.whiteboard_state.updated_at||timestamp()));
+  if(Array.isArray(snapshot.whiteboard_snapshots)){
+    const inserts=snapshot.whiteboard_snapshots.filter(row=>row&&typeof row.title==='string'&&typeof row.document_json==='string').map(row=>db.prepare('INSERT INTO whiteboard_snapshots(id,title,document_json,created_at) VALUES(?,?,?,?)').bind(Number(row.id)||null,row.title.slice(0,120),row.document_json,String(row.created_at||timestamp())));
+    for(let index=0;index<inserts.length;index+=80)await db.batch(inserts.slice(index,index+80));
+  }
+  if(Array.isArray(snapshot.display_config_presets)){
+    const inserts=snapshot.display_config_presets.filter(row=>row&&typeof row.name==='string'&&typeof row.settings_json==='string').map(row=>db.prepare('INSERT INTO display_config_presets(id,name,settings_json,created_at,updated_at) VALUES(?,?,?,?,?)').bind(Number(row.id)||null,row.name.slice(0,120),row.settings_json,String(row.created_at||timestamp()),String(row.updated_at||timestamp())));
+    for(let index=0;index<inserts.length;index+=80)await db.batch(inserts.slice(index,index+80));
+  }
+  if(Array.isArray(snapshot.display_config_history)){
+    const inserts=snapshot.display_config_history.filter(row=>row&&typeof row.actor_sid==='string'&&['settings','preset'].includes(row.action)&&typeof row.from_settings_json==='string'&&typeof row.to_settings_json==='string').map(row=>db.prepare('INSERT INTO display_config_history(id,actor_sid,action,from_settings_json,to_settings_json,is_undone,created_at,target_terminal_id) VALUES(?,?,?,?,?,?,?,?)').bind(Number(row.id)||null,row.actor_sid,row.action,row.from_settings_json,row.to_settings_json,Number(row.is_undone)?1:0,String(row.created_at||timestamp()),row.target_terminal_id||null));
+    for(let index=0;index<inserts.length;index+=80)await db.batch(inserts.slice(index,index+80));
+  }
+  if(Array.isArray(snapshot.display_device_states)){
+    const inserts=snapshot.display_device_states.filter(row=>row&&typeof row.terminal_id==='string'&&/^[A-Za-z0-9_-]{16,80}$/.test(row.terminal_id)&&typeof row.settings_json==='string')
+      .map(row=>db.prepare(`INSERT INTO display_device_states(terminal_id,settings_json,config_revision,control_source,current_entry_id,current_page,control_revision,updated_at)
+        SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM class_devices WHERE terminal_id=? AND class_id=? AND status='bound')
+        ON CONFLICT(class_id,terminal_id) DO UPDATE SET settings_json=excluded.settings_json,config_revision=excluded.config_revision,
+        control_source=excluded.control_source,current_entry_id=excluded.current_entry_id,current_page=excluded.current_page,
+        control_revision=excluded.control_revision,updated_at=excluded.updated_at`)
+        .bind(row.terminal_id,row.settings_json,Number(row.config_revision)||0,row.control_source==='queue'?'queue':'history',row.current_entry_id==null?null:Number(row.current_entry_id),Math.max(1,Number(row.current_page)||1),Number(row.control_revision)||0,String(row.updated_at||timestamp()),row.terminal_id,String(snapshot.class_info?.class_id||'default')));
+    for(let index=0;index<inserts.length;index+=80)await db.batch(inserts.slice(index,index+80));
+  }
+  if (snapshot.display_state && typeof snapshot.display_state.settings === 'string') {
+    const row = snapshot.display_state;
+    await run(db, `INSERT INTO display_state(id,settings,config_revision,control_source,current_entry_id,current_page,control_revision,updated_at)
+      VALUES(1,?,?,?,?,?,?,?) ON CONFLICT(class_id,id) DO UPDATE SET settings=excluded.settings,config_revision=excluded.config_revision,
+      control_source=excluded.control_source,current_entry_id=excluded.current_entry_id,current_page=excluded.current_page,
+      control_revision=excluded.control_revision,updated_at=excluded.updated_at`, row.settings, Number(row.config_revision || 0),
+    row.control_source === 'queue' ? 'queue' : 'history', row.current_entry_id == null ? null : Number(row.current_entry_id),
+    Math.max(1, Number(row.current_page || 1)), Number(row.control_revision || 0), String(row.updated_at || timestamp()));
+  }
+
   await logAction(db, 'backup.restore', null, { entries: entryRows.length, drafts: draftRows.length });
   if (typeof db.resetSequences === 'function') await db.resetSequences();
   return { entries: entryRows.length, drafts: draftRows.length, integrity: 'ok' };
@@ -556,17 +1781,24 @@ async function importRecords(db, body) {
 }
 
 async function routeApi(request, env, url) {
-  const db = getDb(env);
+  const rootDb = getDb(env);
+  let db = rootDb;
   const path = url.pathname;
   const method = request.method.toUpperCase();
+  const adminSecurity = path.startsWith('/api/admin/') ? await readAdminSecuritySettings(rootDb, env) : null;
 
-  const publicMedia = path.match(/^\/api\/media\/(image|video)\/([A-Za-z0-9_-]{20,80})$/);
+  if (method === 'GET' && (['/api/display/state','/api/queue','/api/knowledge'].includes(path) || /^\/api\/knowledge\/[^/]+$/.test(path))) {
+    db = await displayClassDb(request, rootDb, env);
+  }
+
+  const publicMedia = path.match(/^\/api\/media\/(image|video|pdf)\/([A-Za-z0-9_-]{20,80})$/);
   if (publicMedia && (method === 'GET' || method === 'HEAD')) {
     const object = await env.BUCKET?.get(`media/${publicMedia[1]}/${publicMedia[2]}`);
     if (!object) error(404, '找不到媒体文件。');
     const type = object.httpMetadata?.contentType || object.customMetadata?.type;
-    if (!type || !type.startsWith(`${publicMedia[1]}/`)) error(404, '找不到媒体文件。');
-    const headers = responseHeaders({ 'Content-Type': type, 'Cache-Control': 'public, max-age=31536000, immutable', 'Accept-Ranges': 'bytes' });
+    const validType = publicMedia[1] === 'pdf' ? type === 'application/pdf' : type?.startsWith(`${publicMedia[1]}/`);
+    if (!validType) error(404, '找不到媒体文件。');
+    const headers = responseHeaders({ 'Content-Type': type, 'Cache-Control': 'public, max-age=31536000, immutable', 'Accept-Ranges': 'bytes', ...(publicMedia[1] === 'pdf' ? { 'X-Frame-Options':'SAMEORIGIN','Content-Security-Policy':"default-src 'self'; frame-ancestors 'self'; object-src 'self'; sandbox allow-scripts allow-same-origin" } : {}) });
     const range = request.headers.get('Range');
     if (range && method === 'GET') {
       const match = range.match(/^bytes=(\d*)-(\d*)$/);
@@ -585,8 +1817,264 @@ async function routeApi(request, env, url) {
     return new Response(method === 'HEAD' ? null : object.body, { headers });
   }
 
+  const displayClockFontRoute = path.match(/^\/api\/display\/desktop-clock\/fonts\/([A-Za-z0-9_-]{16,80})$/);
+  if (displayClockFontRoute && method === 'GET') {
+    const terminal = await resolveDisplayTerminal(request, rootDb);
+    const id = displayClockFontRoute[1];
+    const font = await first(terminal.db, 'SELECT content_type FROM desktop_clock_fonts WHERE class_id=? AND id=?', terminal.binding.class_id, id);
+    if (!font || !env.BUCKET) error(404, '找不到自定义时钟字体。');
+    const object = await env.BUCKET.get(`desktop-clock-fonts/${id}`);
+    if (!object) error(404, '字体文件暂时不可访问。');
+    return new Response(object.body, { headers: responseHeaders({
+      'Content-Type': font.content_type,
+      'Cache-Control': 'private, max-age=86400, immutable',
+      'Content-Length': String(object.size)
+    }) });
+  }
+
+  const displayClockWallpaperRoute = path.match(/^\/api\/display\/desktop-clock\/wallpapers\/([A-Za-z0-9_-]{20,80})$/);
+  if (displayClockWallpaperRoute && (method === 'GET' || method === 'HEAD')) {
+    const previewClassId = request.headers.get('X-ClassNote-Preview-Class') || '';
+    const context = previewClassId
+      ? { binding: { class_id: previewClassId }, db: await displayClassDb(request, rootDb, env), terminalId: await previewTerminalForClass(request, rootDb, previewClassId) }
+      : (() => null)();
+    const terminal = context || await resolveDisplayTerminal(request, rootDb);
+    const id = displayClockWallpaperRoute[1];
+    let registered = await first(terminal.db, 'SELECT id FROM desktop_clock_wallpapers WHERE class_id=? AND id=?', terminal.binding.class_id, id);
+    let asset = registered ? await first(terminal.db, "SELECT id,content_type,bytes FROM media_assets WHERE id=? AND kind='image'", id) : null;
+    if (!asset) {
+      // Keep an already configured wallpaper working after this additive
+      // migration, while refusing arbitrary images from the general library.
+      const [candidate, state, classWallpaper, deviceWallpaper] = await Promise.all([
+        first(terminal.db, "SELECT id,filename,content_type,bytes FROM media_assets WHERE id=? AND kind='image'", id),
+        readDeviceDisplayState(terminal.db, terminal.terminalId),
+        first(rootDb, 'SELECT wallpaper_id FROM class_wallpapers WHERE class_id=?', terminal.binding.class_id),
+        terminal.terminalId ? first(rootDb, 'SELECT wallpaper_id FROM device_wallpaper_overrides WHERE terminal_id=? AND class_id=?', terminal.terminalId, terminal.binding.class_id) : Promise.resolve(null)
+      ]);
+      const reference = `custom:${id}`;
+      const selected = classWallpaper?.wallpaper_id === reference || deviceWallpaper?.wallpaper_id === reference || (state.settings.desktop_clock_layouts || []).some(layout => layout.wallpaper?.id === reference || (layout.wallpaper?.carousel || []).includes(reference));
+      if (candidate && selected) {
+        await run(terminal.db,'INSERT INTO desktop_clock_wallpapers(id,class_id,name,created_at) VALUES(?,?,?,?) ON CONFLICT(class_id,id) DO NOTHING',id,terminal.binding.class_id,String(candidate.filename||'我的壁纸').slice(0,180)||'我的壁纸',timestamp());
+        registered = { id };
+        asset = candidate;
+      }
+    }
+    if (!asset || !env.BUCKET) error(404, '找不到该班级的时钟壁纸。');
+    const object = await env.BUCKET.get(`media/image/${id}`);
+    if (!object) error(404, '时钟壁纸文件暂时不可访问。');
+    return new Response(method === 'HEAD' ? null : object.body, { headers: responseHeaders({
+      'Content-Type': asset.content_type || object.httpMetadata?.contentType || 'image/jpeg',
+      'Content-Length': String(object.size || asset.bytes),
+      'Cache-Control': 'private, max-age=86400, immutable'
+    }) });
+  }
+
+  if (path === '/api/display/pairing-code' && method === 'POST') {
+    const origin = request.headers.get('Origin');
+    if (origin && new URL(origin).host !== new URL(request.url).host) error(403, '终端配对请求来源无效。');
+    const body = await readJson(request);
+    if (typeof body.terminal_id !== 'string' || !/^[A-Za-z0-9_-]{16,80}$/.test(body.terminal_id)) error(400, '大屏终端标识无效。');
+    if (typeof body.terminal_token !== 'string' || !/^[A-Za-z0-9_-]{40,64}$/.test(body.terminal_token)) error(400, '大屏终端凭证无效。');
+    const binding = await first(rootDb, 'SELECT class_id,status FROM class_devices WHERE terminal_id=?', body.terminal_id);
+    if (binding?.status === 'bound') return json({ paired: true, class_id: binding.class_id }, 200, '该大屏已经绑定班级。', { 'Cache-Control': 'no-store' });
+    const name = typeof body.terminal_name === 'string' ? body.terminal_name.trim().slice(0, 80) || '教室大屏' : '教室大屏';
+    const now = timestamp();
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    const activeCodes = Number((await first(rootDb, "SELECT COUNT(*) AS count FROM device_pairing_codes WHERE consumed_at IS NULL AND terminal_id<>'' AND expires_at>?", now))?.count || 0);
+    if (activeCodes >= 100) error(429, '当前待配对终端过多，请稍后再试。');
+    const pairingId = randomHex(4);
+    let secret = '';
+    let codeHash = '';
+    for (let attempt = 0; attempt < 32; attempt += 1) {
+      const random = new Uint32Array(1);
+      crypto.getRandomValues(random);
+      // Rejection sampling avoids modulo bias and preserves leading zeroes.
+      if (random[0] >= 4294000000) continue;
+      secret = String(random[0] % 1000000).padStart(6, '0');
+      codeHash = await sha256Hex(secret);
+      const collision = await first(rootDb, 'SELECT pairing_id FROM device_pairing_codes WHERE code_hash=? AND consumed_at IS NULL AND expires_at>? LIMIT 1', codeHash, now);
+      if (!collision) break;
+      secret = '';
+    }
+    if (!secret) error(503, '暂时无法生成唯一配对码，请稍后重试。');
+    await run(rootDb, "DELETE FROM device_pairing_codes WHERE terminal_id=? AND consumed_at IS NULL", body.terminal_id);
+    await run(rootDb, `INSERT INTO device_pairing_codes(code_hash,pairing_id,terminal_id,terminal_name,expires_at,attempts,consumed_at,created_at,class_id,credential_hash)
+      VALUES(?,?,?,?,?,0,NULL,?,NULL,?)`, codeHash, pairingId, body.terminal_id, name, expiresAt, now, await sha256Hex(body.terminal_token));
+    return json({ paired: false, code: secret, expires_at: expiresAt }, 201, '请在管理端输入该一次性配对码。', { 'Cache-Control': 'no-store' });
+  }
+
+  if (path === '/api/display/pairing-status' && method === 'POST') {
+    const body = await readJson(request);
+    if (typeof body.terminal_id !== 'string' || !/^[A-Za-z0-9_-]{16,80}$/.test(body.terminal_id) || typeof body.code !== 'string') error(400, '配对状态请求无效。');
+    const normalizedCode = body.code.trim().toUpperCase();
+    const legacyMatch = normalizedCode.match(/^([A-F0-9]{8})-([A-F0-9]{16})$/);
+    const codeHash = /^\d{6}$/.test(normalizedCode) ? await sha256Hex(normalizedCode) : legacyMatch ? await sha256Hex(legacyMatch[2]) : '';
+    if (!codeHash) return json({ paired: false }, 200, '配对尚未确认。', { 'Cache-Control': 'no-store' });
+    const row = legacyMatch
+      ? await first(rootDb, 'SELECT code_hash,class_id,expires_at,consumed_at FROM device_pairing_codes WHERE pairing_id=? AND terminal_id=?', legacyMatch[1], body.terminal_id)
+      : await first(rootDb, 'SELECT code_hash,class_id,expires_at,consumed_at FROM device_pairing_codes WHERE code_hash=? AND terminal_id=? ORDER BY created_at DESC LIMIT 1', codeHash, body.terminal_id);
+    if (!row) return json({ paired: false }, 200, '配对尚未确认。', { 'Cache-Control': 'no-store' });
+    if (!safeEqual(row.code_hash, codeHash)) return json({ paired: false }, 200, '配对尚未确认。', { 'Cache-Control': 'no-store' });
+    if (row.consumed_at && row.class_id) return json({ paired: true, class_id: row.class_id, paired_at: row.consumed_at }, 200, '终端已完成配对。', { 'Cache-Control': 'no-store' });
+    if (Date.parse(row.expires_at) <= Date.now()) return json({ paired: false, expired: true }, 200, '配对码已过期。', { 'Cache-Control': 'no-store' });
+    return json({ paired: false, expires_at: row.expires_at }, 200, '等待管理端确认。', { 'Cache-Control': 'no-store' });
+  }
+
+  if ((path === '/api/display/students' && method === 'GET') || (path === '/api/display/roll-call' && method === 'POST')) {
+    await resolveDisplayTerminal(request, rootDb);
+    error(404, '此版本不提供学生名单或随机抽选功能；已有历史数据仍保留。');
+  }
+
+  if (path === '/api/display/whiteboard/ownership' && method === 'POST') {
+    const terminal = await resolveDisplayTerminal(request, rootDb);
+    const body = await readJson(request);
+    if (typeof body.active !== 'boolean') error(400, '白板占用状态无效。');
+    const displayState = await readDeviceDisplayState(terminal.db, terminal.terminalId);
+    if (body.active && !displayState.settings.local_controls_enabled) error(403, '大屏本地课堂操作已由管理端锁定。');
+    const row = await first(terminal.db, "SELECT terminal_id,terminal_name,last_seen,interaction_state_json FROM display_terminals WHERE terminal_id=? AND terminal_kind='screen'", terminal.terminalId);
+    if (!row) error(409, '终端尚未完成首次心跳，暂时无法更新白板占用状态。');
+    const interaction = parseStoredJson(row.interaction_state_json, {});
+    interaction.whiteboard_local_active = body.active;
+    interaction.whiteboard_state = body.active ? 'LOCAL_ACTIVE' : 'IDLE';
+    if (body.active) {
+      interaction.whiteboard_remote_session_id = '';
+      interaction.whiteboard_remote_expires_at = '';
+    }
+    await run(terminal.db, 'UPDATE display_terminals SET interaction_state_json=? WHERE terminal_id=?', JSON.stringify(interaction), terminal.terminalId);
+    return json({ state: interaction.whiteboard_state, local_active: body.active }, 200, '白板占用状态已更新。', { 'Cache-Control': 'no-store' });
+  }
+
+  if (path === '/api/display/whiteboard' && ['GET','POST'].includes(method)) {
+    const terminal = await resolveDisplayTerminal(request, rootDb);
+    const state = await first(terminal.db, 'SELECT document_json,revision,updated_at FROM whiteboard_state WHERE id=1');
+    const document = normalizeWhiteboardDocument(parseStoredJson(state?.document_json, { strokes: [], redo: [] }));
+    if (method === 'GET') return json({ document, revision: Number(state?.revision || 0), updated_at: state?.updated_at || null }, 200, '白板已同步。', { 'Cache-Control': 'no-store' });
+    error(403, '大屏本地白板只保存在本机；远程白板笔迹仅允许管理端单向推送。');
+  }
+
+  if (path === '/api/display/local-control' && method === 'POST') {
+    const terminal = await resolveDisplayTerminal(request, rootDb);
+    const state = await readDeviceDisplayState(terminal.db, terminal.terminalId);
+    const body = await readJson(request);
+    const canExitWhiteboard = body.action === 'mode' && body.mode !== 'whiteboard' && state.settings.mode === 'whiteboard';
+    // A local control lock prevents entering new tools, but must never trap the
+    // teacher inside an already-open whiteboard.
+    const isMediaCompletion = body.action === 'media_complete';
+    if (!state.settings.local_controls_enabled && !canExitWhiteboard && !isMediaCompletion) error(403, '大屏本地课堂操作已由管理端锁定。');
+    let settings;
+    if (body.action === 'mode' && ['standard','immersive','whiteboard','desktop_clock','countdown','information','media'].includes(body.mode)) {
+      settings = validateDisplaySettings({ ...state.settings, mode: body.mode, black_screen: false, frozen: false }, state.settings);
+    } else if (body.action === 'setting') {
+      const allowed = new Set(['library_visible','auto_play','auto_page_turn','loop_playback','black_screen','frozen']);
+      if (!allowed.has(body.key) || typeof body.value !== 'boolean') error(400, '该本地展示设置无效。');
+      settings = validateDisplaySettings({ ...state.settings, [body.key]: body.value }, state.settings);
+    } else if (isMediaCompletion) {
+      if (state.settings.mode !== 'media') error(409, '大屏已经离开媒体展示，未更改当前模式。');
+      const current = await first(terminal.db,'SELECT media_id,playback_mode,return_mode FROM display_device_media_queue WHERE terminal_id=? ORDER BY position LIMIT 1',terminal.terminalId);
+      if (!current || current.playback_mode !== 'restore' || (body.media_id && body.media_id !== current.media_id)) error(409, '当前播放任务不需要恢复展示模式。');
+      const returnMode = ['standard','immersive','whiteboard','desktop_clock','countdown','information'].includes(current.return_mode) ? current.return_mode : 'standard';
+      settings = validateDisplaySettings({ ...state.settings, mode:returnMode, auto_play:false, black_screen:false, frozen:false }, state.settings);
+    } else if (body.action === 'timer') {
+      const action = body.timer_action;
+      if (!['start','pause','resume','reset','end'].includes(action)) error(400, '课堂计时操作无效。');
+      const nowMs = Date.now();
+      const timerType = body.timer_type === 'countup' ? 'countup' : 'countdown';
+      const duration = Number(body.duration_seconds ?? state.settings.countdown_duration_seconds ?? 2700);
+      if (!Number.isSafeInteger(duration) || duration < 30 || duration > 86400) error(400, '计时时长须为 30 秒至 24 小时。');
+      const title = body.title === undefined ? state.settings.timer_title || state.settings.countdown_title : String(body.title).slice(0,120);
+      const current = state.settings;
+      const remaining = current.countdown_status === 'running' && current.countdown_end_at
+        ? Math.max(0, Math.ceil((Date.parse(current.countdown_end_at) - nowMs) / 1000))
+        : Math.max(0, Number(current.countdown_remaining_seconds) || duration);
+      const displayMode = ['floating','fullscreen'].includes(body.display_mode) ? body.display_mode : current.timer_display_mode || 'fullscreen';
+      const elapsed = current.timer_status === 'running' && Number.isFinite(Date.parse(current.timer_started_at || ''))
+        ? Math.max(0, Math.ceil((Number(current.timer_elapsed_seconds)||0)+(nowMs-Date.parse(current.timer_started_at))/1000))
+        : Math.max(0,Number(current.timer_elapsed_seconds)||0);
+      settings = { ...current, timer_type:timerType, timer_display_mode:displayMode, countdown_mode:'duration', timer_title:title, countdown_title:title, countdown_duration_seconds:duration };
+      if(action==='start'){
+        if(displayMode==='fullscreen'){
+          if(current.mode!=='countdown')settings.timer_previous_mode=current.mode;
+          settings.mode='countdown';
+        }else if(current.mode==='countdown'&&current.timer_display_mode==='fullscreen')settings.mode=current.timer_previous_mode||'standard';
+      }
+      if (timerType === 'countup') {
+        if(action==='start'){settings.timer_status='running';settings.countdown_status='running';settings.timer_started_at=new Date(nowMs).toISOString();settings.timer_elapsed_seconds=0;settings.countdown_remaining_seconds=0;settings.countdown_end_at='';}
+        else if(action==='pause'){if(current.timer_status!=='running')error(409,'当前计时没有运行。');settings.timer_status='paused';settings.countdown_status='paused';settings.timer_elapsed_seconds=elapsed;settings.timer_started_at='';settings.countdown_remaining_seconds=elapsed;settings.countdown_end_at='';}
+        else if(action==='resume'){if(current.timer_status!=='paused')error(409,'当前计时无法继续。');settings.timer_status='running';settings.countdown_status='running';settings.timer_started_at=new Date(nowMs).toISOString();settings.timer_elapsed_seconds=elapsed;settings.countdown_end_at='';}
+        else {settings.timer_status=action==='end'?'finished':'idle';settings.countdown_status=action==='end'?'finished':'idle';settings.timer_elapsed_seconds=action==='end'?elapsed:0;settings.timer_started_at='';settings.countdown_end_at='';settings.countdown_remaining_seconds=action==='end'?elapsed:0;if(current.mode==='countdown'&&current.timer_display_mode==='fullscreen')settings.mode=current.timer_previous_mode||'standard';}
+      } else if (action === 'start') { settings.timer_status='running'; settings.countdown_status='running'; settings.timer_started_at=''; settings.countdown_remaining_seconds=duration; settings.countdown_end_at=new Date(nowMs+duration*1000).toISOString(); }
+      else if (action === 'pause') { if(current.timer_status!=='running') error(409,'当前计时没有运行。'); settings.timer_status='paused'; settings.countdown_status='paused'; settings.countdown_remaining_seconds=remaining; settings.countdown_end_at=''; }
+      else if (action === 'resume') { if(current.timer_status!=='paused'||remaining<=0) error(409,'当前计时无法继续。'); settings.timer_status='running'; settings.countdown_status='running'; settings.countdown_remaining_seconds=remaining; settings.countdown_end_at=new Date(nowMs+remaining*1000).toISOString(); }
+      else { settings.timer_status=action==='end'?'finished':'idle'; settings.countdown_status=action==='end'?'finished':'idle'; settings.timer_started_at=''; settings.countdown_end_at=''; settings.countdown_remaining_seconds=action==='end'?0:duration;if(action==='end'&&current.mode==='countdown'&&current.timer_display_mode==='fullscreen')settings.mode=current.timer_previous_mode||'standard'; }
+      settings = validateDisplaySettings(settings, current);
+    } else error(400, '该大屏本地操作不受支持。');
+    const command = await saveDisplaySettingsCommand(terminal.db, state, settings, body.action === 'timer' ? 'countdown' : 'settings', terminal.terminalId);
+    await logAction(terminal.db, body.action==='timer'?'display.local.timer':'display.local.mode', terminal.terminalId, { mode: settings.mode, timer_status:settings.timer_status, command_id: command.command_id });
+    return json({ command, mode: settings.mode, settings }, 202, '本地操作已发送，等待大屏应用确认。', { 'Cache-Control': 'no-store' });
+  }
+
   if (path === '/api/display/state' && method === 'GET') {
-    return json(await readDisplayState(db), 200, '大屏状态已同步。', { 'Cache-Control': 'no-store' });
+    const terminalId = request.headers.get('X-ClassNote-Terminal') || '';
+    const previewClassId = request.headers.get('X-ClassNote-Preview-Class') || '';
+    const displayTerminalId = previewClassId
+      ? await previewTerminalForClass(request, rootDb, previewClassId)
+      : /^[A-Za-z0-9_-]{16,80}$/.test(terminalId) ? terminalId : null;
+    await settleExpiredCountdown(db, displayTerminalId);
+    let state = await applyCurrentDisplayPlan(db, displayTerminalId ? await readDeviceDisplayState(db, displayTerminalId) : await readDisplayState(db), displayTerminalId);
+    let local;
+    try { local = localCalendarParts(new Date(), state.settings.time_zone || 'Asia/Shanghai'); }
+    catch { local = localCalendarParts(new Date(), 'UTC'); }
+    const terminalBinding = displayTerminalId ? await first(rootDb, "SELECT class_id,status FROM class_devices WHERE terminal_id=? AND status='bound'", displayTerminalId) : null;
+    const wallpaperClassId = previewClassId || terminalBinding?.class_id || 'default';
+    const requestedWhiteboardRevisionRaw = new URL(request.url).searchParams.get('whiteboard_revision');
+    const requestedWhiteboardRevision = requestedWhiteboardRevisionRaw === null ? Number.NaN : Number(requestedWhiteboardRevisionRaw);
+    const [announcement, courses, weekCourses, tasks, layout, whiteboardMeta, classWallpaper, deviceWallpaper, classInfo] = await Promise.all([
+      activeAnnouncement(db),
+      coursesForDate(db, local.date, local.weekday),
+      all(db,'SELECT id,weekday,title,start_time,end_time,notes FROM class_schedule ORDER BY weekday,start_time,id'),
+      all(db, "SELECT id,title,content,due_date FROM learning_tasks WHERE status='open' AND show_on_display=1 ORDER BY CASE WHEN due_date='' THEN 1 ELSE 0 END,due_date,id LIMIT 12"),
+      informationLayout(db),
+      first(db, 'SELECT revision,updated_at FROM whiteboard_state WHERE id=1'),
+      first(rootDb, 'SELECT wallpaper_id,settings_json,updated_at FROM class_wallpapers WHERE class_id=?', wallpaperClassId),
+      terminalBinding ? first(rootDb, 'SELECT wallpaper_id,settings_json,updated_at FROM device_wallpaper_overrides WHERE terminal_id=? AND class_id=?', displayTerminalId, wallpaperClassId) : Promise.resolve(null),
+      first(rootDb, 'SELECT class_id,name FROM classes WHERE class_id=?', wallpaperClassId)
+    ]);
+    let mediaQueue = displayTerminalId ? await all(db, `SELECT q.id,q.media_id,q.position,q.duration_seconds,q.fit,q.start_page,q.start_at_seconds,q.playback_mode,q.pdf_auto_page_seconds,q.video_end_behavior,q.return_mode,a.kind,a.filename,a.content_type,a.bytes
+      FROM display_device_media_queue q JOIN media_assets a ON a.id=q.media_id
+      WHERE q.terminal_id=? AND a.deleted_at IS NULL ORDER BY q.position`, displayTerminalId) : [];
+    if (!mediaQueue.length) mediaQueue = await all(db, `SELECT q.id,q.media_id,q.position,q.duration_seconds,q.fit,1 AS start_page,0 AS start_at_seconds,q.playback_mode,q.pdf_auto_page_seconds,q.video_end_behavior,'' AS return_mode,a.kind,a.filename,a.content_type,a.bytes
+      FROM display_media_queue q JOIN media_assets a ON a.id=q.media_id WHERE a.deleted_at IS NULL ORDER BY q.position`);
+    state.announcement = announcement;
+    state.courses = courses;
+    state.week_courses = weekCourses;
+    state.tasks = tasks;
+    state.class_info = classInfo ? { class_id: classInfo.class_id, name: classInfo.name } : null;
+    const resolvedLayout = state.settings.information_layout_config || layout;
+    state.information_layout = resolvedLayout ? { ...resolvedLayout, widgets: resolvedLayout.widgets } : null;
+    state.weather = await activeWeatherForLayout(resolvedLayout);
+    const includeRemoteWhiteboard = state.settings.mode === 'whiteboard'
+      && (!Number.isSafeInteger(requestedWhiteboardRevision) || requestedWhiteboardRevision !== Number(whiteboardMeta?.revision || 0));
+    const whiteboardDocumentRow = includeRemoteWhiteboard
+      ? await first(db, 'SELECT document_json FROM whiteboard_state WHERE id=1')
+      : null;
+    state.whiteboard = state.settings.mode === 'whiteboard'
+      ? { ...(whiteboardDocumentRow ? { document: normalizeWhiteboardDocument(parseStoredJson(whiteboardDocumentRow.document_json, { strokes: [], redo: [] })) } : {}), revision: Number(whiteboardMeta?.revision || 0), updated_at: whiteboardMeta?.updated_at || null }
+      : { revision: Number(whiteboardMeta?.revision || 0), updated_at: whiteboardMeta?.updated_at || null };
+    state.media_queue = mediaQueue.map(item => ({ ...item, url: `/api/media/${item.kind}/${item.media_id}` }));
+    state.media_playback_mode = mediaQueue[0]?.playback_mode || 'manual';
+    const selectedWallpaper = deviceWallpaper || classWallpaper;
+    const activeClockLayout = state.settings.desktop_clock_layouts?.find(item => item.id === state.settings.desktop_clock_active_layout_id);
+    const layoutWallpaperId = activeClockLayout?.wallpaper?.id || '';
+    const legacyWallpaperId = selectedWallpaper?.wallpaper_id || '';
+    const activeWallpaperId = /^custom:[A-Za-z0-9_-]{20,80}$/.test(layoutWallpaperId) ? layoutWallpaperId : /^custom:[A-Za-z0-9_-]{20,80}$/.test(legacyWallpaperId) ? legacyWallpaperId : '';
+    state.wallpaper = {
+      wallpaper_id: activeWallpaperId,
+      settings: activeClockLayout?.wallpaper || parseStoredJson(selectedWallpaper?.settings_json, {}),
+      updated_at: selectedWallpaper?.updated_at || null,
+      is_device_override: Boolean(deviceWallpaper)
+    };
+    state.local_date = local.date;
+    return json(state, 200, '大屏状态已同步。', { 'Cache-Control': 'no-store' });
   }
 
   if (path === '/api/display/heartbeat' && method === 'POST') {
@@ -600,15 +2088,91 @@ async function routeApi(request, env, url) {
     const page = Number(body.page || 1);
     if (!Number.isSafeInteger(page) || page < 1 || page > 1000) error(400, '当前页码无效。');
     const terminalKind = body.kind === 'preview' ? 'preview' : 'screen';
-    const state = await readDisplayState(db);
-    const mode = ['standard', 'immersive', 'standby'].includes(body.mode) ? body.mode : state.settings.mode;
+    // A same-origin preview iframe is not a classroom device and must never overwrite
+    // the persistent physical-screen row (both share localStorage on this origin).
+    if (terminalKind === 'preview') return json({ registered: false, preview: true, server_time: timestamp() }, 200, '布局预览不注册为教室终端。', { 'Cache-Control': 'no-store' });
+    const binding = await first(rootDb, 'SELECT class_id,terminal_name,status,credential_hash FROM class_devices WHERE terminal_id=?', body.terminal_id);
+    if (!binding || binding.status !== 'bound') return json({ registered: false, pairing_required: true, terminal_id: body.terminal_id, server_time: timestamp() }, 200, '请先通过管理端完成终端配对。', { 'Cache-Control': 'no-store' });
+    if (binding.credential_hash && !safeEqual(binding.credential_hash, await sha256Hex(typeof body.terminal_token === 'string' ? body.terminal_token : ''))) {
+      error(403, '终端凭证无效，请在管理端解除绑定后重新配对。');
+    }
+    const displayClassId = binding.class_id;
+    db = classDb(rootDb, displayClassId);
+    await settleExpiredCountdown(db, body.terminal_id);
+    const state = await readDeviceDisplayState(db, body.terminal_id);
+    const modes = ['standard', 'immersive', 'desktop_clock', 'countdown', 'information', 'media', 'whiteboard'];
+    const mode = modes.includes(body.mode) ? body.mode : state.settings.mode;
     const now = timestamp();
-    await run(db, `INSERT INTO display_terminals(terminal_id,terminal_kind,last_seen,entry_id,current_page,mode,config_revision,control_revision)
-      VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(terminal_id) DO UPDATE SET terminal_kind=excluded.terminal_kind,last_seen=excluded.last_seen,
-      entry_id=excluded.entry_id,current_page=excluded.current_page,mode=excluded.mode,
-      config_revision=excluded.config_revision,control_revision=excluded.control_revision`,
-    body.terminal_id, terminalKind, now, entryId, page, mode, state.config_revision, state.control.revision);
-    return json({ last_seen: now }, 200, '大屏状态已上报。', { 'Cache-Control': 'no-store' });
+    await run(db, `UPDATE display_commands SET status='expired',error='终端超过有效时间未确认。'
+      WHERE status IN ('pending','received') AND created_at<?`, new Date(Date.now() - 5 * 60 * 1000).toISOString());
+    const resolution = typeof body.resolution === 'string' && /^\d{2,5}x\d{2,5}$/.test(body.resolution) ? body.resolution : '';
+    const terminalName = typeof body.terminal_name === 'string' && body.terminal_name.trim().length <= 80
+      ? body.terminal_name.trim() : '教室大屏';
+    const userAgent = typeof body.user_agent === 'string' ? body.user_agent.slice(0, 512) : '';
+    const appliedConfigRevision = boundedRevision(body.applied_config_revision, state.config_revision);
+    const appliedControlRevision = boundedRevision(body.applied_control_revision, state.control.revision);
+    const receivedConfigRevision = boundedRevision(body.received_config_revision, state.config_revision);
+    const receivedControlRevision = boundedRevision(body.received_control_revision, state.control.revision);
+    const uptime = Number(body.uptime_seconds);
+    const latency = body.latency_ms == null ? Number.NaN : Number(body.latency_ms);
+    const safeUptime = Number.isFinite(uptime) && uptime >= 0 ? Math.min(315360000, Math.floor(uptime)) : 0;
+    const safeLatency = Number.isFinite(latency) && latency >= 0 ? Math.min(60000, Math.floor(latency)) : null;
+    const reportedInteraction = body.interaction_state && typeof body.interaction_state === 'object' && !Array.isArray(body.interaction_state)
+      ? body.interaction_state : {};
+    const interactionTools = new Set(['display','whiteboard','annotation','spotlight','magnifier','tools','timer','controls','library','media','pdf']);
+    const interactionStatuses = new Set(['idle','running','paused','finished']);
+    const previousTerminal = await first(db, "SELECT interaction_state_json FROM display_terminals WHERE terminal_id=? AND terminal_kind='screen' ORDER BY last_seen DESC LIMIT 1", body.terminal_id);
+    const previousInteraction = parseStoredJson(previousTerminal?.interaction_state_json, {});
+    const previousRemoteExpiry = Date.parse(previousInteraction.whiteboard_remote_expires_at || '');
+    const remoteSessionActive = typeof previousInteraction.whiteboard_remote_session_id === 'string'
+      && previousInteraction.whiteboard_remote_session_id.length >= 12 && Number.isFinite(previousRemoteExpiry) && previousRemoteExpiry > Date.now();
+    const whiteboardLocalActive = reportedInteraction.whiteboard_active === true && reportedInteraction.whiteboard_local_active === true;
+    const interactionState = {
+      active_tool: interactionTools.has(reportedInteraction.active_tool) ? reportedInteraction.active_tool : 'display',
+      whiteboard_active: reportedInteraction.whiteboard_active === true,
+      whiteboard_local_active: whiteboardLocalActive,
+      whiteboard_state: whiteboardLocalActive ? 'LOCAL_ACTIVE' : remoteSessionActive ? 'REMOTE_ACTIVE' : 'IDLE',
+      whiteboard_remote_session_id: !whiteboardLocalActive && remoteSessionActive ? previousInteraction.whiteboard_remote_session_id : '',
+      whiteboard_remote_expires_at: !whiteboardLocalActive && remoteSessionActive ? previousInteraction.whiteboard_remote_expires_at : '',
+      annotation_active: reportedInteraction.annotation_active === true,
+      whiteboard_page: Number.isSafeInteger(Number(reportedInteraction.whiteboard_page)) ? Math.max(1, Math.min(1000, Number(reportedInteraction.whiteboard_page))) : 1,
+      whiteboard_pages: Number.isSafeInteger(Number(reportedInteraction.whiteboard_pages)) ? Math.max(1, Math.min(1000, Number(reportedInteraction.whiteboard_pages))) : 1,
+      whiteboard_sync: typeof reportedInteraction.whiteboard_sync === 'string' ? reportedInteraction.whiteboard_sync.slice(0, 40) : '未知',
+      timer_status: interactionStatuses.has(reportedInteraction.timer_status) ? reportedInteraction.timer_status : 'idle',
+      timer_type: typeof reportedInteraction.timer_type === 'string' && ['countdown','countup','focus','date','exam'].includes(reportedInteraction.timer_type) ? reportedInteraction.timer_type : 'countdown',
+      timer_remaining_seconds: Number.isFinite(Number(reportedInteraction.timer_remaining_seconds)) ? Math.max(0, Math.min(31536000, Math.floor(Number(reportedInteraction.timer_remaining_seconds)))) : 0,
+      image_zoom_active: reportedInteraction.image_zoom_active === true,
+      image_zoom_scale: Number.isFinite(Number(reportedInteraction.image_zoom_scale)) ? Math.max(1, Math.min(8, Number(reportedInteraction.image_zoom_scale))) : 1,
+      fullscreen: reportedInteraction.fullscreen === true,
+      toolbar_visible: reportedInteraction.toolbar_visible === true,
+      local_controls_enabled: reportedInteraction.local_controls_enabled !== false
+    };
+    await run(db, `INSERT INTO display_terminals(
+        terminal_id,terminal_kind,terminal_name,first_seen,last_seen,entry_id,current_page,mode,config_revision,control_revision,
+        resolution,user_agent,applied_config_revision,applied_control_revision,uptime_seconds,latency_ms,interaction_state_json
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(class_id,terminal_id) DO UPDATE SET
+        terminal_kind='screen',terminal_name=excluded.terminal_name,first_seen=CASE WHEN display_terminals.first_seen='' THEN excluded.first_seen ELSE display_terminals.first_seen END,
+        last_seen=excluded.last_seen,entry_id=excluded.entry_id,current_page=excluded.current_page,mode=excluded.mode,
+        config_revision=excluded.config_revision,control_revision=excluded.control_revision,resolution=excluded.resolution,
+        user_agent=excluded.user_agent,applied_config_revision=excluded.applied_config_revision,
+        applied_control_revision=excluded.applied_control_revision,uptime_seconds=excluded.uptime_seconds,latency_ms=excluded.latency_ms,
+        interaction_state_json=excluded.interaction_state_json`,
+      body.terminal_id, terminalKind, terminalName, now, now, entryId, page, mode, state.config_revision, state.control.revision,
+      resolution, userAgent, appliedConfigRevision, appliedControlRevision, safeUptime, safeLatency, JSON.stringify(interactionState));
+    await run(rootDb, 'UPDATE class_devices SET terminal_name=?,last_seen=?,updated_at=? WHERE terminal_id=? AND status=\'bound\'', terminalName, now, now, body.terminal_id);
+    await run(db, `UPDATE display_commands SET status='received',received_at=COALESCE(received_at,?)
+      WHERE status='pending' AND target_terminal_id=?
+        AND ((command_type IN ('settings','countdown') AND revision<=?) OR (command_type='control' AND revision<=?))`,
+      now, body.terminal_id, receivedConfigRevision, receivedControlRevision);
+    await run(db, `UPDATE display_commands SET status='applied',received_at=COALESCE(received_at,?),applied_at=COALESCE(applied_at,?)
+      WHERE status IN ('pending','received') AND target_terminal_id=?
+        AND ((command_type IN ('settings','countdown') AND revision<=?) OR (command_type='control' AND revision<=?))`,
+      now, now, body.terminal_id, appliedConfigRevision, appliedControlRevision);
+    return json({ registered: true, terminal_id: body.terminal_id, last_seen: now, server_time: now,
+      config_revision: state.config_revision, control_revision: state.control.revision,
+      applied_config_revision: appliedConfigRevision, applied_control_revision: appliedControlRevision },
+    200, '大屏状态已上报。', { 'Cache-Control': 'no-store' });
   }
 
   if (path === '/api/queue' && method === 'GET') {
@@ -628,56 +2192,1581 @@ async function routeApi(request, env, url) {
     return json(entry);
   }
 
+  if (path === '/api/admin/login' && method === 'POST') {
+    const origin = request.headers.get('Origin');
+    if (!origin || new URL(origin).host !== new URL(request.url).host) error(403, '登录请求来源无效。');
+    if (!(request.headers.get('Content-Type') || '').toLowerCase().includes('application/json')) error(415, '登录请求必须使用 JSON。');
+    const body = await readJson(request);
+    if (adminSecurity.login_enabled) {
+      if (!adminSecurity.password_hash) error(503, '管理员密码尚未设置，请联系系统部署管理员。');
+      if (!await verifyAdminPassword(body.password, adminSecurity.password_hash, env)) error(401, '管理员密码不正确。');
+    }
+    const issued = await issueAdminSession(rootDb, env);
+    const activeClassId = issued.session.active_class_id || 'default';
+    const activeClass = await first(rootDb, 'SELECT class_id,name,class_code,status FROM classes WHERE class_id=?', activeClassId);
+    return json({ authenticated: true, csrf_token: issued.session.csrf_token, expires_at: issued.session.expires_at,
+      active_class_id: activeClassId, active_class: activeClass || { class_id: 'default', name: '默认班级', class_code: 'DEFAULT', status: 'active' } }, 200, '会话已就绪。',
+      { 'Set-Cookie': issued.cookie, 'Cache-Control': 'no-store' });
+  }
   if (path === '/api/admin/session' && method === 'GET') {
-    const issued = await issueSession(request, db, env);
-    return json({ csrf_token: issued.session.csrf_token, expires_at: issued.session.expires_at }, 200, '会话已就绪。',
-      issued.cookie ? { 'Set-Cookie': issued.cookie, 'Cache-Control': 'no-store' } : { 'Cache-Control': 'no-store' });
+    let session = await readSession(request, rootDb, env);
+    let setCookie = null;
+    if (!isAuthenticatedSession(session)) {
+      if (adminSecurity.login_enabled) error(401, '请先登录管理端。');
+      const issued = await issueAdminSession(rootDb, env);
+      session = issued.session;
+      setCookie = issued.cookie;
+    }
+    const activeClassId = session.active_class_id || 'default';
+    const activeClass = await first(rootDb, 'SELECT class_id,name,class_code,status FROM classes WHERE class_id=?', activeClassId);
+    return json({ authenticated: true, csrf_token: session.csrf_token, expires_at: session.expires_at,
+      active_class_id: activeClassId, active_class: activeClass || { class_id: 'default', name: '默认班级', class_code: 'DEFAULT', status: 'active' },
+      login_enabled: adminSecurity.login_enabled }, 200, '管理会话有效。', { 'Cache-Control': 'no-store', ...(setCookie ? { 'Set-Cookie': setCookie } : {}) });
+  }
+  if (path === '/api/admin/logout' && method === 'POST') {
+    const session = await requireCsrf(request, rootDb, env);
+    await run(rootDb, 'DELETE FROM admin_sessions WHERE sid=?', session.sid);
+    return json({ logged_out: true }, 200, '已退出管理端。', {
+      'Set-Cookie': `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=0`,
+      'Cache-Control': 'no-store'
+    });
   }
   if (!path.startsWith('/api/admin/')) error(404, '找不到该 API。');
 
   let session = null;
-  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) session = await requireCsrf(request, db, env);
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) session = await requireCsrf(request, rootDb, env);
+  else session = await readSession(request, rootDb, env);
+  if (!isAuthenticatedSession(session)) error(401, '请先登录管理端。');
+
+  if (path === '/api/admin/security' && method === 'GET') {
+    return json({ login_enabled: adminSecurity.login_enabled, has_password: adminSecurity.has_password, updated_at: adminSecurity.updated_at }, 200, '管理员访问设置已读取。', { 'Cache-Control': 'no-store' });
+  }
+  if (path === '/api/admin/security' && method === 'PUT') {
+    const body = await readJson(request);
+    if (body.login_enabled !== undefined && typeof body.login_enabled !== 'boolean') error(400, '登录开关值无效。');
+    const loginEnabled = body.login_enabled === undefined ? adminSecurity.login_enabled : body.login_enabled;
+    const newPassword = body.new_password === undefined ? '' : body.new_password;
+    const confirmPassword = body.confirm_password === undefined ? '' : body.confirm_password;
+    let passwordHash = adminSecurity.stored_password_hash;
+    if (newPassword !== '') {
+      if (typeof newPassword !== 'string' || newPassword.length < 12 || newPassword.length > 512) error(400, '管理员密码长度需为 12 至 512 个字符。');
+      if (newPassword !== confirmPassword) error(400, '两次输入的管理员密码不一致。');
+      if (adminSecurity.login_enabled && !await verifyAdminPassword(body.current_password, adminSecurity.password_hash, env)) error(401, '当前管理员密码不正确。');
+      passwordHash = await hashAdminPassword(newPassword, env);
+    } else if (confirmPassword) {
+      error(400, '请输入新的管理员密码。');
+    }
+    if (loginEnabled && !adminSecurity.login_enabled && !passwordHash) error(409, '重新启用管理员登录前，请先设置新密码。');
+    if (loginEnabled && !passwordHash && !env.ADMIN_PASSWORD_HASH) error(409, '启用管理员登录前，请先设置管理员密码。');
+
+    const now = timestamp();
+    await run(rootDb, `INSERT INTO admin_security_settings(id,login_enabled,password_hash,updated_at) VALUES(1,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET login_enabled=excluded.login_enabled,password_hash=excluded.password_hash,updated_at=excluded.updated_at`,
+      loginEnabled ? 1 : 0, passwordHash, now);
+    const sessionRevoked = loginEnabled && (!adminSecurity.login_enabled || newPassword !== '');
+    if (sessionRevoked) await run(rootDb, 'DELETE FROM admin_sessions');
+    else if (newPassword) await run(rootDb, 'DELETE FROM admin_sessions WHERE sid<>?', session.sid);
+    await logAction(rootDb, 'admin.security.update', null, { login_enabled: loginEnabled, password_changed: Boolean(newPassword) });
+    const headers = { 'Cache-Control': 'no-store' };
+    if (sessionRevoked) headers['Set-Cookie'] = `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=0`;
+    return json({ login_enabled: loginEnabled, has_password: Boolean(passwordHash || env.ADMIN_PASSWORD_HASH), updated_at: now, session_revoked: sessionRevoked }, 200,
+      loginEnabled ? '管理员登录已开启。' : '管理员登录已关闭。', headers);
+  }
+
+  if (path === '/api/admin/classes' && method === 'GET') {
+    const rows = await all(rootDb, 'SELECT class_id,name,class_code,notes,status,created_at,updated_at FROM classes ORDER BY CASE WHEN status=\'active\' THEN 0 ELSE 1 END,name,class_id');
+    const classes = await Promise.all(rows.map(async row => {
+      const scoped = classDb(rootDb, row.class_id);
+      const [entries, drafts, scheduled, terminals, totalDevices] = await Promise.all([
+        first(scoped, "SELECT COUNT(*) AS count FROM knowledge_entries WHERE status='published'"),
+        first(scoped, 'SELECT COUNT(*) AS count FROM knowledge_drafts'),
+        first(scoped, "SELECT COUNT(*) AS count FROM scheduled_entries WHERE status IN ('pending','publishing')"),
+        all(scoped, "SELECT terminal_id,last_seen,mode,terminal_name FROM display_terminals WHERE terminal_kind='screen' ORDER BY last_seen DESC"),
+        first(rootDb, "SELECT COUNT(*) AS count FROM class_devices WHERE class_id=? AND status='bound'", row.class_id)
+      ]);
+      const nowMs = Date.now();
+      const online = terminals.filter(item => nowMs - Date.parse(item.last_seen) <= 15_000).length;
+      const unstable = terminals.filter(item => { const age = nowMs - Date.parse(item.last_seen); return age > 15_000 && age <= 30_000; }).length;
+      const entryCount = Number(entries?.count || 0);
+      return { ...row, current: row.class_id === (session?.active_class_id || 'default'),
+        entry_count: entryCount, draft_count: Number(drafts?.count || 0), scheduled_count: Number(scheduled?.count || 0),
+        terminal_count: Number(totalDevices?.count || terminals.length), online_count: online, unstable_count: unstable,
+        offline_count: Math.max(0, Number(totalDevices?.count || terminals.length) - online - unstable) };
+    }));
+    return json(classes);
+  }
+  if (path === '/api/admin/classes/active' && method === 'PUT') {
+    const body = await readJson(request);
+    const classId = typeof body.class_id === 'string' ? body.class_id : '';
+    const target = await first(rootDb, "SELECT class_id,name,status FROM classes WHERE class_id=?", classId);
+    if (!target) error(404, '找不到该班级。');
+    if (target.status !== 'active') error(409, '归档班级需要先恢复，才能切换进入。');
+    await run(rootDb, 'UPDATE admin_sessions SET active_class_id=? WHERE sid=?', classId, session.sid);
+    await logAction(rootDb, 'class.switch', classId, { name: target.name });
+    return json({ class_id: target.class_id, name: target.name, status: target.status }, 200, '已切换班级。');
+  }
+  if (path === '/api/admin/classes' && method === 'POST') {
+    const body = await readJson(request);
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    const code = typeof body.class_code === 'string' ? body.class_code.trim().toUpperCase() : '';
+    const notes = typeof body.notes === 'string' ? body.notes.trim() : '';
+    if (name.length < 1 || name.length > 100) error(400, '班级名称需为 1 至 100 个字符。');
+    if (code && (code.length > 32 || !/^[A-Z0-9_-]+$/.test(code))) error(400, '班级编号仅支持 32 位以内的大写字母、数字、横线和下划线。');
+    if (notes.length > 500) error(400, '班级备注不能超过 500 个字符。');
+    if (code && await first(rootDb, 'SELECT class_id FROM classes WHERE upper(class_code)=?', code)) error(409, '该班级编号已使用。');
+    const classId = `cl_${randomToken(12)}`;
+    const now = timestamp();
+    await run(rootDb, 'INSERT INTO classes(class_id,name,class_code,notes,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)', classId,name,code,notes,'active',now,now);
+    const scoped = classDb(rootDb, classId);
+    await run(scoped, `INSERT INTO display_state(id,settings,config_revision,control_source,current_entry_id,current_page,control_revision,updated_at)
+      VALUES(1,?,1,'history',NULL,1,1,?) ON CONFLICT(class_id,id) DO NOTHING`, JSON.stringify(DEFAULT_DISPLAY_SETTINGS), now);
+    await run(scoped, `INSERT INTO workspace_preferences(id,quick_tools_json,recent_items_json,search_history_json,updated_at)
+      VALUES(1,'["courses","timers","announcements","whiteboard","media","tasks","layouts","plans"]','[]','[]',?) ON CONFLICT(class_id,id) DO NOTHING`, now);
+    await run(scoped, `INSERT INTO whiteboard_state(id,document_json,revision,updated_at) VALUES(1,'{"strokes":[],"redo":[]}',0,?) ON CONFLICT(class_id,id) DO NOTHING`, now);
+    await run(rootDb, `INSERT INTO class_wallpapers(class_id,wallpaper_id,settings_json,updated_at) VALUES(?, '','{}',?) ON CONFLICT(class_id) DO NOTHING`, classId, now);
+    await logAction(rootDb, 'class.create', classId, { name, class_code: code });
+    return json({ class_id: classId, name, class_code: code, notes, status: 'active', created_at: now, updated_at: now }, 201, '班级已创建。');
+  }
+  const classRoute = path.match(/^\/api\/admin\/classes\/([A-Za-z0-9_-]{3,80})(?:\/(archive|restore))?$/);
+  if (classRoute && classRoute[1] !== 'active') {
+    const classId = classRoute[1];
+    const action = classRoute[2] || '';
+    const row = await first(rootDb, 'SELECT * FROM classes WHERE class_id=?', classId);
+    if (!row) error(404, '找不到该班级。');
+    if (method === 'PUT' && !action) {
+      const body = await readJson(request);
+      const name = typeof body.name === 'string' ? body.name.trim() : row.name;
+      const code = body.class_code === undefined ? row.class_code : typeof body.class_code === 'string' ? body.class_code.trim().toUpperCase() : '';
+      const notes = body.notes === undefined ? row.notes : typeof body.notes === 'string' ? body.notes.trim() : '';
+      if (!name || name.length > 100 || notes.length > 500 || (code && (code.length > 32 || !/^[A-Z0-9_-]+$/.test(code)))) error(400, '班级信息格式无效。');
+      if (code && await first(rootDb, 'SELECT class_id FROM classes WHERE upper(class_code)=? AND class_id<>?', code, classId)) error(409, '该班级编号已使用。');
+      await run(rootDb, 'UPDATE classes SET name=?,class_code=?,notes=?,updated_at=? WHERE class_id=?', name,code,notes,timestamp(),classId);
+      await logAction(rootDb, 'class.update', classId, { name, class_code: code });
+      return json(await first(rootDb, 'SELECT class_id,name,class_code,notes,status,created_at,updated_at FROM classes WHERE class_id=?', classId), 200, '班级信息已保存。');
+    }
+    if (method === 'POST' && (action === 'archive' || action === 'restore')) {
+      if (classId === 'default' && action === 'archive') error(409, '默认班级不能归档。');
+      const status = action === 'archive' ? 'archived' : 'active';
+      await run(rootDb, 'UPDATE classes SET status=?,updated_at=? WHERE class_id=?', status,timestamp(),classId);
+      await logAction(rootDb, `class.${action}`, classId, { name: row.name });
+      return json({ class_id: classId, status }, 200, action === 'archive' ? '班级已归档。' : '班级已恢复。');
+    }
+    if (method === 'DELETE' && !action) {
+      const body = await readJson(request);
+      if (classId === 'default' || row.status !== 'archived' || body.confirm_delete !== true) error(400, '删除班级前必须先归档，并确认永久删除。');
+      const scoped = classDb(rootDb, classId);
+      const dependencies = await Promise.all([
+        ['正式知识点', "SELECT COUNT(*) AS count FROM knowledge_entries"], ['草稿', 'SELECT COUNT(*) AS count FROM knowledge_drafts'],
+        ['待发布', 'SELECT COUNT(*) AS count FROM scheduled_entries'], ['课程表', 'SELECT COUNT(*) AS count FROM class_schedule'],
+        ['学习任务', 'SELECT COUNT(*) AS count FROM learning_tasks'], ['公告', 'SELECT COUNT(*) AS count FROM classroom_announcements'],
+        ['学生名单', 'SELECT COUNT(*) AS count FROM class_students'], ['点名记录', 'SELECT COUNT(*) AS count FROM classroom_roll_call_draws'],
+        ['媒体', 'SELECT COUNT(*) AS count FROM media_assets'], ['展示计划', 'SELECT COUNT(*) AS count FROM display_plans'],
+        ['展示队列', 'SELECT COUNT(*) AS count FROM display_queue'], ['白板记录', 'SELECT COUNT(*) AS count FROM whiteboard_snapshots']
+      ]);
+      const activeReferences = [];
+      for (const [label, sql] of dependencies) { const result = await first(scoped, sql); if (Number(result?.count || 0)) activeReferences.push({ type: label, count: Number(result.count) }); }
+      const deviceCount = Number((await first(rootDb, "SELECT COUNT(*) AS count FROM class_devices WHERE class_id=?", classId))?.count || 0);
+      if (deviceCount) activeReferences.push({ type: '绑定终端', count: deviceCount });
+      if (activeReferences.length) error(409, '该班级仍有关联数据，请保留班级或先处理相关记录。', { dependencies: activeReferences });
+      await run(rootDb, 'UPDATE admin_sessions SET active_class_id=\'default\' WHERE active_class_id=?', classId);
+      const cleanup = ['display_commands','display_terminals','display_state','workspace_preferences','whiteboard_state','classroom_roll_call_draws','class_students','class_schedule_specials','display_scenarios','information_layouts','display_config_presets','display_config_history','whiteboard_snapshots','display_media_queue','media_assets','system_logs','classroom_announcements','learning_tasks','class_schedule','display_plans','display_queue','scheduled_entries','knowledge_versions','knowledge_drafts','knowledge_entries'];
+      await scoped.batch(cleanup.map(table => scoped.prepare(`DELETE FROM ${table}`)));
+      const savedBackups = (await listBackupObjects(env)).filter(object => (object.customMetadata?.class_id || 'default') === classId);
+      for (const object of savedBackups) {
+        const filename = object.key.slice('backups/'.length);
+        await env.BUCKET.delete(object.key);
+        let cursor;
+        do {
+          const page = await env.BUCKET.list({ prefix: `media-backups/${filename.replace(/\.json$/,'')}/`, cursor, limit: 1000 });
+          for (const media of page.objects) await env.BUCKET.delete(media.key);
+          cursor = page.truncated ? page.cursor : undefined;
+        } while (cursor);
+      }
+      await run(rootDb, 'DELETE FROM class_wallpapers WHERE class_id=?', classId);
+      await run(rootDb, 'DELETE FROM class_members WHERE class_id=?', classId);
+      await run(rootDb, 'DELETE FROM class_backup_records WHERE class_id=?', classId);
+      await run(rootDb, 'DELETE FROM classes WHERE class_id=?', classId);
+      await logAction(rootDb, 'class.delete', classId, { name: row.name });
+      return json({ class_id: classId, deleted: true }, 200, '空班级已删除。');
+    }
+  }
+
+  const classCopyRoute = path.match(/^\/api\/admin\/classes\/([A-Za-z0-9_-]{3,80})\/copy-entries$/);
+  if (classCopyRoute && method === 'POST') {
+    const targetClassId = classCopyRoute[1];
+    const sourceClassId = session?.active_class_id || 'default';
+    if (targetClassId === sourceClassId) error(400, '请选择其他班级作为复制目标。');
+    const [sourceClass, targetClass] = await Promise.all([
+      first(rootDb, 'SELECT class_id,status FROM classes WHERE class_id=?', sourceClassId),
+      first(rootDb, 'SELECT class_id,name,status FROM classes WHERE class_id=?', targetClassId)
+    ]);
+    if (!sourceClass || !targetClass) error(404, '找不到源班级或目标班级。');
+    if (sourceClass.status !== 'active' || targetClass.status !== 'active') error(409, '归档班级不能参与知识点复制。');
+
+    const body = await readJson(request);
+    if (!Array.isArray(body.entry_ids) || body.entry_ids.length < 1 || body.entry_ids.length > 50) error(400, '请选择 1 至 50 条知识点。');
+    const entryIds = body.entry_ids.map(validId);
+    if (entryIds.some(id => !id) || new Set(entryIds).size !== entryIds.length) error(400, '知识点列表无效。');
+    const dateOverrides = body.dates && typeof body.dates === 'object' && !Array.isArray(body.dates) ? body.dates : {};
+    const sourceDb = classDb(rootDb, sourceClassId);
+    const targetDb = classDb(rootDb, targetClassId);
+    const sourceEntries = [];
+    for (const id of entryIds) {
+      const entry = await first(sourceDb, "SELECT id,date,title,content,source FROM knowledge_entries WHERE id=? AND status='published'", id);
+      if (!entry) error(404, '所选知识点中包含不存在或未发布的记录。', { entry_id: id });
+      const date = dateOverrides[String(id)] === undefined ? entry.date : dateOverrides[String(id)];
+      const value = validateEntry({ date, title: entry.title, content: entry.content }, true);
+      sourceEntries.push({ ...entry, date: value.date, title: value.title, content: value.content });
+    }
+    const dates = sourceEntries.map(entry => entry.date);
+    if (new Set(dates).size !== dates.length) error(409, '复制后的知识点日期不能重复。');
+    for (const entry of sourceEntries) {
+      if (await duplicateForDate(targetDb, entry.date)) error(409, `目标班级在 ${entry.date} 已有正式知识点。`, { date: entry.date });
+      const scheduled = await first(targetDb, "SELECT id FROM scheduled_entries WHERE date=? AND status IN ('pending','publishing')", entry.date);
+      if (scheduled) error(409, `目标班级在 ${entry.date} 已有待发布内容。`, { date: entry.date });
+    }
+
+    const mediaPattern = /\/api\/media\/(image|video|pdf)\/([A-Za-z0-9_-]{20,80})/g;
+    const mediaRefs = new Map();
+    for (const entry of sourceEntries) {
+      for (const match of entry.content.matchAll(mediaPattern)) mediaRefs.set(`${match[1]}:${match[2]}`, { kind: match[1], id: match[2] });
+    }
+    const copiedMedia = [];
+    let mediaBytes = 0;
+    try {
+      for (const assetRef of mediaRefs.values()) {
+        const asset = await first(sourceDb, 'SELECT id,kind,filename,content_type,bytes,created_at FROM media_assets WHERE id=? AND kind=?', assetRef.id, assetRef.kind);
+        if (!asset) error(409, '正文引用的媒体资源已不存在，无法安全复制。', { media_id: assetRef.id });
+        mediaBytes += Number(asset.bytes) || 0;
+        if (mediaBytes > 256 * 1024 * 1024) error(413, '单次跨班复制的附件总量不能超过 256 MB。');
+        if (!env.BUCKET) error(503, '媒体存储尚未连接，无法复制附件。');
+        const object = await env.BUCKET.get(`media/${asset.kind}/${asset.id}`);
+        if (!object) error(409, '正文引用的媒体文件暂时不可访问，未执行复制。', { media_id: asset.id });
+        const newId = randomToken(24);
+        const bytes = new Uint8Array(await object.arrayBuffer());
+        await env.BUCKET.put(`media/${asset.kind}/${newId}`, bytes, {
+          httpMetadata: { contentType: asset.content_type || object.httpMetadata?.contentType || 'application/octet-stream' },
+          customMetadata: { copied_from_class: sourceClassId, copied_from_asset: asset.id }
+        });
+        copiedMedia.push({ ...asset, id: newId, bytes: bytes.byteLength, oldId: asset.id });
+      }
+
+      const copiedContent = new Map(sourceEntries.map(entry => [entry.id, entry.content.replace(mediaPattern, (url, kind, oldId) => {
+        const replacement = copiedMedia.find(asset => asset.kind === kind && asset.oldId === oldId);
+        return replacement ? `/api/media/${kind}/${replacement.id}` : url;
+      })]));
+      const createdAt = timestamp();
+      const statements = copiedMedia.map(asset => targetDb.prepare(
+        'INSERT INTO media_assets(id,kind,filename,content_type,bytes,created_at) VALUES(?,?,?,?,?,?)'
+      ).bind(asset.id, asset.kind, asset.filename, asset.content_type, asset.bytes, createdAt));
+      for (const entry of sourceEntries) {
+        const content = copiedContent.get(entry.id);
+        statements.push(
+          targetDb.prepare(`INSERT INTO knowledge_entries(date,title,content,status,source,origin,created_at,updated_at)
+            VALUES(?,?,?,'published',?,'cross-class-copy',?,?)`).bind(entry.date, entry.title, content, entry.source || 'Cici老师', createdAt, createdAt),
+          targetDb.prepare(`INSERT INTO knowledge_versions(entry_id,version_number,title,content,created_at,change_type)
+            SELECT id,1,?,?,?,'copy' FROM knowledge_entries WHERE date=? AND status='published'`)
+            .bind(entry.title, content, createdAt, entry.date),
+          targetDb.prepare(`INSERT INTO system_logs(action,target,details,created_at)
+            SELECT 'entry.copy.in',CAST(id AS TEXT),?,? FROM knowledge_entries WHERE date=? AND status='published'`)
+            .bind(JSON.stringify({ from_class_id: sourceClassId, source_entry_id: entry.id }), createdAt, entry.date)
+        );
+      }
+      await targetDb.batch(statements);
+    } catch (cause) {
+      // If the database acknowledgement is uncertain, retain any object now
+      // referenced by a committed asset row; only remove confirmed orphans.
+      for (const asset of copiedMedia) {
+        try {
+          const referenced = await first(targetDb, 'SELECT id FROM media_assets WHERE id=?', asset.id);
+          if (!referenced) await env.BUCKET?.delete(`media/${asset.kind}/${asset.id}`);
+        } catch {}
+      }
+      throw cause;
+    }
+    const copiedEntries = [];
+    for (const entry of sourceEntries) {
+      copiedEntries.push(await first(targetDb, "SELECT id,date,title,updated_at FROM knowledge_entries WHERE date=? AND status='published'", entry.date));
+    }
+    await logAction(sourceDb, 'entry.copy.out', targetClassId, { entry_ids: entryIds, count: copiedEntries.length });
+    return json({ target_class_id: targetClassId, target_class_name: targetClass.name, entries: copiedEntries, media_count: copiedMedia.length }, 201, '知识点及附件已复制到目标班级。');
+  }
+
+  const requestedClassId = session?.active_class_id || 'default';
+  const activeClass = await first(rootDb, 'SELECT class_id,status FROM classes WHERE class_id=?', requestedClassId);
+  if (!activeClass) error(409, '当前班级不存在，请重新选择班级。');
+  if (activeClass.status === 'archived' && ['POST','PUT','PATCH','DELETE'].includes(method)) error(409, '当前班级已归档，只能查看内容。');
+  db = classDb(rootDb, requestedClassId);
+  // Remote operations are always explicitly scoped to the selected terminal.
+  // No target means save class defaults without creating a device command.
+  const getDisplayTargetId = async () => selectedDisplayTargetId(request, rootDb, requestedClassId);
+
+  const adminClockFontRoute = path.match(/^\/api\/admin\/desktop-clock\/fonts(?:\/([A-Za-z0-9_-]{16,80}))?$/);
+  if (adminClockFontRoute) {
+    const id = adminClockFontRoute[1] || '';
+    if (method === 'GET' && !id) {
+      return json(await all(db, 'SELECT id,name,filename,content_type,bytes,created_at FROM desktop_clock_fonts WHERE class_id=? ORDER BY created_at DESC,id', requestedClassId));
+    }
+    if (method === 'GET' && id) {
+      const font = await first(db, 'SELECT content_type,bytes FROM desktop_clock_fonts WHERE class_id=? AND id=?', requestedClassId, id);
+      if (!font || !env.BUCKET) error(404, '找不到自定义时钟字体。');
+      const object = await env.BUCKET.get(`desktop-clock-fonts/${id}`);
+      if (!object) error(404, '字体文件暂时不可访问。');
+      return new Response(object.body, { headers: responseHeaders({
+        'Content-Type': font.content_type,
+        'Cache-Control': 'private, max-age=86400, immutable',
+        'Content-Length': String(object.size)
+      }) });
+    }
+    if (method === 'POST' && !id) {
+      if (!env.BUCKET) error(503, '私有文件存储尚未连接。');
+      const bytes = await readMedia(request, 3 * 1024 * 1024);
+      const signature = new TextDecoder('ascii').decode(bytes.slice(0, 4));
+      const formats = new Map([['wOF2','font/woff2'],['wOFF','font/woff'],['OTTO','font/otf'],['true','font/ttf'],['typ1','font/ttf']]);
+      let contentType = formats.get(signature) || (bytes[0] === 0 && bytes[1] === 1 && bytes[2] === 0 && bytes[3] === 0 ? 'font/ttf' : '');
+      const declared = (request.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
+      if (!contentType || (declared.startsWith('font/') && declared !== contentType) || (!declared.startsWith('font/') && declared !== 'application/octet-stream')) error(415, '字体格式无效；请使用 WOFF、WOFF2、TTF 或 OTF 文件。');
+      let filename = request.headers.get('X-Filename') || `clock-font.${contentType.split('/')[1]}`;
+      try { filename = decodeURIComponent(filename); } catch {}
+      filename = filename.split(/[\\/]/).pop().replace(/[\r\n\0]/g,'').trim().slice(0,180);
+      let name = request.headers.get('X-Font-Name') || filename.replace(/\.[^.]+$/,'');
+      try { name = decodeURIComponent(name); } catch {}
+      name = name.replace(/[\r\n\0]/g,'').trim().slice(0,80);
+      if (!name) error(400, '字体名称不能为空。');
+      const fontId = randomToken(24);
+      const createdAt = timestamp();
+      await env.BUCKET.put(`desktop-clock-fonts/${fontId}`, bytes, { httpMetadata: { contentType }, customMetadata: { class_id: requestedClassId, font_id: fontId } });
+      try {
+        await run(db, 'INSERT INTO desktop_clock_fonts(id,class_id,name,filename,content_type,bytes,created_at) VALUES(?,?,?,?,?,?,?)', fontId, requestedClassId, name, filename, contentType, bytes.byteLength, createdAt);
+      } catch (cause) {
+        await env.BUCKET.delete(`desktop-clock-fonts/${fontId}`).catch(() => {});
+        throw cause;
+      }
+      await logAction(db, 'desktop_clock.font.upload', fontId, { filename, bytes: bytes.byteLength });
+      return json({ id: fontId, class_id: requestedClassId, name, filename, content_type: contentType, bytes: bytes.byteLength, created_at: createdAt }, 201, '时钟字体已上传到班级私有存储。');
+    }
+    if (method === 'DELETE' && id) {
+      const font = await first(db, 'SELECT id,name FROM desktop_clock_fonts WHERE class_id=? AND id=?', requestedClassId, id);
+      if (!font) error(404, '找不到自定义时钟字体。');
+      const targetTerminalId = await getDisplayTargetId();
+      const previous = targetTerminalId ? await readDeviceDisplayState(db, targetTerminalId) : await readDisplayState(db);
+      const current = previous.settings;
+      let changed = false;
+      const layouts = (current.desktop_clock_layouts || []).map(layout => {
+        const config = { ...(layout.config || {}) };
+        if (config.desktop_clock_custom_font_id === id) { config.desktop_clock_custom_font_id = ''; config.desktop_clock_font = 'oppo-sans'; changed = true; }
+        return { ...layout, config };
+      });
+      let settings = { ...current, desktop_clock_layouts: layouts };
+      if (settings.desktop_clock_custom_font_id === id) { settings.desktop_clock_custom_font_id = ''; settings.desktop_clock_font = 'oppo-sans'; changed = true; }
+      if (changed) {
+        settings = validateDisplaySettings(settings, current);
+        await saveDisplaySettingsCommand(db, previous, settings, 'settings', targetTerminalId);
+        await recordDisplayConfigHistory(db, session.sid, 'settings', current, settings, targetTerminalId);
+      }
+      await env.BUCKET?.delete(`desktop-clock-fonts/${id}`);
+      await run(db, 'DELETE FROM desktop_clock_fonts WHERE class_id=? AND id=?', requestedClassId, id);
+      await logAction(db, 'desktop_clock.font.delete', id, { name: font.name, fallback: changed ? 'oppo-sans' : null });
+      return json({ id, fallback: changed ? 'oppo-sans' : null }, 200, '自定义时钟字体已删除。');
+    }
+    error(405, '字体资源操作无效。');
+  }
+
+  const adminClockWallpaperRoute = path.match(/^\/api\/admin\/desktop-clock\/wallpapers(?:\/([A-Za-z0-9_-]{20,80}))?$/);
+  if (adminClockWallpaperRoute) {
+    const id = adminClockWallpaperRoute[1] || '';
+    if (method === 'GET' && id) {
+      const row = await first(db, "SELECT a.content_type,a.bytes FROM desktop_clock_wallpapers w JOIN media_assets a ON a.id=w.id WHERE w.class_id=? AND w.id=? AND a.kind='image'", requestedClassId, id);
+      if (!row || !env.BUCKET) error(404, '找不到时钟壁纸。');
+      const object = await env.BUCKET.get(`media/image/${id}`);
+      if (!object) error(404, '壁纸文件暂时不可访问。');
+      return new Response(object.body, { headers: responseHeaders({ 'Content-Type': row.content_type || 'image/jpeg', 'Content-Length': String(object.size || row.bytes), 'Cache-Control': 'private, max-age=86400, immutable' }) });
+    }
+    if (method === 'GET' && !id) {
+      // Register only assets already selected in legacy clock configurations.
+      // Other media-library images never become clock wallpapers implicitly.
+      const [state, classWallpaper, deviceWallpapers] = await Promise.all([
+        readDisplayState(db), first(rootDb, 'SELECT wallpaper_id FROM class_wallpapers WHERE class_id=?', requestedClassId),
+        all(rootDb, 'SELECT wallpaper_id FROM device_wallpaper_overrides WHERE class_id=?', requestedClassId)
+      ]);
+      const selected = new Set();
+      const addRef = value => { if (typeof value === 'string' && /^custom:[A-Za-z0-9_-]{20,80}$/.test(value)) selected.add(value.slice(7)); };
+      addRef(classWallpaper?.wallpaper_id);
+      for (const device of deviceWallpapers) addRef(device.wallpaper_id);
+      for (const layout of state.settings.desktop_clock_layouts || []) {
+        addRef(layout.wallpaper?.id);
+        for (const value of layout.wallpaper?.carousel || []) addRef(value);
+        for (const widget of layout.widgets || []) if (['image','logo'].includes(widget.type) && typeof widget.settings?.media_id === 'string') selected.add(widget.settings.media_id);
+      }
+      for (const legacyId of selected) {
+        const asset = await first(db, "SELECT id,filename FROM media_assets WHERE id=? AND kind='image'", legacyId);
+        if (asset) await run(db, 'INSERT INTO desktop_clock_wallpapers(id,class_id,name,created_at) VALUES(?,?,?,?) ON CONFLICT(class_id,id) DO NOTHING', legacyId, requestedClassId, String(asset.filename || '我的壁纸').slice(0,180) || '我的壁纸', timestamp());
+      }
+      return json(await all(db, `SELECT w.id,w.name,a.filename,a.kind,a.content_type,a.bytes,a.created_at FROM desktop_clock_wallpapers w JOIN media_assets a ON a.id=w.id WHERE w.class_id=? AND a.kind='image' ORDER BY w.created_at DESC,w.id DESC`, requestedClassId).then(rows=>rows.map(row=>({...row,bytes:Number(row.bytes),url:`/api/admin/desktop-clock/wallpapers/${row.id}`}))));
+    }
+    if (method === 'POST' && !id) {
+      if (!env.BUCKET) error(503, '私有图片存储尚未连接。');
+      const bytes = await readMedia(request, 10 * 1024 * 1024);
+      const declared = (request.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
+      const [kind, contentType] = mediaType(bytes, declared);
+      if (kind !== 'image' || !['image/jpeg','image/png','image/webp'].includes(contentType)) error(415, '桌面时钟壁纸仅支持 JPEG、PNG 或 WebP 图片。');
+      const assetId = randomToken(24);
+      let filename = request.headers.get('X-Filename') || `壁纸.${contentType.split('/')[1]}`;
+      try { filename = decodeURIComponent(filename); } catch {}
+      filename = filename.split(/[\\/]/).pop().replace(/[\r\n\0]/g,'').trim().slice(0,180) || `壁纸.${contentType.split('/')[1]}`;
+      let name = request.headers.get('X-Asset-Name') || filename.replace(/\.[^.]+$/,'');
+      try { name = decodeURIComponent(name); } catch {}
+      name = name.replace(/[\r\n\0]/g,'').trim().slice(0,180) || '我的壁纸';
+      const createdAt = timestamp();
+      await env.BUCKET.put(`media/image/${assetId}`, bytes, { httpMetadata:{contentType}, customMetadata:{class_id:requestedClassId,kind:'desktop-clock-wallpaper'} });
+      try {
+        await run(db, 'INSERT INTO media_assets(id,kind,filename,content_type,bytes,created_at) VALUES(?,?,?,?,?,?)', assetId, 'image', filename, contentType, bytes.byteLength, createdAt);
+        await run(db, 'INSERT INTO desktop_clock_wallpapers(id,class_id,name,created_at) VALUES(?,?,?,?)', assetId, requestedClassId, name, createdAt);
+      } catch (cause) { await env.BUCKET.delete(`media/image/${assetId}`).catch(()=>{}); throw cause; }
+      await logAction(db,'desktop_clock.wallpaper.upload',assetId,{name,bytes:bytes.byteLength});
+      return json({id:assetId,name,filename,content_type:contentType,bytes:bytes.byteLength,created_at:createdAt,url:`/api/admin/desktop-clock/wallpapers/${assetId}`},201,'时钟壁纸已加入专用资源库。');
+    }
+    if (method === 'PUT' && id) {
+      const row = await first(db,'SELECT id FROM desktop_clock_wallpapers WHERE class_id=? AND id=?',requestedClassId,id);
+      if (!row) error(404,'找不到时钟壁纸。');
+      const body = await readJson(request);const name=typeof body.name==='string'?body.name.trim():'';
+      if(!name||name.length>180||/[\\/\r\n\0]/.test(name))error(400,'壁纸名称须为 1 至 180 个字符，且不能包含路径或控制字符。');
+      await run(db,'UPDATE desktop_clock_wallpapers SET name=? WHERE class_id=? AND id=?',name,requestedClassId,id);
+      await logAction(db,'desktop_clock.wallpaper.rename',id,{name});
+      return json({id,name},200,'壁纸名称已保存。');
+    }
+    if (method === 'DELETE' && id) {
+      if (!env.BUCKET) error(503,'私有图片存储尚未连接，未删除壁纸。');
+      const asset = await first(db,'SELECT w.id,w.name FROM desktop_clock_wallpapers w JOIN media_assets a ON a.id=w.id WHERE w.class_id=? AND w.id=? AND a.kind=\'image\'',requestedClassId,id);
+      if(!asset)error(404,'找不到时钟壁纸。');
+      const used = await Promise.all([
+        first(db,'SELECT id FROM knowledge_entries WHERE instr(content,?)>0 LIMIT 1',`/api/media/image/${id}`),
+        first(db,'SELECT id FROM knowledge_drafts WHERE instr(content,?)>0 LIMIT 1',`/api/media/image/${id}`),
+        first(db,'SELECT id FROM display_media_queue WHERE media_id=? LIMIT 1',id),
+        first(db,'SELECT id FROM information_layouts WHERE instr(widgets_json,?)>0 LIMIT 1',id),
+        first(db,'SELECT id FROM display_state WHERE instr(settings,?)>0 LIMIT 1',id)
+      ]);
+      if(used.some(Boolean))error(409,'这张图片还被知识点、媒体队列或其他展示组件使用。请先移除其他引用，再删除壁纸。');
+      await run(rootDb,'UPDATE class_wallpapers SET wallpaper_id=\'\',settings_json=\'{}\',updated_at=? WHERE class_id=? AND wallpaper_id=?',timestamp(),requestedClassId,`custom:${id}`);
+      await run(rootDb,'UPDATE device_wallpaper_overrides SET wallpaper_id=\'\',settings_json=\'{}\',updated_at=? WHERE class_id=? AND wallpaper_id=?',timestamp(),requestedClassId,`custom:${id}`);
+      await run(db,'DELETE FROM desktop_clock_wallpapers WHERE class_id=? AND id=?',requestedClassId,id);
+      await env.BUCKET?.delete(`media/image/${id}`);
+      await run(db,'DELETE FROM media_assets WHERE id=? AND kind=\'image\'',id);
+      await logAction(db,'desktop_clock.wallpaper.delete',id,{name:asset.name});
+      return json({id},200,'壁纸及私有文件已删除。');
+    }
+    error(405,'壁纸资源操作无效。');
+  }
+
+  if (path === '/api/admin/students' || path.startsWith('/api/admin/students/')) {
+    error(404, '此版本不提供学生名单管理；已有历史数据仍保留。');
+  }
+
+  if (path === '/api/admin/devices' && method === 'GET') {
+    const [devices, terminals, overrides, inheritedWallpaper, savedStates] = await Promise.all([
+      all(rootDb, 'SELECT terminal_id,class_id,terminal_name,status,first_seen,last_seen,created_at,updated_at FROM class_devices WHERE class_id=? ORDER BY created_at DESC,terminal_id', requestedClassId),
+      all(db, 'SELECT terminal_id,terminal_name,first_seen,last_seen,entry_id,current_page,mode,resolution,user_agent,applied_config_revision,applied_control_revision,uptime_seconds,latency_ms FROM display_terminals WHERE terminal_kind=\'screen\' ORDER BY last_seen DESC'),
+      all(rootDb, 'SELECT terminal_id,wallpaper_id,settings_json FROM device_wallpaper_overrides WHERE class_id=?', requestedClassId),
+      first(rootDb, 'SELECT wallpaper_id,settings_json FROM class_wallpapers WHERE class_id=?', requestedClassId),
+      all(db, 'SELECT terminal_id,settings_json,config_revision,control_source,current_entry_id,current_page,control_revision,updated_at FROM display_device_states')
+    ]);
+    const byId = new Map(terminals.map(item => [item.terminal_id, item]));
+    const wallpaperById = new Map(overrides.map(item => [item.terminal_id, item]));
+    const displayStateById = new Map(savedStates.map(item => [item.terminal_id, item]));
+    const now = Date.now();
+    return json(devices.map(device => {
+      const terminal = byId.get(device.terminal_id) || null;
+      const lastSeen = terminal?.last_seen || device.last_seen || null;
+      const age = lastSeen ? Math.max(0, (now - Date.parse(lastSeen)) / 1000) : null;
+      const state = device.status !== 'bound' || age === null || age > 30 ? 'offline' : age <= 15 ? 'online' : 'unstable';
+      const override = wallpaperById.get(device.terminal_id);
+      const displayState = displayStateById.get(device.terminal_id);
+      const deviceSettings = displayState ? decodeDisplaySettings(displayState.settings_json) : null;
+      const appliedRevision=Number(terminal?.applied_config_revision||0),configRevision=Number(displayState?.config_revision||0);
+      return { ...device, wallpaper_id: /^custom:[A-Za-z0-9_-]{20,80}$/.test((override || inheritedWallpaper)?.wallpaper_id || '') ? (override || inheritedWallpaper).wallpaper_id : '', inherited_wallpaper_id: /^custom:[A-Za-z0-9_-]{20,80}$/.test(inheritedWallpaper?.wallpaper_id || '') ? inheritedWallpaper.wallpaper_id : '', wallpaper_override: Boolean(override), last_seen: lastSeen, online_state: state, online: state === 'online', terminal: terminal ? {
+        entry_id: terminal.entry_id == null ? null : Number(terminal.entry_id), page: Number(terminal.current_page || 1), mode: terminal.mode,
+        resolution: terminal.resolution || null, orientation: terminal.resolution ? (()=>{const match=String(terminal.resolution).match(/(\d+)\s*[x×]\s*(\d+)/i);return match?Number(match[1])>=Number(match[2])?'横屏':'竖屏':'未知'} )() : null, user_agent: terminal.user_agent || null,
+        applied_config_revision: Number(terminal.applied_config_revision || 0), applied_control_revision: Number(terminal.applied_control_revision || 0),
+        uptime_seconds: Number(terminal.uptime_seconds || 0), latency_ms: terminal.latency_ms == null ? null : Number(terminal.latency_ms)
+      } : null, device_display: displayState ? { mode: deviceSettings?.mode || 'standard', layout_name:deviceSettings?.information_layout_config?.name||'', config_revision:configRevision, applied_config_revision:appliedRevision, sync_state:!terminal?'unknown':appliedRevision>=configRevision?'synced':'pending', control_revision:Number(displayState.control_revision||0), entry_id:displayState.current_entry_id==null?null:Number(displayState.current_entry_id), page:Number(displayState.current_page||1), updated_at:displayState.updated_at } : null };
+    }));
+  }
+
+  if (path === '/api/admin/display/commands/batch' && method === 'POST') {
+    const body = await readJson(request);
+    const requested = Array.isArray(body.target_terminal_ids) ? [...new Set(body.target_terminal_ids)] : [];
+    const operation = typeof body.operation === 'string' ? body.operation : 'mode';
+    const mode = typeof body.mode === 'string' ? body.mode : '';
+    const idempotencyKey = typeof body.idempotency_key === 'string' ? body.idempotency_key : '';
+    if (!requested.length || requested.length > 50 || requested.some(id => typeof id !== 'string' || !/^[A-Za-z0-9_-]{16,80}$/.test(id))) error(400, '请选择 1 至 50 台有效大屏。');
+    const allowedOperations = new Set(['mode','sync','black_screen_on','black_screen_off','freeze_on','freeze_off','auto_play_on','auto_play_off']);
+    if (!allowedOperations.has(operation)) error(400, '批量操作无效。');
+    if (operation === 'mode' && !['standard','immersive','desktop_clock','countdown','information','media','whiteboard'].includes(mode)) error(400, '展示模式无效。');
+    if (!/^[A-Za-z0-9_-]{16,80}$/.test(idempotencyKey)) error(400, '批量任务标识无效。');
+    const valid = await all(rootDb, `SELECT terminal_id,terminal_name FROM class_devices WHERE class_id=? AND status='bound' AND terminal_id IN (${requested.map(()=>'?').join(',')})`, requestedClassId, ...requested);
+    const validIds = new Set(valid.map(row => row.terminal_id));
+    if (requested.some(id => !validIds.has(id))) error(409, '部分目标大屏已解除绑定或不属于当前班级，请刷新后重新选择。');
+    const now = timestamp(), cutoff = new Date(Date.now() - 60_000).toISOString(), results = [];
+    for (const terminalId of requested) {
+      const terminal = await first(db, 'SELECT last_seen FROM display_terminals WHERE terminal_kind=\'screen\' AND terminal_id=?', terminalId);
+      const age = terminal?.last_seen ? Date.now() - Date.parse(terminal.last_seen) : Infinity;
+      const terminal_name = valid.find(row => row.terminal_id === terminalId)?.terminal_name || '教室大屏';
+      if (!Number.isFinite(age) || age > 30_000) {
+        results.push({ terminal_id: terminalId, terminal_name, status: 'offline', error: '终端当前离线，未创建待确认指令。' });
+        continue;
+      }
+      const duplicate = await first(db, `SELECT command_id,command_type,revision,target_terminal_id,status,created_at,received_at,applied_at,error,payload
+        FROM display_commands WHERE target_terminal_id=? AND created_at>=? AND payload LIKE ? ORDER BY created_at DESC LIMIT 1`, terminalId, cutoff, `%\"batch_id\":\"${idempotencyKey}\"%`);
+      if (duplicate) {
+        results.push({ terminal_id: terminalId, terminal_name, status: duplicate.status, deduplicated: true, command: { command_id: duplicate.command_id, command_type: duplicate.command_type, revision: Number(duplicate.revision||0), target_terminal_id: terminalId, status: duplicate.status, created_at: duplicate.created_at, received_at: duplicate.received_at, applied_at: duplicate.applied_at, error: duplicate.error, terminal_name } });
+        continue;
+      }
+      const previous = await readDeviceDisplayState(db, terminalId);
+      const patch = operation === 'mode' ? { mode }
+        : operation === 'black_screen_on' ? { black_screen: true }
+          : operation === 'black_screen_off' ? { black_screen: false }
+            : operation === 'freeze_on' ? { frozen: true }
+              : operation === 'freeze_off' ? { frozen: false }
+                : operation === 'auto_play_on' ? { auto_play: true }
+                  : operation === 'auto_play_off' ? { auto_play: false } : {};
+      const settings = validateDisplaySettings({ ...previous.settings, ...patch }, previous.settings);
+      const command = await saveDisplaySettingsCommand(db, previous, settings, 'settings', terminalId, { batch_id: idempotencyKey, batch_operation: operation });
+      results.push({ terminal_id: terminalId, terminal_name, status: command.status, command: { ...command, terminal_name } });
+    }
+    await logAction(db, 'display.command.batch', idempotencyKey, { operation, mode: operation === 'mode' ? mode : '', target_terminal_ids: requested, count: requested.length });
+    return json({ batch_id: idempotencyKey, operation, devices: results, created_at: now }, 202, '批量任务已分别定向提交。', { 'Cache-Control': 'no-store' });
+  }
+
+  const deviceModeRoute = path.match(/^\/api\/admin\/devices\/([A-Za-z0-9_-]{16,80})\/mode$/);
+  if (deviceModeRoute && method === 'POST') {
+    const terminalId = deviceModeRoute[1];
+    const device = await first(rootDb, "SELECT terminal_id FROM class_devices WHERE terminal_id=? AND class_id=? AND status='bound'", terminalId, requestedClassId);
+    if (!device) error(404, '找不到当前班级中已绑定的目标大屏。');
+    const body = await readJson(request);
+    const mode = typeof body.mode === 'string' ? body.mode : '';
+    if (!['standard','immersive','desktop_clock','countdown','information','media','whiteboard'].includes(mode)) error(400, '展示模式无效。');
+    const previous = await readDeviceDisplayState(db, terminalId);
+    const settings = validateDisplaySettings({ ...previous.settings, mode }, previous.settings);
+    const command = await saveDisplaySettingsCommand(db, previous, settings, 'settings', terminalId);
+    await logAction(db, 'display.device.mode', terminalId, { mode, command_id: command.command_id });
+    const state = await readDeviceDisplayState(db, terminalId);
+    state.command = command;
+    return json(state, 202, '设备模式已保存，等待该大屏确认。');
+  }
+
+  if (path === '/api/admin/devices/pair' && method === 'POST') {
+    const body = await readJson(request);
+    const code = typeof body.code === 'string' ? body.code.trim().toUpperCase() : '';
+    const attemptKey=await sha256Hex(`${session.sid}:${requestedClassId}:pair`),attemptNow=timestamp(),attemptWindowStart=new Date(Date.now()-10*60*1000).toISOString();
+    const attemptLimit=await first(rootDb,'SELECT window_started_at,attempts FROM device_pairing_attempt_limits WHERE attempt_key=?',attemptKey);
+    if(attemptLimit&&attemptLimit.window_started_at>attemptWindowStart&&Number(attemptLimit.attempts)>=10)error(429,'配对尝试过于频繁，请等待 10 分钟后重试。');
+    await run(rootDb,`INSERT INTO device_pairing_attempt_limits(attempt_key,window_started_at,attempts,updated_at) VALUES(?,?,1,?)
+      ON CONFLICT(attempt_key) DO UPDATE SET attempts=CASE WHEN device_pairing_attempt_limits.window_started_at<=? THEN 1 ELSE device_pairing_attempt_limits.attempts+1 END,
+      window_started_at=CASE WHEN device_pairing_attempt_limits.window_started_at<=? THEN excluded.window_started_at ELSE device_pairing_attempt_limits.window_started_at END,updated_at=excluded.updated_at`,
+      attemptKey,attemptNow,attemptNow,attemptWindowStart,attemptWindowStart);
+    if(Math.random()<.01)await run(rootDb,'DELETE FROM device_pairing_attempt_limits WHERE updated_at<?',new Date(Date.now()-24*60*60*1000).toISOString());
+    const legacyMatch = code.match(/^([A-F0-9]{8})-([A-F0-9]{16})$/);
+    const pairing = /^\d{6}$/.test(code)
+      ? await first(rootDb, 'SELECT * FROM device_pairing_codes WHERE code_hash=? ORDER BY created_at DESC LIMIT 1', await sha256Hex(code))
+      : legacyMatch ? await first(rootDb, 'SELECT * FROM device_pairing_codes WHERE pairing_id=?', legacyMatch[1]) : null;
+    if (!pairing) error(400, '配对码无效或已过期。');
+    if (pairing.consumed_at) error(409, '该配对码已经使用，请在大屏重新生成。');
+    if (Date.parse(pairing.expires_at) <= Date.now()) error(410, '配对码已过期，请在大屏重新生成。');
+    if (Number(pairing.attempts || 0) >= 10) error(429, '配对码尝试次数过多，请在大屏重新生成。');
+    const codeHash = await sha256Hex(legacyMatch ? legacyMatch[2] : code);
+    if (!safeEqual(pairing.code_hash, codeHash)) {
+      await run(rootDb, 'UPDATE device_pairing_codes SET attempts=attempts+1 WHERE pairing_id=?', pairing.pairing_id);
+      error(Number(pairing.attempts || 0) >= 9 ? 429 : 400, Number(pairing.attempts || 0) >= 9 ? '配对码尝试次数过多，请在大屏重新生成。' : '配对码无效，请核对后重试。');
+    }
+    if (!pairing.credential_hash || !/^[A-Za-z0-9_-]{16,80}$/.test(pairing.terminal_id || '')) error(400, '配对信息不完整，请在大屏重新生成。');
+    const name = typeof body.terminal_name === 'string' ? body.terminal_name.trim() : '';
+    const terminalName = (name || pairing.terminal_name || '教室大屏').slice(0, 80);
+    const existing = await first(rootDb, 'SELECT class_id,status FROM class_devices WHERE terminal_id=?', pairing.terminal_id);
+    if (existing?.status === 'bound') error(409, existing.class_id === requestedClassId ? '该终端已经绑定到当前班级。' : '该终端仍绑定在其他班级，请先在原班级解除绑定。');
+    const now = timestamp();
+    await run(rootDb, `INSERT INTO class_devices(terminal_id,class_id,terminal_name,credential_hash,status,first_seen,last_seen,created_at,updated_at)
+      VALUES(?,?,?,?, 'bound',?,?,?,?) ON CONFLICT(terminal_id) DO UPDATE SET class_id=excluded.class_id,terminal_name=excluded.terminal_name,
+      credential_hash=excluded.credential_hash,status='bound',last_seen=excluded.last_seen,updated_at=excluded.updated_at`,
+      pairing.terminal_id, requestedClassId, terminalName, pairing.credential_hash, now, now, now, now);
+    await run(rootDb, 'UPDATE device_pairing_codes SET consumed_at=?,class_id=?,attempts=attempts+1 WHERE pairing_id=? AND consumed_at IS NULL', now, requestedClassId, pairing.pairing_id);
+    await logAction(db, 'device.pair', pairing.terminal_id, { terminal_name: terminalName });
+    return json({ terminal_id: pairing.terminal_id, terminal_name: terminalName, class_id: requestedClassId, status: 'bound', paired_at: now }, 200, '终端已绑定；大屏正在连接班级数据。');
+  }
+
+  const deviceRoute = path.match(/^\/api\/admin\/devices\/([A-Za-z0-9_-]{16,80})(?:\/(unbind|wallpaper|move))?$/);
+  if (deviceRoute) {
+    const terminalId = deviceRoute[1];
+    const action = deviceRoute[2] || '';
+    const device = await first(rootDb, 'SELECT * FROM class_devices WHERE terminal_id=? AND class_id=?', terminalId, requestedClassId);
+    if (!device) error(404, '找不到当前班级的终端。');
+    if (action === 'wallpaper' && method === 'GET') {
+      const [override, inherited] = await Promise.all([
+        first(rootDb, 'SELECT wallpaper_id,settings_json,updated_at FROM device_wallpaper_overrides WHERE terminal_id=? AND class_id=?', terminalId, requestedClassId),
+        first(rootDb, 'SELECT wallpaper_id,settings_json,updated_at FROM class_wallpapers WHERE class_id=?', requestedClassId)
+      ]);
+      const row = override || inherited;
+      return json(row ? { wallpaper_id: /^custom:[A-Za-z0-9_-]{20,80}$/.test(row.wallpaper_id) ? row.wallpaper_id : '', settings: parseStoredJson(row.settings_json, {}), updated_at: row.updated_at, is_device_override: Boolean(override) } : { wallpaper_id:'',settings:{},is_device_override:false });
+    }
+    if (action === 'wallpaper' && method === 'PUT') {
+      const body = await readJson(request);
+      const wallpaperId = typeof body.wallpaper_id === 'string' ? body.wallpaper_id : '';
+      if (wallpaperId !== '' && !/^custom:[A-Za-z0-9_-]{20,80}$/.test(wallpaperId)) error(400, '壁纸选择无效。');
+      if (wallpaperId.startsWith('custom:') && !await first(db, "SELECT id FROM media_assets WHERE id=? AND kind='image'", wallpaperId.slice(7))) error(404, '找不到当前班级中的壁纸图片。');
+      const candidate = body.settings && typeof body.settings === 'object' && !Array.isArray(body.settings) ? body.settings : {};
+      const fit = ['cover','contain','blur'].includes(candidate.fit) ? candidate.fit : 'cover';
+      const focusX = Math.max(0, Math.min(100, Number(candidate.focus_x ?? 50)));
+      const focusY = Math.max(0, Math.min(100, Number(candidate.focus_y ?? 50)));
+      const overlay = Math.max(0, Math.min(0.8, Number(candidate.overlay ?? 0.24)));
+      if (![focusX,focusY,overlay].every(Number.isFinite)) error(400, '壁纸显示参数无效。');
+      const now = timestamp(); const settings = { fit, focus_x: focusX, focus_y: focusY, overlay };
+      await run(rootDb, `INSERT INTO device_wallpaper_overrides(terminal_id,class_id,wallpaper_id,settings_json,updated_at) VALUES(?,?,?,?,?)
+        ON CONFLICT(terminal_id) DO UPDATE SET class_id=excluded.class_id,wallpaper_id=excluded.wallpaper_id,settings_json=excluded.settings_json,updated_at=excluded.updated_at`,
+        terminalId, requestedClassId, wallpaperId, JSON.stringify(settings), now);
+      await logAction(db, 'device.wallpaper', terminalId, { wallpaper_id: wallpaperId });
+      return json({ terminal_id: terminalId, wallpaper_id: wallpaperId, settings, updated_at: now, is_device_override: true }, 200, '终端壁纸已更新。');
+    }
+    if (action === 'wallpaper' && method === 'DELETE') {
+      await run(rootDb, 'DELETE FROM device_wallpaper_overrides WHERE terminal_id=? AND class_id=?', terminalId, requestedClassId);
+      await logAction(db, 'device.wallpaper.inherit', terminalId, {});
+      return json({ terminal_id: terminalId, inherited: true }, 200, '终端已恢复继承班级壁纸。');
+    }
+    if (method === 'PUT' && !action) {
+      const body = await readJson(request);
+      const name = typeof body.terminal_name === 'string' ? body.terminal_name.trim() : '';
+      if (!name || name.length > 80) error(400, '终端名称需为 1 至 80 个字符。');
+      await run(rootDb, 'UPDATE class_devices SET terminal_name=?,updated_at=? WHERE terminal_id=? AND class_id=?', name, timestamp(), terminalId, requestedClassId);
+      await run(db, 'UPDATE display_terminals SET terminal_name=? WHERE terminal_id=?', name, terminalId);
+      await logAction(db, 'device.rename', terminalId, { terminal_name: name });
+      return json({ terminal_id: terminalId, terminal_name: name }, 200, '终端名称已更新。');
+    }
+    if(method==='POST'&&action==='move'){
+      const body=await readJson(request),targetClassId=typeof body.target_class_id==='string'?body.target_class_id:'';
+      if(!/^[A-Za-z0-9_-]{3,80}$/.test(targetClassId))error(400,'目标班级无效。');
+      if(targetClassId===requestedClassId)error(409,'终端已经属于当前班级。');
+      const targetClass=await first(rootDb,'SELECT class_id,name,status FROM classes WHERE class_id=?',targetClassId);
+      if(!targetClass)error(404,'找不到目标班级。');
+      if(targetClass.status!=='active')error(409,'目标班级已归档，请先恢复后再转移终端。');
+      const now=timestamp();
+      await run(rootDb,'UPDATE class_devices SET class_id=?,updated_at=? WHERE terminal_id=? AND class_id=?',targetClassId,now,terminalId,requestedClassId);
+      const targetDb=classDb(rootDb,targetClassId);
+      // Keep the terminal row visible to class-scoped adapters as well. On the
+      // CloudBase shared schema this is an idempotent upsert of the root row;
+      // local/D1 class adapters keep a scoped projection for the FK used by
+      // per-terminal display state.
+      await run(targetDb,`INSERT INTO classes(class_id,name,class_code,notes,status,created_at,updated_at)
+        VALUES(?,?,'','',?,?,?) ON CONFLICT(class_id) DO NOTHING`,targetClassId,targetClass.name,targetClass.status,now,now);
+      await run(targetDb,`INSERT INTO class_devices(terminal_id,class_id,terminal_name,credential_hash,status,first_seen,last_seen,created_at,updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(terminal_id) DO UPDATE SET class_id=excluded.class_id,terminal_name=excluded.terminal_name,
+        credential_hash=excluded.credential_hash,status=excluded.status,first_seen=excluded.first_seen,last_seen=excluded.last_seen,updated_at=excluded.updated_at`,
+        terminalId,targetClassId,device.terminal_name,device.credential_hash,device.status,device.first_seen,device.last_seen,device.created_at,now);
+      const [history,targetState]=await Promise.all([
+        first(db,'SELECT terminal_kind,last_seen,terminal_name,first_seen,resolution,user_agent,uptime_seconds,latency_ms FROM display_terminals WHERE terminal_id=? AND terminal_kind=\'screen\'',terminalId),
+        readDeviceDisplayState(targetDb,terminalId)
+      ]);
+      try{
+        await run(targetDb,`INSERT INTO display_terminals(terminal_id,terminal_kind,terminal_name,first_seen,last_seen,entry_id,current_page,mode,config_revision,control_revision,resolution,user_agent,applied_config_revision,applied_control_revision,uptime_seconds,latency_ms,interaction_state_json)
+          VALUES(?,'screen',?,?,?,NULL,1,?,?,?,?,?,0,0,?,?,'{}')
+          ON CONFLICT(class_id,terminal_id) DO UPDATE SET terminal_kind='screen',terminal_name=excluded.terminal_name,
+          first_seen=CASE WHEN display_terminals.first_seen='' THEN excluded.first_seen ELSE display_terminals.first_seen END,
+          last_seen=excluded.last_seen,entry_id=NULL,current_page=1,mode=excluded.mode,config_revision=excluded.config_revision,
+          control_revision=excluded.control_revision,resolution=excluded.resolution,user_agent=excluded.user_agent,
+          applied_config_revision=0,applied_control_revision=0,uptime_seconds=excluded.uptime_seconds,latency_ms=excluded.latency_ms,
+          interaction_state_json='{}'`,
+          terminalId,device.terminal_name,history?.first_seen||device.first_seen||now,history?.last_seen||device.last_seen||now,
+          targetState.settings.mode,targetState.config_revision,targetState.control.revision,history?.resolution||'',history?.user_agent||'',
+          Number(history?.uptime_seconds||0),history?.latency_ms==null?null:Number(history.latency_ms));
+      }catch(cause){
+        await run(rootDb,'UPDATE class_devices SET class_id=?,updated_at=? WHERE terminal_id=? AND class_id=?',requestedClassId,timestamp(),terminalId,targetClassId).catch(()=>{});
+        throw cause;
+      }
+      await logAction(db,'device.move',terminalId,{from_class_id:requestedClassId,to_class_id:targetClassId,target_class_name:targetClass.name,terminal_name:device.terminal_name});
+      return json({terminal_id:terminalId,from_class_id:requestedClassId,to_class_id:targetClassId,status:device.status,moved_at:now},200,`终端已转移至“${targetClass.name}”。`);
+    }
+    if (method === 'POST' && action === 'unbind') {
+      if (device.status !== 'bound') error(409, '该终端已经解除绑定。');
+      const now = timestamp();
+      await run(rootDb, "UPDATE class_devices SET status='unbound',credential_hash=NULL,updated_at=? WHERE terminal_id=? AND class_id=?", now, terminalId, requestedClassId);
+      await logAction(db, 'device.unbind', terminalId, { terminal_name: device.terminal_name });
+      return json({ terminal_id: terminalId, status: 'unbound', unbound_at: now }, 200, '终端已解除绑定，历史展示记录已保留。');
+    }
+    if (method === 'DELETE' && !action) {
+      if (device.status === 'bound') error(409, '请先解除终端与班级的绑定，再删除设备记录。');
+      const now=timestamp();
+      await run(rootDb, 'DELETE FROM class_devices WHERE terminal_id=? AND class_id=? AND status=\'unbound\'', terminalId, requestedClassId);
+      await logAction(db, 'device.delete', terminalId, { terminal_name: device.terminal_name, status: device.status, deleted_at: now, history_retained: true });
+      return json({ terminal_id: terminalId, deleted: true, history_retained: true, deleted_at: now }, 200, '设备记录已删除；终端历史数据保留。');
+    }
+  }
+
+  if (path === '/api/admin/workspace/preferences' && method === 'GET') {
+    const row = await first(db, 'SELECT quick_tools_json,search_history_json,course_templates_json,updated_at FROM workspace_preferences WHERE id=1');
+    return json({ quick_tools: parseStoredJson(row?.quick_tools_json, []), search_history: parseStoredJson(row?.search_history_json, []), course_templates:parseStoredJson(row?.course_templates_json,[]), updated_at: row?.updated_at || null });
+  }
+  if (path === '/api/admin/workspace/preferences' && method === 'PUT') {
+    const body = await readJson(request);
+    const previous = await first(db, 'SELECT * FROM workspace_preferences WHERE id=1');
+    const quickTools = body.quick_tools === undefined ? parseStoredJson(previous?.quick_tools_json, []) : body.quick_tools;
+    const searchHistory = body.search_history === undefined ? parseStoredJson(previous?.search_history_json, []) : body.search_history;
+    if (!Array.isArray(quickTools) || quickTools.length > 12 || quickTools.some(id => !TOOL_IDS.has(id)) || new Set(quickTools).size !== quickTools.length) error(400, '快捷工具列表无效。');
+    if (!Array.isArray(searchHistory) || searchHistory.length > 12 || searchHistory.some(item => typeof item !== 'string' || item.length > 100)) error(400, '搜索历史无效。');
+    const updated = timestamp();
+    await run(db, `INSERT INTO workspace_preferences(id,quick_tools_json,recent_items_json,search_history_json,updated_at) VALUES(1,?,?,?,?)
+      ON CONFLICT(class_id,id) DO UPDATE SET quick_tools_json=excluded.quick_tools_json,recent_items_json=excluded.recent_items_json,search_history_json=excluded.search_history_json,updated_at=excluded.updated_at`,
+      JSON.stringify(quickTools), '[]', JSON.stringify(searchHistory), updated);
+    return json({ quick_tools: quickTools, search_history: searchHistory, updated_at: updated }, 200, '工作台设置已保存。');
+  }
+
+  if(path==='/api/admin/course-templates'&&method==='GET'){
+    const row=await first(db,'SELECT course_templates_json FROM workspace_preferences WHERE id=1');
+    return json(parseStoredJson(row?.course_templates_json,[]));
+  }
+  if(path==='/api/admin/course-templates'&&method==='POST'){
+    const body=await readJson(request),name=typeof body.name==='string'?body.name.trim():'';
+    if(!name||name.length>80)error(400,'课程表模板名称为必填项，最多 80 个字符。');
+    if(!Array.isArray(body.courses)||body.courses.length>350)error(400,'课程表模板最多保存 350 条课程安排。');
+    const courses=body.courses.map(validateCourse),occupied=new Map();
+    for(const course of courses){const list=occupied.get(course.weekday)||[];const conflict=list.find(item=>item.start_time<course.end_time&&item.end_time>course.start_time);if(conflict)error(409,`星期${course.weekday}的“${course.title}”与“${conflict.title}”时间重叠。`);list.push(course);occupied.set(course.weekday,list);}
+    const current=await first(db,'SELECT quick_tools_json,recent_items_json,search_history_json,course_templates_json,updated_at FROM workspace_preferences WHERE id=1');
+    const templates=parseStoredJson(current?.course_templates_json,[]);
+    const template={id:`ct_${randomToken(9)}`,name,courses,created_at:timestamp()};
+    templates.unshift(template);if(templates.length>30)templates.length=30;
+    const updated=timestamp();
+    await run(db,`INSERT INTO workspace_preferences(id,quick_tools_json,recent_items_json,search_history_json,course_templates_json,updated_at) VALUES(1,?,?,?,?,?)
+      ON CONFLICT(class_id,id) DO UPDATE SET course_templates_json=excluded.course_templates_json,updated_at=excluded.updated_at`,
+      String(current?.quick_tools_json||'[]'),String(current?.recent_items_json||'[]'),String(current?.search_history_json||'[]'),JSON.stringify(templates),updated);
+    await logAction(db,'course.template.create',template.id,{name,courses:courses.length});
+    return json(template,201,'课程表模板已保存。');
+  }
+  const courseTemplateRoute=path.match(/^\/api\/admin\/course-templates\/([A-Za-z0-9_-]{4,40})(?:\/(apply))?$/);
+  if(courseTemplateRoute&&method==='DELETE'){
+    const row=await first(db,'SELECT quick_tools_json,recent_items_json,search_history_json,course_templates_json,updated_at FROM workspace_preferences WHERE id=1');
+    const templates=parseStoredJson(row?.course_templates_json,[]),next=templates.filter(item=>item.id!==courseTemplateRoute[1]);
+    if(next.length===templates.length)error(404,'课程表模板不存在。');
+    await run(db,'UPDATE workspace_preferences SET course_templates_json=?,updated_at=? WHERE id=1',JSON.stringify(next),timestamp());
+    await logAction(db,'course.template.delete',courseTemplateRoute[1],{});return json({id:courseTemplateRoute[1]},200,'课程表模板已删除。');
+  }
+  if(courseTemplateRoute&&courseTemplateRoute[2]==='apply'&&method==='POST'){
+    const body=await readJson(request);if(body.confirm_replace!==true)error(400,'应用课程表模板需要明确确认覆盖整周课程。');
+    const row=await first(db,'SELECT course_templates_json FROM workspace_preferences WHERE id=1');
+    const template=parseStoredJson(row?.course_templates_json,[]).find(item=>item.id===courseTemplateRoute[1]);if(!template)error(404,'课程表模板不存在。');
+    const courses=template.courses.map(validateCourse),statements=[db.prepare('DELETE FROM class_schedule')],now=timestamp();
+    for(const course of courses)statements.push(db.prepare('INSERT INTO class_schedule(weekday,title,start_time,end_time,notes,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').bind(course.weekday,course.title,course.start_time,course.end_time,course.notes,now,now));
+    await db.batch(statements);await logAction(db,'course.template.apply',courseTemplateRoute[1],{name:template.name,courses:courses.length});
+    return json({id:template.id,name:template.name,count:courses.length},200,'课程表模板已应用。');
+  }
+
+  if (path === '/api/admin/search/global' && method === 'GET') {
+    const query = (url.searchParams.get('q') || '').trim().slice(0, 100);
+    if (!query) return json({ query, groups: [] });
+    const [entries, drafts, scheduled, courses, tasks, announcements, layouts, scenarios, plans, specialCourses] = await Promise.all([
+      all(db, "SELECT id,title,date,'正式知识点' AS type,'library' AS view FROM knowledge_entries WHERE status='published' AND (instr(lower(title),lower(?))>0 OR instr(lower(content),lower(?))>0 OR instr(lower(date),lower(?))>0) ORDER BY date DESC LIMIT 10", query, query, query),
+      all(db, "SELECT id,title,date,'草稿' AS type,'drafts' AS view FROM knowledge_drafts WHERE instr(lower(title),lower(?))>0 OR instr(lower(content),lower(?))>0 OR instr(lower(date),lower(?))>0 ORDER BY updated_at DESC LIMIT 8", query, query, query),
+      all(db, "SELECT id,title,date,'待发布' AS type,'scheduled' AS view FROM scheduled_entries WHERE status IN ('pending','conflict') AND (instr(lower(title),lower(?))>0 OR instr(lower(content),lower(?))>0) ORDER BY publish_at LIMIT 8", query, query),
+      all(db, "SELECT id,title,'课程表' AS type,'courses' AS view FROM class_schedule WHERE instr(lower(title),lower(?))>0 OR instr(lower(notes),lower(?))>0 LIMIT 6", query, query),
+      all(db, "SELECT id,title,'学习任务' AS type,'tasks' AS view FROM learning_tasks WHERE instr(lower(title),lower(?))>0 OR instr(lower(content),lower(?))>0 LIMIT 6", query, query),
+      all(db, "SELECT id,title,'班级公告' AS type,'announcements' AS view FROM classroom_announcements WHERE instr(lower(title),lower(?))>0 OR instr(lower(content),lower(?))>0 LIMIT 6", query, query),
+      all(db, "SELECT id,name AS title,'信息布局' AS type,'layouts' AS view FROM information_layouts WHERE instr(lower(name),lower(?))>0 LIMIT 4", query),
+      all(db, "SELECT id,name AS title,'场景预设' AS type,'scenarios' AS view FROM display_scenarios WHERE instr(lower(name),lower(?))>0 LIMIT 4", query),
+      all(db, "SELECT id,name AS title,'展示计划' AS type,'plans' AS view FROM display_plans WHERE instr(lower(name),lower(?))>0 LIMIT 4", query),
+      all(db, "SELECT id,title,schedule_date AS date,CASE WHEN action='cancel' THEN '取消课程' ELSE '临时调课' END AS type,'special-schedule' AS view FROM class_schedule_specials WHERE instr(lower(title),lower(?))>0 OR instr(lower(notes),lower(?))>0 OR instr(lower(schedule_date),lower(?))>0 ORDER BY schedule_date DESC LIMIT 6", query, query, query)
+    ]);
+    const catalog = [
+      { id:'timers', title:'课堂计时', type:'教学工具', view:'timers' }, { id:'whiteboard', title:'电子白板', type:'教学工具', view:'whiteboard' },
+      { id:'courses', title:'课程表', type:'教学工具', view:'courses' }, { id:'tasks', title:'学习任务', type:'教学工具', view:'tasks' },
+      { id:'announcements', title:'班级公告', type:'教学工具', view:'announcements' }, { id:'layouts', title:'信息布局', type:'展示设置', view:'layouts' },
+      { id:'plans', title:'自动展示计划', type:'展示设置', view:'plans' }, { id:'scenarios', title:'场景预设', type:'展示设置', view:'scenarios' },
+      { id:'settings', title:'系统设置', type:'设置', view:'settings' }
+    ].filter(item => item.title.toLowerCase().includes(query.toLowerCase()));
+    const groups = [
+      { type:'知识内容', items:[...entries,...drafts,...scheduled] }, { type:'教学工具', items:[...courses,...tasks,...announcements,...specialCourses] },
+      { type:'展示与设置', items:[...layouts,...scenarios,...plans,...catalog] }
+    ].filter(group => group.items.length);
+    return json({ query, groups });
+  }
+
+  if (path === '/api/admin/schedule-specials' && method === 'GET') {
+    const date = url.searchParams.get('date');
+    if (date && !isValidDate(date)) error(400, '临时调课日期无效。');
+    return json(await all(db, `SELECT id,schedule_date,action,course_id,title,start_time,end_time,notes,created_at,updated_at FROM class_schedule_specials${date ? ' WHERE schedule_date=?' : ''} ORDER BY schedule_date DESC,start_time,id`, ...(date ? [date] : [])));
+  }
+  if (path === '/api/admin/schedule-specials' && method === 'POST') {
+    const body = await readJson(request);
+    if (!isValidDate(body.schedule_date) || !['add','cancel'].includes(body.action)) error(400, '临时调课日期或类型无效。');
+    let item;
+    if (body.action === 'cancel') {
+      const courseId = validId(body.course_id);
+      const course = courseId ? await first(db, 'SELECT id,title FROM class_schedule WHERE id=?', courseId) : null;
+      if (!course) error(400, '要取消的固定课程不存在。');
+      item = { schedule_date:body.schedule_date, action:'cancel', course_id:courseId, title:course.title, start_time:'', end_time:'', notes:'' };
+    } else {
+      const value = validateCourse({ weekday:1, title:body.title, start_time:body.start_time, end_time:body.end_time, notes:body.notes || '' });
+      item = { schedule_date:body.schedule_date, action:'add', course_id:0, ...value };
+      const currentState=await readDisplayState(db);let specialWeekday;try{specialWeekday=localCalendarParts(new Date(`${body.schedule_date}T12:00:00Z`),currentState.settings.time_zone||'Asia/Shanghai').weekday;}catch{specialWeekday=localCalendarParts(new Date(`${body.schedule_date}T12:00:00Z`),'UTC').weekday;}
+      const conflict = await first(db, `SELECT title FROM class_schedule WHERE weekday=? AND start_time<? AND end_time>? LIMIT 1`, specialWeekday, item.end_time, item.start_time);
+      if (conflict && !body.allow_conflict) error(409, `与固定课程“${conflict.title}”冲突。`, { conflict:true, confirmation_required:true });
+    }
+    const now = timestamp();
+    const inserted = await run(db, 'INSERT INTO class_schedule_specials(schedule_date,action,course_id,title,start_time,end_time,notes,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)',
+      item.schedule_date,item.action,item.course_id,item.title,item.start_time,item.end_time,item.notes,now,now);
+    const id = Number(inserted.meta.last_row_id);
+    await logAction(db, 'schedule.special.create', id, { date:item.schedule_date, action:item.action });
+    return json({ id, ...item, created_at:now, updated_at:now },201,'临时课程安排已保存。');
+  }
+  const specialRoute = path.match(/^\/api\/admin\/schedule-specials\/(\d+)$/);
+  if (specialRoute && method === 'DELETE') {
+    const id = validId(specialRoute[1]);
+    const item = await first(db, 'SELECT id,schedule_date FROM class_schedule_specials WHERE id=?', id);
+    if (!item) error(404, '临时课程安排不存在。');
+    await run(db, 'DELETE FROM class_schedule_specials WHERE id=?', id);
+    await logAction(db, 'schedule.special.delete', id, { date:item.schedule_date });
+    return json({ id },200,'临时课程安排已删除。');
+  }
+
+  if (path === '/api/admin/information-layouts' && method === 'GET') {
+    const rows = await all(db, 'SELECT id,name,preset,widgets_json,active,created_at,updated_at FROM information_layouts ORDER BY active DESC,updated_at DESC,id DESC');
+    return json(rows.map(row => ({ ...row,id:Number(row.id),active:Boolean(Number(row.active)),widgets:parseStoredJson(row.widgets_json,[]) })));
+  }
+  if (path === '/api/admin/information-layouts' && method === 'POST') {
+    const body = await readJson(request);
+    if (typeof body.name !== 'string' || !body.name.trim() || body.name.length > 120) error(400, '布局名称为必填项，最多 120 个字符。');
+    const widgets = validateInformationWidgets(body.widgets || []);
+    const preset = ['main-aside','columns','single','custom'].includes(body.preset) ? body.preset : 'custom';
+    const now = timestamp();
+    const inserted = await run(db, 'INSERT INTO information_layouts(name,preset,widgets_json,active,created_at,updated_at) VALUES(?,?,?,0,?,?)', body.name.trim(),preset,JSON.stringify(widgets),now,now);
+    const id = Number(inserted.meta.last_row_id);
+    await logAction(db, 'information.layout.create', id, { name:body.name.trim(), widgets:widgets.length });
+    return json({ id,name:body.name.trim(),preset,widgets,active:false,created_at:now,updated_at:now },201,'信息布局已保存。');
+  }
+  if(path==='/api/admin/information-layouts/apply'&&method==='POST'){
+    const body=await readJson(request),layoutId=validId(body.layout_id);
+    if(!layoutId)error(400,'请选择要应用的布局。');
+    const targets=Array.isArray(body.terminal_ids)?[...new Set(body.terminal_ids)]:[];
+    if(!targets.length||targets.length>50||targets.some(id=>typeof id!=='string'||!/^[A-Za-z0-9_-]{16,80}$/.test(id)))error(400,'请选择 1 至 50 台有效大屏。');
+    const row=await first(db,'SELECT id,name,preset,widgets_json,updated_at FROM information_layouts WHERE id=?',layoutId);
+    if(!row)error(404,'信息布局不存在。');
+    const widgets=validateInformationWidgets(parseStoredJson(row.widgets_json,[]));
+    const valid=await all(rootDb,`SELECT terminal_id,terminal_name FROM class_devices WHERE class_id=? AND status='bound' AND terminal_id IN (${targets.map(()=>'?').join(',')})`,requestedClassId,...targets);
+    const validIds=new Set(valid.map(item=>item.terminal_id));
+    if(targets.some(id=>!validIds.has(id)))error(409,'部分目标大屏已解除绑定或不属于当前班级，请刷新设备列表。');
+    const results=[];
+    for(const terminalId of targets){
+      const previous=await readDeviceDisplayState(db,terminalId);
+      const config={id:`layout_${row.id}`,name:row.name,preset:row.preset,revision:Number(previous.config_revision||0)+1,widgets,updated_at:timestamp()};
+      const settings=validateDisplaySettings({...previous.settings,mode:'information',information_layout_config:config},previous.settings);
+      const command=await saveDisplaySettingsCommand(db,previous,settings,'settings',terminalId);
+      const terminal=await first(db,'SELECT last_seen FROM display_terminals WHERE terminal_id=?',terminalId);
+      const age=terminal?.last_seen?Date.now()-Date.parse(terminal.last_seen):Infinity;
+      results.push({terminal_id:terminalId,terminal_name:valid.find(item=>item.terminal_id===terminalId)?.terminal_name||'教室大屏',status:age<=30000?'PENDING':'OFFLINE',revision:config.revision,command});
+    }
+    await logAction(db,'information.layout.batch_apply',layoutId,{terminal_ids:targets,count:targets.length,name:row.name});
+    return json({layout_id:layoutId,devices:results},202,'布局已分别保存到目标大屏，等待在线设备确认应用。');
+  }
+  const layoutRoute = path.match(/^\/api\/admin\/information-layouts\/(\d+)(?:\/(activate))?$/);
+  if (layoutRoute && method === 'PUT') {
+    const id = validId(layoutRoute[1]);
+    const row = await first(db, 'SELECT * FROM information_layouts WHERE id=?', id);
+    if (!row) error(404, '信息布局不存在。');
+    const now = timestamp();
+    if (layoutRoute[2] === 'activate') {
+      const requestedTerminalId=await selectedDisplayTargetId(request,rootDb,requestedClassId);
+      if(requestedTerminalId){
+        const previous=await readDeviceDisplayState(db,requestedTerminalId);
+        const config={id:`layout_${row.id}`,name:row.name,preset:row.preset,revision:Number(previous.config_revision||0)+1,widgets:validateInformationWidgets(parseStoredJson(row.widgets_json,[])),updated_at:now};
+        const settings=validateDisplaySettings({...previous.settings,mode:'information',information_layout_config:config},previous.settings);
+        const command=await saveDisplaySettingsCommand(db,previous,settings,'settings',requestedTerminalId);
+        await logAction(db,'information.layout.device_activate',id,{name:row.name,terminal_id:requestedTerminalId,revision:config.revision});
+        return json({id,terminal_id:requestedTerminalId,command},200,'布局已发送至所选大屏，等待终端确认。');
+      }
+      const layouts = await all(db, 'SELECT id FROM information_layouts');
+      const statements = [db.prepare('UPDATE information_layouts SET active=0')];
+      for (const item of layouts) statements.push(db.prepare('UPDATE information_layouts SET active=?,updated_at=? WHERE id=?').bind(Number(item.id)===id?1:0,now,Number(item.id)));
+      await db.batch(statements);
+      const targetTerminalId = await getDisplayTargetId();
+      const previous = targetTerminalId ? await readDeviceDisplayState(db, targetTerminalId) : await readDisplayState(db);
+      const settings = validateDisplaySettings({ ...previous.settings, mode:'information' }, previous.settings);
+      const command = await saveDisplaySettingsCommand(db, previous, settings, 'settings', targetTerminalId);
+      await logAction(db,'information.layout.activate',id,{ name:row.name });
+      return json({ id,command },200,'布局已应用，等待大屏确认。');
+    }
+    const body = await readJson(request);
+    const name = body.name === undefined ? row.name : body.name;
+    if (typeof name !== 'string' || !name.trim() || name.length > 120) error(400,'布局名称无效。');
+    const widgets = validateInformationWidgets(body.widgets === undefined ? parseStoredJson(row.widgets_json,[]) : body.widgets);
+    const preset = body.preset === undefined ? row.preset : body.preset;
+    if (!['main-aside','columns','single','custom'].includes(preset)) error(400,'布局预设无效。');
+    await run(db,'UPDATE information_layouts SET name=?,preset=?,widgets_json=?,updated_at=? WHERE id=?',name.trim(),preset,JSON.stringify(widgets),now,id);
+    await logAction(db,'information.layout.update',id,{ widgets:widgets.length });
+    return json({ id,name:name.trim(),preset,widgets,active:Boolean(Number(row.active)),updated_at:now },200,'信息布局已保存。');
+  }
+  if (layoutRoute && method === 'DELETE') {
+    const id = validId(layoutRoute[1]);
+    const row = await first(db,'SELECT id,name,active FROM information_layouts WHERE id=?',id);
+    if (!row) error(404,'信息布局不存在。');
+    await run(db,'DELETE FROM information_layouts WHERE id=?',id);
+    await logAction(db,'information.layout.delete',id,{ name:row.name });
+    return json({ id },200,'信息布局已删除。');
+  }
+
+  if (path === '/api/admin/display-plans' && method === 'GET') {
+    const rows = await all(db,'SELECT * FROM display_plans ORDER BY enabled DESC,priority DESC,plan_date,start_time,id');
+    return json(rows.map(row=>({ ...row,id:Number(row.id),priority:Number(row.priority),enabled:Boolean(Number(row.enabled)),weekdays:parseStoredJson(row.weekdays_json,[]),settings:parseStoredJson(row.settings_json,{}) })));
+  }
+  if (path === '/api/admin/display-plans' && method === 'POST') {
+    const body = await readJson(request); const value=validatePlan(body); const now=timestamp();
+    const overlaps=await all(db,'SELECT id,name,start_time,end_time,priority FROM display_plans WHERE enabled=1 AND start_time<? AND end_time>?',value.end_time,value.start_time);
+    const inserted=await run(db,'INSERT INTO display_plans(name,weekdays_json,plan_date,start_time,end_time,priority,enabled,settings_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)',value.name,JSON.stringify(value.weekdays),value.plan_date,value.start_time,value.end_time,value.priority,value.enabled?1:0,JSON.stringify(value.settings),now,now);
+    const id=Number(inserted.meta.last_row_id); await logAction(db,'display.plan.create',id,{ name:value.name,conflicts:overlaps.map(row=>Number(row.id)) });
+    return json({ id,...value,conflicts:overlaps.filter(row=>Number(row.priority)===value.priority) },201,'展示计划已保存。');
+  }
+  const planRoute=path.match(/^\/api\/admin\/display-plans\/(\d+)$/);
+  if(planRoute&&['PUT','DELETE'].includes(method)){
+    const id=validId(planRoute[1]); const row=await first(db,'SELECT * FROM display_plans WHERE id=?',id); if(!row)error(404,'展示计划不存在。');
+    if(method==='DELETE'){await run(db,'DELETE FROM display_plans WHERE id=?',id);await logAction(db,'display.plan.delete',id,{name:row.name});return json({id},200,'展示计划已删除。');}
+    const value=validatePlan(await readJson(request),row); const now=timestamp();
+    await run(db,'UPDATE display_plans SET name=?,weekdays_json=?,plan_date=?,start_time=?,end_time=?,priority=?,enabled=?,settings_json=?,updated_at=? WHERE id=?',value.name,JSON.stringify(value.weekdays),value.plan_date,value.start_time,value.end_time,value.priority,value.enabled?1:0,JSON.stringify(value.settings),now,id);
+    await logAction(db,'display.plan.update',id,{name:value.name}); return json({id,...value,updated_at:now},200,'展示计划已更新。');
+  }
+
+  if (path === '/api/admin/display-scenarios' && method === 'GET') {
+    let rows=await all(db,'SELECT * FROM display_scenarios ORDER BY id');
+    if(!rows.length){for(const item of scenarioDefaults()){const inserted=await run(db,'INSERT INTO display_scenarios(name,icon,settings_json,created_at,updated_at) VALUES(?,?,?,?,?)',item.name,item.icon,JSON.stringify(item.settings),item.created_at,item.updated_at);rows.push({id:Number(inserted.meta.last_row_id),name:item.name,icon:item.icon,settings_json:JSON.stringify(item.settings),created_at:item.created_at,updated_at:item.updated_at});}}
+    return json(rows.map(row=>({...row,id:Number(row.id),settings:parseStoredJson(row.settings_json,{})})));
+  }
+  if(path==='/api/admin/display-scenarios'&&method==='POST'){
+    const value=validateScenario(await readJson(request)); const now=timestamp();
+    const inserted=await run(db,'INSERT INTO display_scenarios(name,icon,settings_json,created_at,updated_at) VALUES(?,?,?,?,?)',value.name,value.icon,JSON.stringify(value.settings),now,now);
+    const id=Number(inserted.meta.last_row_id); await logAction(db,'display.scenario.create',id,{name:value.name}); return json({id,...value,created_at:now,updated_at:now},201,'场景已保存。');
+  }
+  const scenarioRoute=path.match(/^\/api\/admin\/display-scenarios\/(\d+)(?:\/(apply))?$/);
+  if(scenarioRoute&&method==='PUT'){
+    const id=validId(scenarioRoute[1]); const row=await first(db,'SELECT * FROM display_scenarios WHERE id=?',id);if(!row)error(404,'展示场景不存在。');
+    if(scenarioRoute[2]==='apply'){
+      const targetTerminalId=await getDisplayTargetId();const previous=targetTerminalId?await readDeviceDisplayState(db,targetTerminalId):await readDisplayState(db); const requested=parseStoredJson(row.settings_json,{}); const settings=validateDisplaySettings({...previous.settings,...requested,active_plan_id:'',plan_base_settings:null},previous.settings);
+      if(settings.countdown_status==='running'&&!settings.countdown_end_at&&settings.timer_type!=='date')settings.countdown_end_at=new Date(Date.now()+Math.max(30,Number(settings.countdown_remaining_seconds)||2700)*1000).toISOString();
+      const command=await saveDisplaySettingsCommand(db,previous,settings,'settings',targetTerminalId); await logAction(db,'display.scenario.apply',id,{name:row.name,mode:settings.mode,target_terminal_id:targetTerminalId});return json({id,name:row.name,command},200,'场景已提交，等待大屏确认。');
+    }
+    const value=validateScenario(await readJson(request),row);const now=timestamp();await run(db,'UPDATE display_scenarios SET name=?,icon=?,settings_json=?,updated_at=? WHERE id=?',value.name,value.icon,JSON.stringify(value.settings),now,id);await logAction(db,'display.scenario.update',id,{name:value.name});return json({id,...value,updated_at:now},200,'场景已更新。');
+  }
+  if(scenarioRoute&&method==='DELETE'){const id=validId(scenarioRoute[1]);const row=await first(db,'SELECT id,name FROM display_scenarios WHERE id=?',id);if(!row)error(404,'展示场景不存在。');await run(db,'DELETE FROM display_scenarios WHERE id=?',id);await logAction(db,'display.scenario.delete',id,{name:row.name});return json({id},200,'场景已删除。');}
+
+  if(path==='/api/admin/whiteboard/session'&&method==='POST'){
+    const body=await readJson(request);const action=body.action;
+    if(!['begin','renew','end'].includes(action))error(400,'远程白板会话操作无效。');
+    const targetTerminalId=await getDisplayTargetId();
+    if(!targetTerminalId)error(409,'请先选择要操作的大屏。');
+    const terminal=await first(db,"SELECT terminal_id,terminal_name,last_seen,interaction_state_json FROM display_terminals WHERE terminal_kind='screen' AND terminal_id=?",targetTerminalId);
+    const ownership=readWhiteboardOwnership(terminal);
+    if(ownership.state==='DISCONNECTED')error(409,'教室大屏当前离线，远程笔迹无法发送。');
+    const interaction=parseStoredJson(terminal.interaction_state_json,{});
+    const sessionId=typeof body.session_id==='string'?body.session_id:'';
+    if(action==='begin'){
+      if(ownership.state==='LOCAL_ACTIVE')error(409,'正在使用白板');
+      if(ownership.state==='REMOTE_ACTIVE'&&sessionId&&sessionId===interaction.whiteboard_remote_session_id){
+        const expiresAt=new Date(Date.now()+30000).toISOString();interaction.whiteboard_remote_expires_at=expiresAt;
+        await run(db,'UPDATE display_terminals SET interaction_state_json=? WHERE terminal_id=?',JSON.stringify(interaction),terminal.terminal_id);
+        const row=await first(db,'SELECT document_json,revision,updated_at FROM whiteboard_state WHERE id=1');
+        return json({session_id:sessionId,expires_at:expiresAt,state:'REMOTE_ACTIVE',document:normalizeWhiteboardDocument(parseStoredJson(row?.document_json,{})),revision:Number(row?.revision||0)},200,'远程白板会话已恢复。',{ 'Cache-Control':'no-store' });
+      }
+      if(ownership.state==='REMOTE_ACTIVE')error(409,'另一台管理设备正在使用远程白板。');
+      const nextSessionId=randomToken(18),expiresAt=new Date(Date.now()+30000).toISOString();
+      interaction.whiteboard_local_active=false;interaction.whiteboard_remote_session_id=nextSessionId;interaction.whiteboard_remote_expires_at=expiresAt;interaction.whiteboard_state='REMOTE_ACTIVE';
+      const row=await first(db,'SELECT document_json,revision FROM whiteboard_state WHERE id=1');
+      const document=emptyWhiteboardSession(parseStoredJson(row?.document_json,{}));
+      const revision=Number(row?.revision||0)+1,now=timestamp();
+      await db.batch([
+        db.prepare('UPDATE whiteboard_state SET document_json=?,revision=?,updated_at=? WHERE id=1').bind(JSON.stringify(document),revision,now),
+        db.prepare('UPDATE display_terminals SET interaction_state_json=? WHERE terminal_id=?').bind(JSON.stringify(interaction),terminal.terminal_id)
+      ]);
+      return json({session_id:nextSessionId,expires_at:expiresAt,state:'REMOTE_ACTIVE',document,revision},200,'远程白板已连接，新会话已初始化。',{ 'Cache-Control':'no-store' });
+    }
+    if(!sessionId||interaction.whiteboard_remote_session_id!==sessionId)error(409,'远程白板会话已失效。');
+    if(action==='renew'){
+      const expiresAt=new Date(Date.now()+30000).toISOString();interaction.whiteboard_remote_expires_at=expiresAt;interaction.whiteboard_state='REMOTE_ACTIVE';
+      await run(db,'UPDATE display_terminals SET interaction_state_json=? WHERE terminal_id=?',JSON.stringify(interaction),terminal.terminal_id);
+      return json({session_id:sessionId,expires_at:expiresAt,state:'REMOTE_ACTIVE'},200,'远程白板连接已续期。',{ 'Cache-Control':'no-store' });
+    }
+    interaction.whiteboard_remote_session_id='';interaction.whiteboard_remote_expires_at='';interaction.whiteboard_state=ownership.local_active?'LOCAL_ACTIVE':'IDLE';await run(db,'UPDATE display_terminals SET interaction_state_json=? WHERE terminal_id=?',JSON.stringify(interaction),terminal.terminal_id);
+    return json({state:ownership.local_active?'LOCAL_ACTIVE':'IDLE'},200,'远程白板会话已结束。',{ 'Cache-Control':'no-store' });
+  }
+
+  if(path==='/api/admin/whiteboard/status'&&method==='GET'){
+    const row=await first(db,'SELECT revision,updated_at FROM whiteboard_state WHERE id=1');
+    const targetTerminalId=await getDisplayTargetId();
+    const terminal=targetTerminalId?await first(db,"SELECT terminal_id,terminal_name,last_seen,interaction_state_json FROM display_terminals WHERE terminal_kind='screen' AND terminal_id=?",targetTerminalId):null;
+    return json({revision:Number(row?.revision||0),updated_at:row?.updated_at||null,target_terminal_id:targetTerminalId,ownership:readWhiteboardOwnership(terminal)},200,'白板状态已读取。',{'Cache-Control':'no-store'});
+  }
+  if(path==='/api/admin/whiteboard'&&method==='GET'){
+    const row=await first(db,'SELECT document_json,revision,updated_at FROM whiteboard_state WHERE id=1');
+    const targetTerminalId=await getDisplayTargetId();
+    const terminal=targetTerminalId?await first(db,"SELECT terminal_id,terminal_name,last_seen,interaction_state_json FROM display_terminals WHERE terminal_kind='screen' AND terminal_id=?",targetTerminalId):null;
+    return json({document:normalizeWhiteboardDocument(parseStoredJson(row?.document_json,{strokes:[],redo:[]})),revision:Number(row?.revision||0),updated_at:row?.updated_at||null,target_terminal_id:targetTerminalId,ownership:readWhiteboardOwnership(terminal)},200,'白板状态已读取。',{ 'Cache-Control':'no-store' });
+  }
+  if(path==='/api/admin/whiteboard'&&method==='POST'){
+    const targetTerminalId=await getDisplayTargetId();
+    if(!targetTerminalId)error(409,'请先选择要操作的大屏。');
+    const body=await readJson(request);const row=await first(db,'SELECT document_json,revision FROM whiteboard_state WHERE id=1');
+    const doc=normalizeWhiteboardDocument(parseStoredJson(row?.document_json,{strokes:[],redo:[]}));
+    const operationId=typeof body.operation_id==='string'&&/^[A-Za-z0-9_-]{8,100}$/.test(body.operation_id)?body.operation_id:'';
+    if(operationId&&doc.operation_ids.includes(operationId))return json({document:doc,revision:Number(row?.revision||0),duplicate:true},200,'该白板操作已处理。');
+    const terminal=await first(db,"SELECT terminal_id,terminal_name,last_seen,interaction_state_json FROM display_terminals WHERE terminal_kind='screen' AND terminal_id=?",targetTerminalId);
+    const ownership=readWhiteboardOwnership(terminal);
+    if(ownership.state==='LOCAL_ACTIVE'&&['push','undo','redo','clear','page_create','page_duplicate','page_select','page_delete','page_reorder','page_rename','background','rename','set_mode','annotation_push','annotation_undo','annotation_clear'].includes(body.action))error(409,'正在使用白板');
+    if(body.action==='push'){
+      const interaction=parseStoredJson(terminal?.interaction_state_json,{}),expiresAt=Date.parse(interaction.whiteboard_remote_expires_at||'');
+      if(ownership.state==='DISCONNECTED')error(409,'教室大屏当前离线，远程笔迹无法发送。');
+      if(typeof body.session_id!=='string'||body.session_id!==interaction.whiteboard_remote_session_id||!Number.isFinite(expiresAt)||expiresAt<=Date.now())error(409,'远程白板会话已过期，请重新开始书写。');
+    }
+    if(Number.isSafeInteger(Number(body.base_revision))&&Number(body.base_revision)!==Number(row?.revision||0))error(409,'白板已在其他设备更新，请先同步。',{revision:Number(row?.revision||0)});
+    if(body.action==='push'){
+      const latestTerminal=await first(db,"SELECT terminal_id,terminal_name,last_seen,interaction_state_json FROM display_terminals WHERE terminal_kind='screen' AND terminal_id=?",targetTerminalId);
+      const latestOwnership=readWhiteboardOwnership(latestTerminal),latestInteraction=parseStoredJson(latestTerminal?.interaction_state_json,{}),latestExpiry=Date.parse(latestInteraction.whiteboard_remote_expires_at||'');
+      if(latestOwnership.state==='LOCAL_ACTIVE')error(409,'正在使用白板');
+      if(latestOwnership.state==='DISCONNECTED'||body.session_id!==latestInteraction.whiteboard_remote_session_id||!Number.isFinite(latestExpiry)||latestExpiry<=Date.now())error(409,'远程白板会话已过期，请重新开始书写。');
+    }
+    if(ownership.state==='REMOTE_ACTIVE'&&['push','undo','redo','clear','page_create','page_duplicate','page_select','page_delete','page_reorder','page_rename','background','rename','set_mode','annotation_push','annotation_undo','annotation_clear'].includes(body.action)){
+      const activeSession=parseStoredJson(terminal?.interaction_state_json,{}).whiteboard_remote_session_id;
+      if(!body.session_id||body.session_id!==activeSession)error(409,'另一台管理设备正在使用远程白板。');
+    }
+    applyWhiteboardOperation(doc,body);
+    const revision=Number(row?.revision||0)+1,now=timestamp();
+    if(operationId)doc.operation_ids=[...doc.operation_ids,operationId].slice(-200);
+    await run(db,'UPDATE whiteboard_state SET document_json=?,revision=?,updated_at=? WHERE id=1',JSON.stringify(doc),revision,now);
+    if(body.session_id&&terminal){const current=parseStoredJson((await first(db,'SELECT interaction_state_json FROM display_terminals WHERE terminal_id=?',terminal.terminal_id))?.interaction_state_json,{});if(current.whiteboard_remote_session_id===body.session_id){current.whiteboard_remote_expires_at=new Date(Date.now()+30000).toISOString();current.whiteboard_state='REMOTE_ACTIVE';await run(db,'UPDATE display_terminals SET interaction_state_json=? WHERE terminal_id=?',JSON.stringify(current),terminal.terminal_id);}}
+    await logAction(db,`whiteboard.${body.action}`,null,{revision,strokes:doc.strokes.length,page_id:doc.active_page_id,operation_id:operationId||undefined});return json({document:doc,revision,updated_at:now},200,'白板内容已保存到服务端。');
+  }
+  if(path==='/api/admin/whiteboard/snapshots'&&method==='GET'){
+    const rows=await all(db,'SELECT id,title,document_json,created_at FROM whiteboard_snapshots ORDER BY created_at DESC,id DESC LIMIT 100');
+    return json(rows.map(row=>{const document=normalizeWhiteboardDocument(parseStoredJson(row.document_json,{strokes:[]}));return{id:Number(row.id),title:row.title,pages:document.pages.length,strokes:document.pages.reduce((sum,page)=>sum+page.strokes.length,0),created_at:row.created_at};}));
+  }
+  if(path==='/api/admin/whiteboard/snapshots'&&method==='POST'){
+    const body=await readJson(request);const title=typeof body.title==='string'?body.title.trim():'';
+    if(!title||title.length>120)error(400,'白板记录名称为必填项，最多 120 个字符。');
+    const count=await first(db,'SELECT COUNT(*) AS count FROM whiteboard_snapshots');if(Number(count?.count||0)>=100)error(409,'白板记录已达到 100 条，请先删除不需要的记录。');
+    const current=await first(db,'SELECT document_json FROM whiteboard_state WHERE id=1');const document=normalizeWhiteboardDocument(parseStoredJson(current?.document_json,{strokes:[],redo:[]}));
+    const strokes=document.pages.reduce((sum,page)=>sum+page.strokes.length,0);
+    const now=timestamp();const inserted=await run(db,'INSERT INTO whiteboard_snapshots(title,document_json,created_at) VALUES(?,?,?)',title,JSON.stringify(document),now);const id=Number(inserted.meta.last_row_id);
+    await logAction(db,'whiteboard.snapshot.create',id,{title,strokes,pages:document.pages.length});return json({id,title,strokes,pages:document.pages.length,created_at:now},201,'白板记录已保存。');
+  }
+  const whiteboardSnapshotRoute=path.match(/^\/api\/admin\/whiteboard\/snapshots\/(\d+)(?:\/(restore))?$/);
+  if(whiteboardSnapshotRoute&&method==='POST'&&whiteboardSnapshotRoute[2]==='restore'){
+    const id=validId(whiteboardSnapshotRoute[1]);const body=await readJson(request);if(body.confirm!==true)error(400,'恢复白板记录需要明确确认。');
+    const snapshot=await first(db,'SELECT id,title,document_json FROM whiteboard_snapshots WHERE id=?',id);if(!snapshot)error(404,'白板记录不存在。');
+    const active=await first(db,'SELECT revision FROM whiteboard_state WHERE id=1');if(Number(body.base_revision)!==Number(active?.revision||0))error(409,'当前白板已在其他设备更新，请先同步。',{revision:Number(active?.revision||0)});
+    const parsed=parseStoredJson(snapshot.document_json,null);if(!parsed||(!Array.isArray(parsed.strokes)&&!Array.isArray(parsed.pages)))error(409,'白板记录已损坏，无法恢复。');
+    const document=normalizeWhiteboardDocument(parsed);document.operation_ids=[];document.pages.forEach(page=>{page.redo=[];page.clear_backup=[];page.clear_redo=false;});document.redo=[];
+    const revision=Number(active?.revision||0)+1,now=timestamp();await run(db,'UPDATE whiteboard_state SET document_json=?,revision=?,updated_at=? WHERE id=1',JSON.stringify(document),revision,now);
+    await logAction(db,'whiteboard.snapshot.restore',id,{title:snapshot.title,revision,pages:document.pages.length});return json({id,title:snapshot.title,document,revision,updated_at:now},200,'白板记录已恢复。');
+  }
+  if(whiteboardSnapshotRoute&&method==='DELETE'){
+    const id=validId(whiteboardSnapshotRoute[1]);const row=await first(db,'SELECT id,title FROM whiteboard_snapshots WHERE id=?',id);if(!row)error(404,'白板记录不存在。');
+    await run(db,'DELETE FROM whiteboard_snapshots WHERE id=?',id);await logAction(db,'whiteboard.snapshot.delete',id,{title:row.title});return json({id},200,'白板记录已删除。');
+  }
+
+  if (path === '/api/admin/courses' && method === 'GET') {
+    return json(await all(db, 'SELECT id,weekday,title,start_time,end_time,notes,created_at,updated_at FROM class_schedule ORDER BY weekday,start_time,id'));
+  }
+  if(path==='/api/admin/courses/copy-day'&&method==='POST'){
+    const body=await readJson(request),source=Number(body.source_weekday),target=Number(body.target_weekday);
+    if(!Number.isInteger(source)||source<1||source>7||!Number.isInteger(target)||target<1||target>7||source===target)error(400,'请选择两个不同的星期。');
+    const sourceCourses=await all(db,'SELECT title,start_time,end_time,notes FROM class_schedule WHERE weekday=? ORDER BY start_time,id',source);
+    if(!sourceCourses.length)error(409,'源星期没有课程安排。');
+    const existing=await all(db,'SELECT title,start_time,end_time FROM class_schedule WHERE weekday=? ORDER BY start_time,id',target);
+    for(const item of sourceCourses){const conflict=existing.find(row=>row.start_time<item.end_time&&row.end_time>item.start_time);if(conflict)error(409,`复制被阻止：“${item.title}”与星期${target}的“${conflict.title}”时间冲突。`,{conflict_title:conflict.title});}
+    const now=timestamp(),statements=sourceCourses.map(item=>db.prepare('INSERT INTO class_schedule(weekday,title,start_time,end_time,notes,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').bind(target,item.title,item.start_time,item.end_time,item.notes,now,now));
+    await db.batch(statements);await logAction(db,'course.day.copy',`${source}-${target}`,{count:sourceCourses.length});return json({source_weekday:source,target_weekday:target,count:sourceCourses.length},201,'整天课程已复制。');
+  }
+  const courseRoute = path.match(/^\/api\/admin\/courses\/(\d+)$/);
+  if (courseRoute && ['PUT', 'DELETE'].includes(method)) {
+    const id = validId(courseRoute[1]);
+    const current = await first(db, 'SELECT id,weekday,title,start_time,end_time,notes FROM class_schedule WHERE id=?', id);
+    if (!current) error(404, '课程安排不存在。');
+    if (method === 'DELETE') {
+      await run(db, 'DELETE FROM class_schedule WHERE id=?', id);
+      await logAction(db, 'course.delete', id, { title: current.title, weekday: current.weekday });
+      return json({ id }, 200, '课程安排已删除。');
+    }
+    const value = validateCourse(await readJson(request));
+    const overlap = await first(db, `SELECT id,title FROM class_schedule WHERE weekday=? AND id<>? AND start_time<? AND end_time>? LIMIT 1`,
+      value.weekday, id, value.end_time, value.start_time);
+    if (overlap) error(409, `与“${overlap.title}”的时间冲突。`, { conflict_id: Number(overlap.id) });
+    const now = timestamp();
+    await run(db, 'UPDATE class_schedule SET weekday=?,title=?,start_time=?,end_time=?,notes=?,updated_at=? WHERE id=?',
+      value.weekday, value.title, value.start_time, value.end_time, value.notes, now, id);
+    await logAction(db, 'course.update', id, { title: value.title, weekday: value.weekday });
+    return json({ id, ...value, updated_at: now }, 200, '课程安排已更新。');
+  }
+  if (path === '/api/admin/courses' && method === 'POST') {
+    const value = validateCourse(await readJson(request));
+    const overlap = await first(db, 'SELECT id,title FROM class_schedule WHERE weekday=? AND start_time<? AND end_time>? LIMIT 1', value.weekday, value.end_time, value.start_time);
+    if (overlap) error(409, `与“${overlap.title}”的时间冲突。`, { conflict_id: Number(overlap.id) });
+    const now = timestamp();
+    const result = await run(db, 'INSERT INTO class_schedule(weekday,title,start_time,end_time,notes,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',
+      value.weekday, value.title, value.start_time, value.end_time, value.notes, now, now);
+    const id = Number(result.meta.last_row_id);
+    await logAction(db, 'course.create', id, { title: value.title, weekday: value.weekday });
+    return json({ id, ...value, created_at: now, updated_at: now }, 201, '课程安排已保存。');
+  }
+
+  if (path === '/api/admin/tasks' && method === 'GET') {
+    return json(await all(db, 'SELECT id,title,content,due_date,status,show_on_display,created_at,updated_at FROM learning_tasks ORDER BY CASE WHEN status=\'open\' THEN 0 ELSE 1 END,CASE WHEN due_date=\'\' THEN 1 ELSE 0 END,due_date,updated_at DESC,id DESC'));
+  }
+  const taskRoute = path.match(/^\/api\/admin\/tasks\/(\d+)$/);
+  if (taskRoute && ['PUT', 'DELETE'].includes(method)) {
+    const id = validId(taskRoute[1]);
+    const current = await first(db, 'SELECT id,title FROM learning_tasks WHERE id=?', id);
+    if (!current) error(404, '学习任务不存在。');
+    if (method === 'DELETE') {
+      await run(db, 'DELETE FROM learning_tasks WHERE id=?', id);
+      await logAction(db, 'task.delete', id, { title: current.title });
+      return json({ id }, 200, '学习任务已删除。');
+    }
+    const value = validateTask(await readJson(request));
+    const now = timestamp();
+    await run(db, 'UPDATE learning_tasks SET title=?,content=?,due_date=?,status=?,show_on_display=?,updated_at=? WHERE id=?',
+      value.title, value.content, value.due_date, value.status, value.show_on_display, now, id);
+    await logAction(db, 'task.update', id, { title: value.title, status: value.status });
+    return json({ id, ...value, updated_at: now }, 200, '学习任务已更新。');
+  }
+  if (path === '/api/admin/tasks' && method === 'POST') {
+    const value = validateTask(await readJson(request));
+    const now = timestamp();
+    const result = await run(db, 'INSERT INTO learning_tasks(title,content,due_date,status,show_on_display,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',
+      value.title, value.content, value.due_date, value.status, value.show_on_display, now, now);
+    const id = Number(result.meta.last_row_id);
+    await logAction(db, 'task.create', id, { title: value.title });
+    return json({ id, ...value, created_at: now, updated_at: now }, 201, '学习任务已保存。');
+  }
+
+  if (path === '/api/admin/announcements' && method === 'GET') {
+    const now = timestamp();
+    await activeAnnouncement(db);
+    return json(await all(db, 'SELECT id,title,content,status,scheduled_at,expires_at,published_at,pinned,display_duration_seconds,reminder_enabled,reminder_duration_seconds,created_at,updated_at FROM classroom_announcements ORDER BY CASE WHEN status=\'published\' THEN 0 WHEN status=\'scheduled\' THEN 1 ELSE 2 END,pinned DESC,updated_at DESC,id DESC'));
+  }
+  const announcementRoute = path.match(/^\/api\/admin\/announcements\/(\d+)(?:\/(publish|stop))?$/);
+  if (announcementRoute) {
+    const id = validId(announcementRoute[1]);
+    const action = announcementRoute[2] || '';
+    const current = await first(db, 'SELECT id,title,status FROM classroom_announcements WHERE id=?', id);
+    if (!current) error(404, '班级公告不存在。');
+    if (method === 'DELETE' && !action) {
+      await run(db, 'DELETE FROM classroom_announcements WHERE id=?', id);
+      await logAction(db, 'announcement.delete', id, { title: current.title });
+      return json({ id }, 200, '公告已删除。');
+    }
+    if (method === 'POST' && action === 'publish') {
+      const now = timestamp();
+      await run(db, "UPDATE classroom_announcements SET status='published',scheduled_at='',published_at=?,updated_at=? WHERE id=?", now, now, id);
+      await logAction(db, 'announcement.publish', id, { title: current.title });
+      return json({ id, status: 'published', published_at: now }, 200, '公告已发布到大屏。');
+    }
+    if (method === 'POST' && action === 'stop') {
+      const now = timestamp();
+      await run(db, "UPDATE classroom_announcements SET status='expired',updated_at=? WHERE id=?", now, id);
+      await logAction(db, 'announcement.stop', id, { title: current.title });
+      return json({ id, status: 'expired' }, 200, '大屏公告已结束。');
+    }
+    if (method === 'PUT' && !action) {
+      const value = validateAnnouncement(await readJson(request));
+      const status = value.scheduled_at && value.scheduled_at > timestamp() ? 'scheduled' : current.status === 'published' ? 'published' : 'draft';
+      const now = timestamp();
+      await run(db, 'UPDATE classroom_announcements SET title=?,content=?,status=?,scheduled_at=?,expires_at=?,pinned=?,display_duration_seconds=?,reminder_enabled=?,reminder_duration_seconds=?,updated_at=? WHERE id=?',
+        value.title, value.content, status, value.scheduled_at, value.expires_at, value.pinned, value.display_duration_seconds, value.reminder_enabled, value.reminder_duration_seconds, now, id);
+      await logAction(db, 'announcement.update', id, { title: value.title, status });
+      return json({ id, ...value, status, updated_at: now }, 200, '公告已更新。');
+    }
+    error(405, '公告操作无效。');
+  }
+  if (path === '/api/admin/announcements' && method === 'POST') {
+    const value = validateAnnouncement(await readJson(request));
+    const now = timestamp();
+    const scheduled = value.scheduled_at && value.scheduled_at > now;
+    const status = scheduled ? 'scheduled' : 'draft';
+    const result = await run(db, 'INSERT INTO classroom_announcements(title,content,status,scheduled_at,expires_at,published_at,pinned,display_duration_seconds,reminder_enabled,reminder_duration_seconds,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+      value.title, value.content, status, value.scheduled_at, value.expires_at, '', value.pinned, value.display_duration_seconds, value.reminder_enabled, value.reminder_duration_seconds, now, now);
+    const id = Number(result.meta.last_row_id);
+    await logAction(db, 'announcement.create', id, { title: value.title, status });
+    return json({ id, ...value, status, created_at: now, updated_at: now }, 201, scheduled ? '公告已加入定时发布。' : '公告已保存为草稿。');
+  }
 
   if (path === '/api/admin/display/settings' && method === 'GET') {
-    return json(await readDisplayState(db), 200, '大屏设置已读取。', { 'Cache-Control': 'no-store' });
+    const targetTerminalId = await getDisplayTargetId();
+    await settleExpiredCountdown(db,targetTerminalId);
+    const state = targetTerminalId ? await readDeviceDisplayState(db, targetTerminalId) : await readDisplayState(db);
+    return json(state, 200, '大屏设置已读取。', { 'Cache-Control': 'no-store' });
+  }
+  if (path === '/api/admin/wallpaper' && method === 'GET') {
+    const row = await first(rootDb, 'SELECT wallpaper_id,settings_json,updated_at FROM class_wallpapers WHERE class_id=?', requestedClassId);
+    return json(row ? { wallpaper_id: /^custom:[A-Za-z0-9_-]{20,80}$/.test(row.wallpaper_id) ? row.wallpaper_id : '', settings: parseStoredJson(row.settings_json, {}), updated_at: row.updated_at } : { wallpaper_id: '', settings: {}, updated_at: null });
+  }
+  if (path === '/api/admin/wallpaper' && method === 'PUT') {
+    const body = await readJson(request);
+    const wallpaperId = typeof body.wallpaper_id === 'string' ? body.wallpaper_id : '';
+    if (wallpaperId !== '' && !/^custom:[A-Za-z0-9_-]{20,80}$/.test(wallpaperId)) error(400, '壁纸选择无效。');
+    if (wallpaperId.startsWith('custom:') && !await first(db, "SELECT id FROM media_assets WHERE id=? AND kind='image'", wallpaperId.slice(7))) error(404, '找不到当前班级中的壁纸图片。');
+    const candidate = body.settings && typeof body.settings === 'object' && !Array.isArray(body.settings) ? body.settings : {};
+    const fit = ['cover','contain','blur'].includes(candidate.fit) ? candidate.fit : 'cover';
+    const focusX = Math.max(0, Math.min(100, Number(candidate.focus_x ?? 50)));
+    const focusY = Math.max(0, Math.min(100, Number(candidate.focus_y ?? 50)));
+    const overlay = Math.max(0, Math.min(0.8, Number(candidate.overlay ?? 0.24)));
+    if (![focusX,focusY,overlay].every(Number.isFinite)) error(400, '壁纸显示参数无效。');
+    const now = timestamp();
+    const settings = { fit, focus_x: focusX, focus_y: focusY, overlay };
+    await run(rootDb, `INSERT INTO class_wallpapers(class_id,wallpaper_id,settings_json,updated_at) VALUES(?,?,?,?)
+      ON CONFLICT(class_id) DO UPDATE SET wallpaper_id=excluded.wallpaper_id,settings_json=excluded.settings_json,updated_at=excluded.updated_at`,
+      requestedClassId, wallpaperId, JSON.stringify(settings), now);
+    await logAction(db, 'wallpaper.update', wallpaperId, { fit, overlay });
+    return json({ wallpaper_id: wallpaperId, settings, updated_at: now }, 200, '班级桌面时钟壁纸已更新。');
   }
   if (path === '/api/admin/display/settings' && method === 'PUT') {
+    const targetTerminalId = await getDisplayTargetId();
     const body = await readJson(request);
-    const row = await first(db, 'SELECT settings FROM display_state WHERE id=1');
-    const current = row ? decodeDisplaySettings(row.settings) : { ...DEFAULT_DISPLAY_SETTINGS };
+    const previousState = targetTerminalId ? await readDeviceDisplayState(db, targetTerminalId) : await readDisplayState(db);
+    const current = previousState.settings;
     const settings = validateDisplaySettings(body.settings || body, current);
-    const now = timestamp();
-    await run(db, 'UPDATE display_state SET settings=?,config_revision=config_revision+1,updated_at=? WHERE id=1', JSON.stringify(settings), now);
+    const command = await saveDisplaySettingsCommand(db, previousState, settings, 'settings', targetTerminalId);
+    await recordDisplayConfigHistory(db,session.sid,'settings',current,settings,targetTerminalId);
     await logAction(db, 'display.settings', null, { mode: settings.mode, theme: settings.theme });
-    return json(await readDisplayState(db), 200, '大屏设置已保存。');
+    const state = targetTerminalId ? await readDeviceDisplayState(db, targetTerminalId) : await readDisplayState(db);
+    state.command = command;
+    return json(state, 200, targetTerminalId ? '大屏设置已保存，等待目标终端确认。' : '展示默认设置已保存；没有选择目标终端，本次未下发指令。');
+  }
+  if(path==='/api/admin/display-config/history'&&method==='GET'){
+    const targetTerminalId=await getDisplayTargetId();const historySession=await readSession(request,db,env);const rows=historySession?await all(db,`SELECT id,action,from_settings_json,to_settings_json,is_undone,created_at FROM display_config_history WHERE actor_sid=? AND ${targetTerminalId?'target_terminal_id=?':'target_terminal_id IS NULL'} ORDER BY id DESC LIMIT 40`,...(targetTerminalId?[historySession.sid,targetTerminalId]:[historySession.sid])):[];
+    return json(rows.map(row=>{const from=parseStoredJson(row.from_settings_json,{}),to=parseStoredJson(row.to_settings_json,{});return{id:Number(row.id),action:row.action,is_undone:Boolean(Number(row.is_undone)),created_at:row.created_at,from:{mode:from.mode,theme:from.theme},to:{mode:to.mode,theme:to.theme}};}));
+  }
+  if(path==='/api/admin/display-config/history/action'&&method==='POST'){
+    const targetTerminalId=await getDisplayTargetId();const scopeSql=targetTerminalId?'target_terminal_id=?':'target_terminal_id IS NULL';const scopeArgs=targetTerminalId?[targetTerminalId]:[];const body=await readJson(request);if(!['undo','redo'].includes(body.action))error(400,'配置历史操作无效。');
+    const row=body.action==='undo'
+      ? await first(db,`SELECT * FROM display_config_history WHERE actor_sid=? AND is_undone=0 AND ${scopeSql} ORDER BY id DESC LIMIT 1`,session.sid,...scopeArgs)
+      : await first(db,`SELECT * FROM display_config_history WHERE actor_sid=? AND is_undone=1 AND ${scopeSql} ORDER BY id ASC LIMIT 1`,session.sid,...scopeArgs);
+    if(!row)error(409,body.action==='undo'?'没有可撤销的展示设置。':'没有可重做的展示设置。');
+    const previous=targetTerminalId?await readDeviceDisplayState(db,targetTerminalId):await readDisplayState(db);const raw=parseStoredJson(body.action==='undo'?row.from_settings_json:row.to_settings_json,null);if(!raw||typeof raw!=='object')error(409,'展示配置历史记录已损坏。');
+    const settings=validateDisplaySettings(raw,previous.settings);const command=await saveDisplaySettingsCommand(db,previous,settings,'settings',targetTerminalId);
+    await run(db,'UPDATE display_config_history SET is_undone=? WHERE id=?',body.action==='undo'?1:0,Number(row.id));
+    await logAction(db,`display.settings.${body.action}`,Number(row.id),{mode:settings.mode,theme:settings.theme});
+    const state=targetTerminalId?await readDeviceDisplayState(db,targetTerminalId):await readDisplayState(db);state.command=command;state.history_id=Number(row.id);return json(state,200,body.action==='undo'?'已撤销上一项展示设置，等待终端确认。':'已重做展示设置，等待终端确认。');
+  }
+  if(path==='/api/admin/display-config/presets'&&method==='GET'){
+    const rows=await all(db,'SELECT id,name,settings_json,created_at,updated_at FROM display_config_presets ORDER BY updated_at DESC,id DESC');
+    return json(rows.map(row=>({id:Number(row.id),name:row.name,settings:parseStoredJson(row.settings_json,{}),created_at:row.created_at,updated_at:row.updated_at})));
+  }
+  if(path==='/api/admin/display-config/presets'&&method==='POST'){
+    const body=await readJson(request);const name=typeof body.name==='string'?body.name.trim():'';if(!name||name.length>120)error(400,'预设名称为必填项，最多 120 个字符。');
+    if(await first(db,'SELECT id FROM display_config_presets WHERE name=?',name))error(409,'该预设名称已存在。');
+    const targetTerminalId=await getDisplayTargetId();const current=targetTerminalId?await readDeviceDisplayState(db,targetTerminalId):await readDisplayState(db);const settings=validateDisplaySettings(body.settings||current.settings,current.settings);const now=timestamp();
+    const inserted=await run(db,'INSERT INTO display_config_presets(name,settings_json,created_at,updated_at) VALUES(?,?,?,?)',name,JSON.stringify(settings),now,now);const id=Number(inserted.meta.last_row_id);
+    await logAction(db,'display.preset.create',id,{name});return json({id,name,settings,created_at:now,updated_at:now},201,'展示预设已保存。');
+  }
+  const displayPresetRoute=path.match(/^\/api\/admin\/display-config\/presets\/(\d+)(?:\/(apply))?$/);
+  if(displayPresetRoute&&method==='POST'&&displayPresetRoute[2]==='apply'){
+    const id=validId(displayPresetRoute[1]);const preset=await first(db,'SELECT id,name,settings_json FROM display_config_presets WHERE id=?',id);if(!preset)error(404,'展示预设不存在。');
+    const targetTerminalId=await getDisplayTargetId();const previous=targetTerminalId?await readDeviceDisplayState(db,targetTerminalId):await readDisplayState(db);const settings=validateDisplaySettings(parseStoredJson(preset.settings_json,{}),previous.settings);const command=await saveDisplaySettingsCommand(db,previous,settings,'settings',targetTerminalId);
+    await recordDisplayConfigHistory(db,session.sid,'preset',previous.settings,settings,targetTerminalId);await logAction(db,'display.preset.apply',id,{name:preset.name,mode:settings.mode,target_terminal_id:targetTerminalId});
+    const state=targetTerminalId?await readDeviceDisplayState(db,targetTerminalId):await readDisplayState(db);state.command=command;return json(state,200,'展示预设已应用，等待终端确认。');
+  }
+  if(displayPresetRoute&&['PUT','DELETE'].includes(method)){
+    const id=validId(displayPresetRoute[1]);const preset=await first(db,'SELECT * FROM display_config_presets WHERE id=?',id);if(!preset)error(404,'展示预设不存在。');
+    if(method==='DELETE'){await run(db,'DELETE FROM display_config_presets WHERE id=?',id);await logAction(db,'display.preset.delete',id,{name:preset.name});return json({id},200,'展示预设已删除。');}
+    const body=await readJson(request);const name=body.name===undefined?preset.name:typeof body.name==='string'?body.name.trim():'';if(!name||name.length>120)error(400,'预设名称无效。');
+    if(name!==preset.name&&await first(db,'SELECT id FROM display_config_presets WHERE name=?',name))error(409,'该预设名称已存在。');
+    const settings=validateDisplaySettings(body.settings===undefined?parseStoredJson(preset.settings_json,{}):body.settings);const now=timestamp();await run(db,'UPDATE display_config_presets SET name=?,settings_json=?,updated_at=? WHERE id=?',name,JSON.stringify(settings),now,id);
+    await logAction(db,'display.preset.update',id,{name});return json({id,name,settings,updated_at:now},200,'展示预设已更新。');
+  }
+  if (path === '/api/admin/display/timer' && method === 'POST') {
+    const targetTerminalId=await getDisplayTargetId();
+    const body = await readJson(request);
+    const action = body.action;
+    if (!['configure', 'start', 'pause', 'resume', 'reset', 'end'].includes(action)) error(400, '计时器操作无效。');
+    const previousState = targetTerminalId?await readDeviceDisplayState(db,targetTerminalId):await readDisplayState(db);
+    const current = previousState.settings;
+    if (action === 'configure' && current.timer_status === 'running') error(409, '计时运行期间不能更改类型或时长。');
+    const type = body.timer_type ?? current.timer_type ?? 'countdown';
+    if (!['countdown', 'countup', 'focus', 'date'].includes(type)) error(400, '计时类型无效。');
+    const title = body.title === undefined ? current.timer_title : body.title;
+    if (typeof title !== 'string' || title.length > 120) error(400, '计时名称不能超过 120 个字符。');
+    const duration = body.duration_seconds === undefined ? Number(current.countdown_duration_seconds) || 2700 : Number(body.duration_seconds);
+    const focus = body.focus_seconds === undefined ? Number(current.timer_focus_seconds) || 1500 : Number(body.focus_seconds);
+    const rest = body.break_seconds === undefined ? Number(current.timer_break_seconds) || 300 : Number(body.break_seconds);
+    const cycles = body.cycles === undefined ? Number(current.timer_focus_cycles) || 4 : Number(body.cycles);
+    if (!Number.isSafeInteger(duration) || duration < 30 || duration > 86400) error(400, '倒计时时长须为 30 秒至 24 小时。');
+    if (!Number.isSafeInteger(focus) || focus < 60 || focus > 10800) error(400, '专注时长须为 1 分钟至 3 小时。');
+    if (!Number.isSafeInteger(rest) || rest < 30 || rest > 3600) error(400, '休息时长须为 30 秒至 1 小时。');
+    if (!Number.isSafeInteger(cycles) || cycles < 1 || cycles > 12) error(400, '专注循环次数须为 1 至 12 次。');
+    const target = body.target_at === undefined ? current.countdown_target_at : body.target_at;
+    if (target !== '' && (typeof target !== 'string' || !Number.isFinite(Date.parse(target)))) error(400, '目标时间无效。');
+    let settings = validateDisplaySettings({ ...current, timer_type: type, timer_title: title.trim(),
+      timer_focus_seconds: focus, timer_break_seconds: rest, timer_focus_cycles: cycles,
+      countdown_title: title.trim(), countdown_mode: type === 'date' ? 'date' : 'duration',
+      countdown_duration_seconds: type === 'focus' ? focus : duration, countdown_target_at: target }, current);
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const remaining = settings.countdown_status === 'running' && settings.countdown_end_at
+      ? Math.max(0, Math.ceil((Date.parse(settings.countdown_end_at) - nowMs) / 1000))
+      : Math.max(0, Number(settings.countdown_remaining_seconds) || 0);
+    if (action === 'configure') {
+      if (settings.timer_status !== 'running') {
+        settings.timer_status = 'idle';
+        settings.timer_started_at = '';
+        settings.timer_elapsed_seconds = 0;
+        settings.timer_cycle_index = 1;
+        settings.timer_phase = 'focus';
+        settings.countdown_status = 'idle';
+        settings.countdown_end_at = '';
+        settings.countdown_remaining_seconds = type === 'focus' ? focus : duration;
+      }
+    } else if (action === 'start') {
+      settings.mode = 'countdown';
+      settings.timer_status = 'running';
+      settings.countdown_status = 'running';
+      settings.countdown_end_behavior = settings.countdown_end_behavior || 'hold';
+      settings.timer_elapsed_seconds = 0;
+      settings.timer_started_at = type === 'countup' ? nowIso : '';
+      settings.timer_cycle_index = 1;
+      settings.timer_phase = 'focus';
+      if (type === 'countup') {
+        settings.countdown_mode = 'duration';
+        settings.countdown_end_at = '';
+        settings.countdown_remaining_seconds = 0;
+      } else {
+        const targetMs = type === 'date' ? Date.parse(target || '') : 0;
+        if (type === 'date' && (!Number.isFinite(targetMs) || targetMs <= nowMs)) error(400, '请设置未来的目标时间。');
+        const seconds = type === 'date' ? Math.ceil((targetMs - nowMs) / 1000) : type === 'focus' ? focus : duration;
+        settings.countdown_mode = type === 'date' ? 'date' : 'duration';
+        settings.countdown_duration_seconds = type === 'focus' ? focus : duration;
+        settings.countdown_end_at = type === 'date' ? new Date(targetMs).toISOString() : new Date(nowMs + seconds * 1000).toISOString();
+        settings.countdown_remaining_seconds = Math.min(86400, seconds);
+      }
+    } else if (action === 'pause') {
+      if (type === 'date') error(400, '指定日期倒计时不能暂停。');
+      if (settings.timer_status !== 'running') error(409, '当前计时没有运行。');
+      if (type === 'countup') {
+        const started = Date.parse(settings.timer_started_at || '');
+        settings.timer_elapsed_seconds = Math.max(0, Number(settings.timer_elapsed_seconds) || 0) + (Number.isFinite(started) ? Math.floor((nowMs - started) / 1000) : 0);
+        settings.timer_started_at = '';
+      } else {
+        settings.countdown_remaining_seconds = remaining;
+        settings.countdown_end_at = '';
+      }
+      settings.timer_status = 'paused';
+      settings.countdown_status = 'paused';
+    } else if (action === 'resume') {
+      if (settings.timer_status !== 'paused') error(409, '当前计时无法继续。');
+      settings.timer_status = 'running';
+      settings.countdown_status = 'running';
+      if (type === 'countup') settings.timer_started_at = nowIso;
+      else {
+        if (remaining <= 0) error(409, '计时已结束，请重新开始。');
+        settings.countdown_remaining_seconds = remaining;
+        settings.countdown_end_at = new Date(nowMs + remaining * 1000).toISOString();
+      }
+    } else if (action === 'reset') {
+      settings.timer_status = 'idle';
+      settings.countdown_status = 'idle';
+      settings.timer_started_at = '';
+      settings.timer_elapsed_seconds = 0;
+      settings.timer_cycle_index = 1;
+      settings.timer_phase = 'focus';
+      settings.countdown_end_at = '';
+      settings.countdown_remaining_seconds = type === 'focus' ? focus : type === 'countup' ? 0 : duration;
+    } else {
+      settings.timer_status = 'finished';
+      settings.countdown_status = 'finished';
+      settings.timer_started_at = '';
+      settings.countdown_end_at = '';
+      if (type !== 'countup') settings.countdown_remaining_seconds = 0;
+    }
+    const validated = validateDisplaySettings(settings, current);
+    const command = await saveDisplaySettingsCommand(db, previousState, validated, 'countdown', targetTerminalId);
+    await logAction(db, `display.timer.${action}`, null, { type, status: validated.timer_status });
+    const state = targetTerminalId?await readDeviceDisplayState(db,targetTerminalId):await readDisplayState(db);
+    state.command = command;
+    return json(state, 200, action === 'configure' ? '计时设置已保存。' : '计时操作已提交，等待教室大屏确认。');
+  }
+  if (path === '/api/admin/display/countdown' && method === 'POST') {
+    const targetTerminalId=await getDisplayTargetId();
+    const body = await readJson(request);
+    const action = body.action;
+    if (!['start', 'pause', 'resume', 'reset'].includes(action)) error(400, '倒计时操作无效。');
+    const previousState = targetTerminalId?await readDeviceDisplayState(db,targetTerminalId):await readDisplayState(db);
+    const current = previousState.settings;
+    const nowMs = Date.now();
+    let remaining = Math.max(0, Number(current.countdown_remaining_seconds) || Number(current.countdown_duration_seconds) || 2700);
+    if (current.countdown_status === 'running' && current.countdown_end_at) {
+      remaining = Math.max(0, Math.ceil((Date.parse(current.countdown_end_at) - nowMs) / 1000));
+    }
+    const settings = { ...current, mode: 'countdown', timer_type: 'countdown' };
+    if (action === 'start') {
+      if (settings.countdown_mode === 'date') {
+        const target = Date.parse(settings.countdown_target_at || '');
+        if (!Number.isFinite(target) || target <= nowMs) error(400, '请先设置未来的目标时间。');
+        settings.countdown_status = 'running';
+        settings.countdown_end_at = new Date(target).toISOString();
+        settings.countdown_remaining_seconds = Math.ceil((target - nowMs) / 1000);
+      } else {
+        const duration = Math.max(30, Math.min(86400, Number(settings.countdown_duration_seconds) || 2700));
+        settings.countdown_status = 'running';
+        settings.countdown_end_at = new Date(nowMs + duration * 1000).toISOString();
+        settings.countdown_remaining_seconds = duration;
+      }
+    } else if (action === 'pause') {
+      if (settings.countdown_mode === 'date') error(400, '指定日期倒计时不支持暂停。');
+      if (settings.countdown_status !== 'running') error(409, '当前倒计时没有运行。');
+      settings.countdown_status = remaining > 0 ? 'paused' : 'finished';
+      settings.countdown_remaining_seconds = remaining;
+      settings.countdown_end_at = '';
+    } else if (action === 'resume') {
+      if (settings.countdown_mode === 'date') error(400, '指定日期倒计时不支持继续。');
+      if (settings.countdown_status !== 'paused' || remaining <= 0) error(409, '当前倒计时无法继续。');
+      settings.countdown_status = 'running';
+      settings.countdown_remaining_seconds = remaining;
+      settings.countdown_end_at = new Date(nowMs + remaining * 1000).toISOString();
+    } else if (settings.countdown_mode === 'date') {
+      const target = Date.parse(settings.countdown_target_at || '');
+      if (Number.isFinite(target) && target > nowMs) {
+        settings.countdown_status = 'running';
+        settings.countdown_end_at = new Date(target).toISOString();
+        settings.countdown_remaining_seconds = Math.ceil((target - nowMs) / 1000);
+      } else {
+        settings.countdown_status = 'finished';
+        settings.countdown_remaining_seconds = 0;
+        settings.countdown_end_at = '';
+      }
+    } else {
+      settings.countdown_status = 'idle';
+      settings.countdown_remaining_seconds = Number(settings.countdown_duration_seconds) || 2700;
+      settings.countdown_end_at = '';
+    }
+    settings.timer_status = settings.countdown_status;
+    settings.timer_title = settings.countdown_title || '';
+    const validated = validateDisplaySettings(settings, current);
+    const command = await saveDisplaySettingsCommand(db, previousState, validated, 'countdown', targetTerminalId);
+    await logAction(db, `display.countdown.${action}`, null, { status: validated.countdown_status, mode: validated.countdown_mode });
+    const state = targetTerminalId?await readDeviceDisplayState(db,targetTerminalId):await readDisplayState(db);
+    state.command = command;
+    return json(state, 200, '倒计时设置已更新，等待教室大屏确认。');
   }
   if (path === '/api/admin/display/control' && method === 'PUT') {
     await publishDue(db);
+    const targetTerminalId = await getDisplayTargetId();
     const body = await readJson(request);
-    const previous = await first(db, 'SELECT control_source,current_entry_id,current_page FROM display_state WHERE id=1');
-    const source = body.source ?? previous?.control_source ?? 'history';
+    const previousState = targetTerminalId ? await readDeviceDisplayState(db, targetTerminalId) : await readDisplayState(db);
+    const previous = previousState.control;
+    const source = body.source ?? previous.source ?? 'history';
     if (!['history', 'queue'].includes(source)) error(400, '展示内容来源无效。');
     const hasEntryId = Object.prototype.hasOwnProperty.call(body, 'entry_id');
-    const entryId = hasEntryId ? (body.entry_id === null ? null : validId(body.entry_id)) : (previous?.current_entry_id == null ? null : Number(previous.current_entry_id));
+    const entryId = hasEntryId ? (body.entry_id === null ? null : validId(body.entry_id)) : previous.entry_id;
     if (hasEntryId && body.entry_id !== null && !entryId) error(400, '展示内容标识无效。');
     if (entryId != null) {
       const entry = await first(db, "SELECT id FROM knowledge_entries WHERE id=? AND status='published'", entryId);
       if (!entry) error(404, '该知识点不存在或已移入回收站。');
       if (source === 'queue' && !await first(db, 'SELECT entry_id FROM display_queue WHERE entry_id=?', entryId)) error(400, '所选知识点不在展示队列中。');
     }
-    const page = body.page === undefined ? Math.max(1, Number(previous?.current_page || 1)) : Number(body.page);
+    const page = body.page === undefined ? Math.max(1, Number(previous.page || 1)) : Number(body.page);
     if (!Number.isSafeInteger(page) || page < 1 || page > 1000) error(400, '页码必须在 1 到 1000 之间。');
-    await run(db, `UPDATE display_state SET control_source=?,current_entry_id=?,current_page=?,control_revision=control_revision+1,updated_at=? WHERE id=1`, source, entryId, page, timestamp());
+    const now = timestamp();
+    const revision = previousState.control.revision + 1;
+    const commandId = randomToken(24);
+    const nextState={...previousState,control:{source,entry_id:entryId,page,revision},updated_at:now};
+    if(targetTerminalId){
+      await db.batch([
+        upsertDeviceDisplayState(db,targetTerminalId,nextState,now),
+        db.prepare("UPDATE display_commands SET status='expired',error='被该设备较新的展示位置替代。' WHERE target_terminal_id=? AND command_type='control' AND status IN ('pending','received')").bind(targetTerminalId),
+        db.prepare(`INSERT INTO display_commands(command_id,command_type,revision,target_terminal_id,payload,status,created_at)
+          VALUES(?,'control',?,?,?,'pending',?)`).bind(commandId, revision, targetTerminalId, JSON.stringify({ source, entry_id: entryId, page }), now)
+      ]);
+    }else{
+      await run(db,'UPDATE display_state SET control_source=?,current_entry_id=?,current_page=?,control_revision=?,updated_at=? WHERE id=1',source,entryId,page,revision,now);
+    }
     await logAction(db, 'display.control', entryId, { source, page });
-    return json(await readDisplayState(db), 200, '大屏指令已发送。');
+    const state = targetTerminalId ? await readDeviceDisplayState(db,targetTerminalId) : await readDisplayState(db);
+    state.command = { command_id: targetTerminalId ? commandId : null, command_type: 'control', revision, target_terminal_id: targetTerminalId, status: targetTerminalId ? 'pending' : 'unassigned', created_at: now };
+    return json(state, 200, targetTerminalId ? '大屏指令已发送，等待目标终端确认。' : '控制状态已保存；当前没有已绑定的在线大屏。');
   }
+  if (path === '/api/admin/display/commands' && method === 'GET') {
+    const url = new URL(request.url);
+    await run(db, `UPDATE display_commands SET status='expired',error='终端超过有效时间未确认。'
+      WHERE status IN ('pending','received') AND created_at<?`, new Date(Date.now() - 5 * 60 * 1000).toISOString());
+    const idsRaw = url.searchParams.get('ids') || '';
+    const ids = [...new Set(idsRaw.split(',').filter(Boolean))];
+    if (ids.length > 50 || ids.some(id => !/^[A-Za-z0-9_-]{16,80}$/.test(id))) error(400, '命令状态查询标识无效。');
+    const rows = ids.length
+      ? await all(db, `SELECT c.command_id,c.command_type,c.revision,c.target_terminal_id,c.status,c.created_at,c.received_at,c.applied_at,c.error,t.terminal_name
+          FROM display_commands c LEFT JOIN display_terminals t ON t.terminal_id=c.target_terminal_id
+          WHERE c.command_id IN (${ids.map(()=>'?').join(',')}) ORDER BY c.created_at DESC`, ...ids)
+      : await all(db, `SELECT c.command_id,c.command_type,c.revision,c.target_terminal_id,c.status,c.created_at,c.received_at,c.applied_at,c.error,t.terminal_name
+          FROM display_commands c LEFT JOIN display_terminals t ON t.terminal_id=c.target_terminal_id
+          WHERE c.status IN ('pending','received') ORDER BY c.created_at DESC LIMIT 50`);
+    return json(rows.map(row => ({ ...row, revision:Number(row.revision||0), terminal_name:row.terminal_name||'教室大屏' })), 200, '终端命令状态已读取。', { 'Cache-Control':'no-store' });
+  }
+  const retryDisplayCommand = path.match(/^\/api\/admin\/display\/commands\/([A-Za-z0-9_-]{16,80})\/retry$/);
+  if (retryDisplayCommand && method === 'POST') {
+    const original = await first(db, 'SELECT command_id,command_type,target_terminal_id,status FROM display_commands WHERE command_id=?', retryDisplayCommand[1]);
+    if (!original || !original.target_terminal_id) error(404, '找不到可重试的终端命令。');
+    if (!['failed','expired'].includes(original.status)) error(409, '当前命令尚未失败或超时，无需重试。');
+    const terminal = await first(rootDb, "SELECT terminal_id,status,last_seen FROM class_devices WHERE terminal_id=? AND class_id=?", original.target_terminal_id, requestedClassId);
+    if (!terminal || terminal.status !== 'bound') error(409, '目标终端已解除绑定或不属于当前班级。');
+    const seenAt = Date.parse(terminal.last_seen || '');
+    if (!Number.isFinite(seenAt) || Date.now()-seenAt > 30000) error(409, '目标终端当前离线，暂时无法重试。');
+    const state = await readDeviceDisplayState(db, original.target_terminal_id);
+    let command;
+    if (original.command_type === 'control') {
+      const now = timestamp(), revision = Number(state.control.revision||0)+1;
+      const control = { ...state.control, revision };
+      const nextState = { ...state, control, updated_at:now };
+      command = { command_id:randomToken(24), command_type:'control', revision, target_terminal_id:original.target_terminal_id, status:'pending', created_at:now };
+      await db.batch([
+        upsertDeviceDisplayState(db,original.target_terminal_id,nextState,now),
+        db.prepare("UPDATE display_commands SET status='expired',error='被该设备较新的展示位置替代。' WHERE target_terminal_id=? AND command_type='control' AND status IN ('pending','received')").bind(original.target_terminal_id),
+        db.prepare("INSERT INTO display_commands(command_id,command_type,revision,target_terminal_id,payload,status,created_at) VALUES(?,'control',?,?,?,'pending',?)").bind(command.command_id,revision,original.target_terminal_id,JSON.stringify({source:control.source,entry_id:control.entry_id,page:control.page}),now)
+      ]);
+    } else {
+      if (!['settings','countdown'].includes(original.command_type)) error(400, '该命令类型不支持安全重试。');
+      command = await saveDisplaySettingsCommand(db,state,state.settings,original.command_type,original.target_terminal_id);
+    }
+    await logAction(db,'display.command.retry',command.command_id,{original_command_id:original.command_id,target_terminal_id:original.target_terminal_id});
+    return json({ command },202,'已重新发送当前展示状态，等待终端真实回执。',{ 'Cache-Control':'no-store' });
+  }
+
   if (path === '/api/admin/display/status' && method === 'GET') {
+    const targetTerminalId=await getDisplayTargetId();
+    if(targetTerminalId)await settleExpiredCountdown(db,targetTerminalId);
+    await run(db, `UPDATE display_commands SET status='expired',error='终端超过有效时间未确认。'
+      WHERE status IN ('pending','received') AND created_at<?`, new Date(Date.now() - 5 * 60 * 1000).toISOString());
     const [state, terminal] = await Promise.all([
-      readDisplayState(db), first(db, "SELECT terminal_id,last_seen,entry_id,current_page,mode FROM display_terminals WHERE terminal_kind='screen' ORDER BY last_seen DESC LIMIT 1")
+      targetTerminalId?readDeviceDisplayState(db,targetTerminalId):readDisplayState(db), targetTerminalId
+        ? first(db, `SELECT terminal_id,terminal_name,first_seen,last_seen,entry_id,current_page,mode,resolution,user_agent,
+        applied_config_revision,applied_control_revision,uptime_seconds,latency_ms,interaction_state_json
+        FROM display_terminals WHERE terminal_kind='screen' AND terminal_id=?`,targetTerminalId)
+        : Promise.resolve(null)
     ]);
+    const deviceBinding = terminal ? await first(rootDb, 'SELECT status FROM class_devices WHERE terminal_id=? AND class_id=?', terminal.terminal_id, requestedClassId) : null;
     const lastSeen = terminal?.last_seen || null;
-    const online = Boolean(lastSeen && Date.now() - Date.parse(lastSeen) <= 30_000);
-    return json({ online, last_seen: lastSeen, entry_id: terminal?.entry_id == null ? null : Number(terminal.entry_id), page: Number(terminal?.current_page || 1), mode: terminal?.mode || null, display: state }, 200, '大屏连接状态已读取。', { 'Cache-Control': 'no-store' });
+    const parsedLastSeen = lastSeen ? Date.parse(lastSeen) : Number.NaN;
+    const ageSeconds = Number.isFinite(parsedLastSeen) ? Math.max(0, (Date.now() - parsedLastSeen) / 1000) : null;
+    const onlineState = !deviceBinding || deviceBinding.status !== 'bound' || ageSeconds === null || ageSeconds > 30 ? 'offline' : ageSeconds <= 15 ? 'online' : 'unstable';
+    const [latestCommand, pendingCommand] = await Promise.all([
+      terminal ? first(db, `SELECT command_id,command_type,revision,status,created_at,received_at,applied_at,error
+        FROM display_commands WHERE target_terminal_id=? ORDER BY created_at DESC LIMIT 1`, terminal.terminal_id) : Promise.resolve(null),
+      terminal ? first(db, "SELECT command_id,command_type,revision,status,created_at,received_at,applied_at,error FROM display_commands WHERE status IN ('pending','received') AND target_terminal_id=? ORDER BY created_at DESC LIMIT 1", terminal.terminal_id) : Promise.resolve(null)
+    ]);
+    const appliedConfigRevision = Number(terminal?.applied_config_revision || 0);
+    const appliedControlRevision = Number(terminal?.applied_control_revision || 0);
+    const syncStatus = !terminal || onlineState === 'offline' ? 'offline'
+      : state.config_revision > appliedConfigRevision || state.control.revision > appliedControlRevision || Boolean(pendingCommand) ? 'waiting'
+        : 'applied';
+    return json({
+      online: onlineState === 'online', online_state: onlineState, age_seconds: ageSeconds,
+      last_seen: lastSeen, first_seen: terminal?.first_seen || null,
+      terminal: terminal ? {
+        id: terminal.terminal_id, name: terminal.terminal_name || '教室大屏', resolution: terminal.resolution || null,
+        user_agent: terminal.user_agent || null, uptime_seconds: Number(terminal.uptime_seconds || 0), latency_ms: terminal.latency_ms == null ? null : Number(terminal.latency_ms),
+        applied_config_revision: appliedConfigRevision, applied_control_revision: appliedControlRevision,
+        interaction_state: parseStoredJson(terminal.interaction_state_json, {})
+      } : null,
+      entry_id: terminal?.entry_id == null ? null : Number(terminal.entry_id), page: Number(terminal?.current_page || 1),
+      mode: terminal?.mode || null, sync_status: syncStatus,
+      latest_command: latestCommand, pending_command: pendingCommand, display: state
+    }, 200, '大屏连接状态已读取。', { 'Cache-Control': 'no-store' });
   }
 
   if (path === '/api/admin/media' && method === 'POST') {
@@ -687,9 +3776,225 @@ async function routeApi(request, env, url) {
     const bytes = await readMedia(request, max);
     const [kind, type] = mediaType(bytes, declared);
     const id = randomToken(24);
-    await env.BUCKET.put(`media/${kind}/${id}`, bytes, { httpMetadata: { contentType: type }, customMetadata: { type } });
+    const objectKey = `media/${kind}/${id}`;
+    await env.BUCKET.put(objectKey, bytes, { httpMetadata: { contentType: type }, customMetadata: { type, class_id: requestedClassId } });
+    let filename = request.headers.get('X-Filename') || `${id}.${kind === 'pdf' ? 'pdf' : kind}`;
+    try { filename = decodeURIComponent(filename); } catch {}
+    filename = filename.replace(/[\r\n"\\]/g,'').slice(0,180);
+    try {
+      await run(db,'INSERT INTO media_assets(id,kind,filename,content_type,bytes,created_at,deleted_at) VALUES(?,?,?,?,?,?,NULL)',id,kind,filename,type,bytes.length,timestamp());
+    } catch (cause) {
+      try { await env.BUCKET.delete(objectKey); } catch (cleanupError) { console.error('ClassNote orphan media cleanup failed', { media_id:id, class_id:requestedClassId, error:String(cleanupError?.message||cleanupError) }); }
+      throw new HttpError(500, '媒体文件已上传，但资源记录未能保存；系统已尝试清理未登记文件，请重试。');
+    }
     await logAction(db, 'media.upload', id, { kind, bytes: bytes.length });
     return json({ url: `/api/media/${kind}/${id}`, kind, bytes: bytes.length }, 201, '媒体已上传。');
+  }
+
+  if(path==='/api/admin/media'&&method==='GET'){
+    const assets=await all(db,'SELECT id,kind,filename,content_type,bytes,created_at,last_used_at FROM media_assets WHERE deleted_at IS NULL ORDER BY created_at DESC,id DESC');
+    const queued=await all(db,'SELECT media_id,position,duration_seconds,fit FROM display_media_queue ORDER BY position');
+    const queueIds=new Set(queued.map(row=>row.media_id));
+    return json(assets.map(row=>({...row,bytes:Number(row.bytes),in_queue:queueIds.has(row.id),url:`/api/media/${row.kind}/${row.id}`})));
+  }
+  const mediaAssetRoute=path.match(/^\/api\/admin\/media\/([A-Za-z0-9_-]{20,80})$/);
+  const mediaAssetUseRoute=path.match(/^\/api\/admin\/media\/([A-Za-z0-9_-]{20,80})\/use$/);
+  if(mediaAssetUseRoute&&method==='POST'){
+    const id=mediaAssetUseRoute[1],asset=await first(db,'SELECT id FROM media_assets WHERE id=? AND deleted_at IS NULL',id);if(!asset)error(404,'媒体资源不存在或已移入回收站。');
+    const usedAt=timestamp();await run(db,'UPDATE media_assets SET last_used_at=? WHERE id=? AND deleted_at IS NULL',usedAt,id);return json({id,last_used_at:usedAt},200,'媒体资源最近使用时间已更新。');
+  }
+  if(mediaAssetRoute&&method==='PUT'){
+    const id=mediaAssetRoute[1];
+    const asset=await first(db,'SELECT id,kind,filename FROM media_assets WHERE id=? AND deleted_at IS NULL',id);
+    if(!asset)error(404,'媒体资源不存在。');
+    const body=await readJson(request);
+    const filename=typeof body.filename==='string'?body.filename.trim():'';
+    if(!filename||filename.length>180||/[\\/\r\n\0]/.test(filename))error(400,'文件名称须为 1 至 180 个字符，且不能包含路径或控制字符。');
+    await run(db,'UPDATE media_assets SET filename=? WHERE id=?',filename,id);
+    await logAction(db,'media.rename',id,{kind:asset.kind,from:asset.filename,to:filename});
+    return json({id,kind:asset.kind,filename},200,'资源名称已更新。');
+  }
+  if(mediaAssetRoute&&method==='DELETE'){
+    const id=mediaAssetRoute[1];const asset=await first(db,'SELECT id,kind,filename,content_type,bytes FROM media_assets WHERE id=? AND deleted_at IS NULL',id);if(!asset)error(404,'媒体资源不存在或已移入回收站。');
+    const referenceUrl=`/api/media/${asset.kind}/${id}`;
+    const references=await Promise.all([
+      first(db,'SELECT id FROM knowledge_entries WHERE instr(content,?)>0 LIMIT 1',referenceUrl),
+      first(db,'SELECT id FROM knowledge_drafts WHERE instr(content,?)>0 LIMIT 1',referenceUrl),
+      first(db,'SELECT id FROM knowledge_versions WHERE instr(content,?)>0 LIMIT 1',referenceUrl),
+      first(db,'SELECT id FROM display_media_queue WHERE media_id=? LIMIT 1',id),
+      first(db,'SELECT id FROM display_device_media_queue WHERE media_id=? LIMIT 1',id),
+      first(db,'SELECT id FROM information_layouts WHERE instr(widgets_json,?)>0 LIMIT 1',id),
+      first(db,'SELECT id FROM display_state WHERE instr(settings,?)>0 LIMIT 1',id),
+      first(db,'SELECT id FROM whiteboard_state WHERE instr(document_json,?)>0 LIMIT 1',id),
+      first(db,'SELECT id FROM display_scenarios WHERE instr(settings_json,?)>0 LIMIT 1',id),
+      first(db,'SELECT id FROM display_config_presets WHERE instr(settings_json,?)>0 LIMIT 1',id),
+      first(db,'SELECT id FROM display_config_history WHERE instr(from_settings_json,?)>0 OR instr(to_settings_json,?)>0 LIMIT 1',id,id),
+      first(rootDb,'SELECT class_id FROM class_wallpapers WHERE instr(wallpaper_id,?)>0 OR instr(settings_json,?)>0 LIMIT 1',id,id),
+      first(rootDb,'SELECT terminal_id FROM device_wallpaper_overrides WHERE instr(wallpaper_id,?)>0 OR instr(settings_json,?)>0 LIMIT 1',id,id)
+    ]);
+    if(references.some(Boolean))error(409,'该资源仍被知识点、历史版本、展示队列或展示配置引用。先移除引用或停止当前展示后再移入回收站。');
+    const now=timestamp();
+    await db.batch([
+      db.prepare('DELETE FROM media_collection_items WHERE media_id=?').bind(id),
+      db.prepare('DELETE FROM media_playlist_items WHERE media_id=?').bind(id),
+      db.prepare('UPDATE media_assets SET deleted_at=? WHERE id=? AND deleted_at IS NULL').bind(now,id)
+    ]);
+    await logAction(db,'media.trash',id,{kind:asset.kind,bytes:Number(asset.bytes||0)});return json({id,deleted_at:now},200,'媒体资源已移入回收站，原文件仍保留，可恢复。');
+  }
+  const mediaRestoreRoute=path.match(/^\/api\/admin\/media\/([A-Za-z0-9_-]{20,80})\/restore$/);
+  if(mediaRestoreRoute&&method==='POST'){
+    const id=mediaRestoreRoute[1];const asset=await first(db,'SELECT id,kind,filename FROM media_assets WHERE id=? AND deleted_at IS NOT NULL',id);if(!asset)error(404,'回收站中找不到该媒体资源。');
+    if(!env.BUCKET)error(503,'私有媒体存储尚未连接，资源未恢复。');
+    let object;try{object=await env.BUCKET.get(`media/${asset.kind}/${id}`);}catch(cause){console.error('ClassNote media restore lookup failed',{media_id:id,error:String(cause?.message||cause)});error(502,'原媒体文件暂时无法验证，资源未恢复。');}
+    if(!object)error(502,'原媒体文件当前不可访问，资源未恢复。');
+    await run(db,'UPDATE media_assets SET deleted_at=NULL WHERE id=? AND deleted_at IS NOT NULL',id);await logAction(db,'media.restore',id,{kind:asset.kind});return json({id,kind:asset.kind,filename:asset.filename},200,'媒体资源已恢复。');
+  }
+  const mediaPermanentRoute=path.match(/^\/api\/admin\/media\/([A-Za-z0-9_-]{20,80})\/permanent$/);
+  if(mediaPermanentRoute&&method==='DELETE'){
+    const id=mediaPermanentRoute[1];const asset=await first(db,'SELECT id,kind,filename,content_type,bytes FROM media_assets WHERE id=? AND deleted_at IS NOT NULL',id);if(!asset)error(404,'回收站中找不到该媒体资源。');
+    if(!env.BUCKET)error(503,'私有媒体存储尚未连接，资源记录保持不变。');
+    const key=`media/${asset.kind}/${id}`;let stored;
+    try{stored=await env.BUCKET.get(key);}catch(cause){console.error('ClassNote permanent media read failed',{media_id:id,error:String(cause?.message||cause)});error(502,'无法读取待删除媒体文件，资源记录保持不变。');}
+    if(!stored)error(502,'待删除媒体文件在私有存储中不存在；资源记录保持不变，请先执行数据完整性检查。');
+    const bytes=new Uint8Array(await stored.arrayBuffer()),httpMetadata=stored.httpMetadata||{},customMetadata=stored.customMetadata||{};
+    try{
+      await env.BUCKET.delete(key);
+      if(await env.BUCKET.get(key))error(502,'对象存储未确认永久删除，数据库记录保持不变。');
+      await db.batch([
+        db.prepare('DELETE FROM desktop_clock_wallpapers WHERE class_id=? AND id=?').bind(requestedClassId,id),
+        db.prepare('DELETE FROM media_assets WHERE id=? AND deleted_at IS NOT NULL').bind(id)
+      ]);
+      if(await first(db,'SELECT id FROM media_assets WHERE id=?',id))error(502,'数据库未确认资源记录删除，系统已尝试恢复原文件。');
+    }catch(cause){
+      try{if(!(await env.BUCKET.get(key)))await env.BUCKET.put(key,bytes,{httpMetadata,customMetadata});}catch(restoreError){console.error('ClassNote permanent media compensation failed',{media_id:id,error:String(restoreError?.message||restoreError)});}
+      if(cause instanceof HttpError)throw cause;
+      console.error('ClassNote permanent media database delete failed',{media_id:id,error:String(cause?.message||cause)});
+      throw new HttpError(502,'数据库未能完成永久删除；系统已尝试恢复原文件，请重试。');
+    }
+    await logAction(db,'media.permanent_delete',id,{kind:asset.kind,bytes:Number(asset.bytes||0)});return json({id},200,'媒体文件及其资源记录已永久删除。');
+  }
+  if(path==='/api/admin/media/trash'&&method==='GET')return json(await all(db,'SELECT id,kind,filename,content_type,bytes,created_at,deleted_at FROM media_assets WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC,id DESC'));
+  if(path==='/api/admin/media/collections'&&method==='GET'){
+    const [collections,items]=await Promise.all([
+      all(db,'SELECT c.id,c.name,c.description,c.created_at,c.updated_at,COUNT(a.id) AS item_count FROM media_collections c LEFT JOIN media_collection_items i ON i.collection_id=c.id LEFT JOIN media_assets a ON a.id=i.media_id AND a.deleted_at IS NULL GROUP BY c.id,c.name,c.description,c.created_at,c.updated_at ORDER BY c.updated_at DESC,c.id'),
+      all(db,'SELECT i.collection_id,i.media_id,i.position,a.kind,a.filename,a.content_type,a.bytes FROM media_collection_items i JOIN media_assets a ON a.id=i.media_id WHERE a.deleted_at IS NULL ORDER BY i.collection_id,i.position')
+    ]);
+    const byId=new Map(collections.map(row=>[row.id,{...row,item_count:Number(row.item_count||0),items:[]}]));
+    for(const item of items)byId.get(item.collection_id)?.items.push({...item,bytes:Number(item.bytes||0)});
+    return json([...byId.values()]);
+  }
+  if(path==='/api/admin/media/collections'&&method==='POST'){
+    const body=await readJson(request),name=typeof body.name==='string'?body.name.trim():'';
+    if(!name||name.length>100)error(400,'合集名称须为 1 至 100 个字符。');
+    const description=typeof body.description==='string'?body.description.trim().slice(0,1000):'',now=timestamp(),id=randomToken(18);
+    await run(db,'INSERT INTO media_collections(id,name,description,created_at,updated_at) VALUES(?,?,?,?,?)',id,name,description,now,now);
+    await logAction(db,'media.collection.create',id,{name});return json({id,name,description,item_count:0,items:[],created_at:now,updated_at:now},201,'媒体合集已创建。');
+  }
+  const collectionToPlaylist=path.match(/^\/api\/admin\/media\/collections\/([A-Za-z0-9_-]{20,80})\/to-playlist$/);
+  if(collectionToPlaylist&&method==='POST'){
+    const source=await first(db,'SELECT id,name FROM media_collections WHERE id=?',collectionToPlaylist[1]);if(!source)error(404,'媒体合集不存在。');
+    const body=await readJson(request),name=typeof body.name==='string'?body.name.trim():`${source.name} 播放列表`;
+    if(!name||name.length>100)error(400,'播放列表名称须为 1 至 100 个字符。');
+    const items=await all(db,'SELECT i.media_id,i.position FROM media_collection_items i JOIN media_assets a ON a.id=i.media_id WHERE i.collection_id=? AND a.deleted_at IS NULL ORDER BY i.position',source.id);
+    const id=randomToken(18),now=timestamp();
+    const statements=[db.prepare('INSERT INTO media_playlists(id,name,playback_mode,created_at,updated_at) VALUES(?,?,\'manual\',?,?)').bind(id,name,now,now),...items.map((item,index)=>db.prepare('INSERT INTO media_playlist_items(playlist_id,media_id,position) VALUES(?,?,?)').bind(id,item.media_id,index))];
+    await db.batch(statements);await logAction(db,'media.playlist.from_collection',id,{collection_id:source.id,item_count:items.length});
+    return json({id,name,playback_mode:'manual',item_count:items.length},201,'已将合集资源复制为独立播放列表；原媒体文件未复制。');
+  }
+  const collectionRoute=path.match(/^\/api\/admin\/media\/collections\/([A-Za-z0-9_-]{20,80})$/);
+  if(collectionRoute&&method==='PUT'){
+    const id=collectionRoute[1],row=await first(db,'SELECT id,name,description,created_at,updated_at FROM media_collections WHERE id=?',id);if(!row)error(404,'媒体合集不存在。');
+    const body=await readJson(request),name=body.name===undefined?row.name:typeof body.name==='string'?body.name.trim():'';
+    if(!name||name.length>100)error(400,'合集名称须为 1 至 100 个字符。');
+    const description=body.description===undefined?row.description:typeof body.description==='string'?body.description.trim().slice(0,1000):'';
+    let items;
+    if(body.items!==undefined){
+      if(!Array.isArray(body.items)||body.items.length>500)error(400,'合集最多可包含 500 个媒体资源。');
+      items=body.items.map(item=>typeof item==='string'?item:item?.media_id);
+      if(items.some(item=>typeof item!=='string'||!/^[A-Za-z0-9_-]{20,80}$/.test(item))||new Set(items).size!==items.length)error(400,'合集媒体引用无效或重复。');
+      for(const mediaId of items)if(!await first(db,'SELECT id FROM media_assets WHERE id=? AND deleted_at IS NULL',mediaId))error(404,'合集包含不属于当前班级或已删除的媒体资源。');
+    }
+    const now=timestamp(),statements=[db.prepare('UPDATE media_collections SET name=?,description=?,updated_at=? WHERE id=?').bind(name,description,now,id)];
+    if(items){statements.push(db.prepare('DELETE FROM media_collection_items WHERE collection_id=?').bind(id));for(let index=0;index<items.length;index++)statements.push(db.prepare('INSERT INTO media_collection_items(collection_id,media_id,position,created_at) VALUES(?,?,?,?)').bind(id,items[index],index,now));}
+    await db.batch(statements);await logAction(db,'media.collection.update',id,{name,item_count:items?.length});return json({id,name,description,updated_at:now},200,'媒体合集已保存。');
+  }
+  if(collectionRoute&&method==='DELETE'){
+    const row=await first(db,'SELECT id,name FROM media_collections WHERE id=?',collectionRoute[1]);if(!row)error(404,'媒体合集不存在。');
+    await run(db,'DELETE FROM media_collections WHERE id=?',row.id);await logAction(db,'media.collection.delete',row.id,{name:row.name,resources_retained:true});return json({id:row.id,deleted:true,resources_retained:true},200,'媒体合集已删除，原始资源保留。');
+  }
+  if(path==='/api/admin/media/playlists'&&method==='GET'){
+    const [playlists,items]=await Promise.all([
+      all(db,'SELECT p.id,p.name,p.playback_mode,p.created_at,p.updated_at,COUNT(a.id) AS item_count FROM media_playlists p LEFT JOIN media_playlist_items i ON i.playlist_id=p.id LEFT JOIN media_assets a ON a.id=i.media_id AND a.deleted_at IS NULL GROUP BY p.id,p.name,p.playback_mode,p.created_at,p.updated_at ORDER BY p.updated_at DESC,p.id'),
+      all(db,'SELECT i.playlist_id,i.media_id,i.position,i.duration_seconds,i.fit,i.pdf_auto_page_seconds,i.video_end_behavior,a.kind,a.filename,a.content_type,a.bytes FROM media_playlist_items i JOIN media_assets a ON a.id=i.media_id WHERE a.deleted_at IS NULL ORDER BY i.playlist_id,i.position')
+    ]);
+    const byId=new Map(playlists.map(row=>[row.id,{...row,item_count:Number(row.item_count||0),items:[]}]));for(const item of items)byId.get(item.playlist_id)?.items.push({...item,bytes:Number(item.bytes||0),duration_seconds:Number(item.duration_seconds||12)});return json([...byId.values()]);
+  }
+  if(path==='/api/admin/media/playlists'&&method==='POST'){
+    const body=await readJson(request),name=typeof body.name==='string'?body.name.trim():'';if(!name||name.length>100)error(400,'播放列表名称须为 1 至 100 个字符。');
+    const modes=new Set(['manual','sequence','loop','single-loop','shuffle','stop','restore']),mode=modes.has(body.playback_mode)?body.playback_mode:'manual',now=timestamp(),id=randomToken(18);
+    await run(db,'INSERT INTO media_playlists(id,name,playback_mode,created_at,updated_at) VALUES(?,?,?,?,?)',id,name,mode,now,now);await logAction(db,'media.playlist.create',id,{name,playback_mode:mode});return json({id,name,playback_mode:mode,item_count:0,items:[],created_at:now,updated_at:now},201,'播放列表已创建。');
+  }
+  const playlistRoute=path.match(/^\/api\/admin\/media\/playlists\/([A-Za-z0-9_-]{20,80})$/);
+  if(playlistRoute&&method==='PUT'){
+    const id=playlistRoute[1],row=await first(db,'SELECT id,name,playback_mode,created_at,updated_at FROM media_playlists WHERE id=?',id);if(!row)error(404,'播放列表不存在。');
+    const body=await readJson(request),name=body.name===undefined?row.name:typeof body.name==='string'?body.name.trim():'';if(!name||name.length>100)error(400,'播放列表名称须为 1 至 100 个字符。');
+    const modes=new Set(['manual','sequence','loop','single-loop','shuffle','stop','restore']),mode=body.playback_mode===undefined?row.playback_mode:body.playback_mode;if(!modes.has(mode))error(400,'播放规则无效。');
+    let items;if(body.items!==undefined){if(!Array.isArray(body.items)||body.items.length>500)error(400,'播放列表最多可包含 500 个媒体资源。');items=body.items.map((item,index)=>{if(!item||typeof item.media_id!=='string'||!/^[A-Za-z0-9_-]{20,80}$/.test(item.media_id))error(400,'播放列表资源引用无效。');const duration=Number(item.duration_seconds??12),fit=item.fit??'contain',pdf= item.pdf_auto_page_seconds==null?null:Number(item.pdf_auto_page_seconds),video=item.video_end_behavior??'next';if(!Number.isInteger(duration)||duration<3||duration>3600||!['contain','cover'].includes(fit)||pdf!==null&&(!Number.isInteger(pdf)||pdf<5||pdf>3600)||!['next','stop','manual'].includes(video))error(400,'播放列表中的媒体规则无效。');return{media_id:item.media_id,position:index,duration,fit,pdf,video};});for(const item of items)if(!await first(db,'SELECT id FROM media_assets WHERE id=? AND deleted_at IS NULL',item.media_id))error(404,'播放列表包含不属于当前班级或已删除的媒体资源。');}
+    const now=timestamp(),statements=[db.prepare('UPDATE media_playlists SET name=?,playback_mode=?,updated_at=? WHERE id=?').bind(name,mode,now,id)];if(items){statements.push(db.prepare('DELETE FROM media_playlist_items WHERE playlist_id=?').bind(id));for(const item of items)statements.push(db.prepare('INSERT INTO media_playlist_items(playlist_id,media_id,position,duration_seconds,fit,pdf_auto_page_seconds,video_end_behavior) VALUES(?,?,?,?,?,?,?)').bind(id,item.media_id,item.position,item.duration,item.fit,item.pdf,item.video));}
+    await db.batch(statements);await logAction(db,'media.playlist.update',id,{name,playback_mode:mode,item_count:items?.length});return json({id,name,playback_mode:mode,updated_at:now},200,'播放列表已保存。');
+  }
+  if(playlistRoute&&method==='DELETE'){
+    const row=await first(db,'SELECT id,name FROM media_playlists WHERE id=?',playlistRoute[1]);if(!row)error(404,'播放列表不存在。');await run(db,'DELETE FROM media_playlists WHERE id=?',row.id);await logAction(db,'media.playlist.delete',row.id,{name:row.name});return json({id:row.id,deleted:true},200,'播放列表已删除，原始资源保留。');
+  }
+  const playlistApplyRoute=path.match(/^\/api\/admin\/media\/playlists\/([A-Za-z0-9_-]{20,80})\/apply$/);
+  if(playlistApplyRoute&&method==='POST'){
+    const body=await readJson(request),terminalId=await getDisplayTargetId();if(!terminalId)error(409,'请先选择目标教室大屏，再应用播放列表。');
+    const playlist=await first(db,'SELECT id,name,playback_mode FROM media_playlists WHERE id=?',playlistApplyRoute[1]);if(!playlist)error(404,'播放列表不存在。');
+    const items=await all(db,'SELECT i.media_id,i.position,i.duration_seconds,i.fit,i.pdf_auto_page_seconds,i.video_end_behavior FROM media_playlist_items i JOIN media_assets a ON a.id=i.media_id WHERE i.playlist_id=? AND a.deleted_at IS NULL ORDER BY i.position',playlist.id);if(!items.length)error(409,'播放列表没有可用资源。');
+    const previous=await readDeviceDisplayState(db,terminalId);
+    const storedReturn=await first(db,'SELECT return_mode FROM display_device_media_queue WHERE terminal_id=? AND return_mode<>? ORDER BY position LIMIT 1',terminalId,'');
+    const returnMode=previous.settings.mode==='media'?(storedReturn?.return_mode||'standard'):previous.settings.mode;
+    const statements=[db.prepare('DELETE FROM display_device_media_queue WHERE terminal_id=?').bind(terminalId),...items.map((item,index)=>db.prepare('INSERT INTO display_device_media_queue(terminal_id,media_id,position,duration_seconds,fit,playback_mode,pdf_auto_page_seconds,video_end_behavior,return_mode) VALUES(?,?,?,?,?,?,?,?,?)').bind(terminalId,item.media_id,index,Number(item.duration_seconds)||12,item.fit==='cover'?'cover':'contain',playlist.playback_mode,item.pdf_auto_page_seconds==null?null:Number(item.pdf_auto_page_seconds),['next','stop','manual'].includes(item.video_end_behavior)?item.video_end_behavior:'next',returnMode))];
+    await db.batch(statements);let command=null;
+    if(body.switch_mode===true){const settings=validateDisplaySettings({...previous.settings,mode:'media',black_screen:false,frozen:false,auto_play:playlist.playback_mode!=='manual'},previous.settings);command=await saveDisplaySettingsCommand(db,previous,settings,'settings',terminalId);}
+    await logAction(db,'media.playlist.apply',playlist.id,{terminal_id:terminalId,item_count:items.length,switch_mode:body.switch_mode===true,playback_mode:playlist.playback_mode});
+    return json({playlist_id:playlist.id,terminal_id:terminalId,item_count:items.length,playback_mode:playlist.playback_mode,command},body.switch_mode===true?202:200,body.switch_mode===true?'播放列表已发送至所选大屏，等待终端确认。':'播放配置已保存到所选大屏，不会切换当前展示模式。');
+  }
+  if(path==='/api/admin/media/queue/apply'&&method==='POST'){
+    const body=await readJson(request),terminalId=await getDisplayTargetId();if(!terminalId)error(409,'请先选择目标教室大屏，再应用播放队列。');
+    const items=await all(db,'SELECT q.media_id,q.position,q.duration_seconds,q.fit,a.kind,a.filename FROM display_media_queue q JOIN media_assets a ON a.id=q.media_id WHERE a.deleted_at IS NULL ORDER BY q.position');if(!items.length)error(409,'播放队列为空，没有可应用的资源。');
+    const playbackMode=['manual','sequence','loop','single-loop','shuffle','stop','restore'].includes(body.playback_mode)?body.playback_mode:'loop';
+    const previous=await readDeviceDisplayState(db,terminalId);
+    const storedReturn=await first(db,'SELECT return_mode FROM display_device_media_queue WHERE terminal_id=? AND return_mode<>? ORDER BY position LIMIT 1',terminalId,'');
+    const returnMode=previous.settings.mode==='media'?(storedReturn?.return_mode||'standard'):previous.settings.mode;
+    const statements=[db.prepare('DELETE FROM display_device_media_queue WHERE terminal_id=?').bind(terminalId),...items.map((item,index)=>db.prepare('INSERT INTO display_device_media_queue(terminal_id,media_id,position,duration_seconds,fit,playback_mode,pdf_auto_page_seconds,video_end_behavior,return_mode) VALUES(?,?,?,?,?,?,?,?,?)').bind(terminalId,item.media_id,index,Number(item.duration_seconds)||12,item.fit==='cover'?'cover':'contain',playbackMode,item.pdf_auto_page_seconds??null,item.video_end_behavior||'next',returnMode))];
+    await db.batch(statements);let command=null;
+    if(body.switch_mode===true){const settings=validateDisplaySettings({...previous.settings,mode:'media',black_screen:false,frozen:false,auto_play:playbackMode!=='manual'},previous.settings);command=await saveDisplaySettingsCommand(db,previous,settings,'settings',terminalId);}
+    await logAction(db,'media.queue.apply',null,{terminal_id:terminalId,item_count:items.length,playback_mode:playbackMode,switch_mode:body.switch_mode===true});
+    return json({terminal_id:terminalId,item_count:items.length,playback_mode:playbackMode,command},body.switch_mode===true?202:200,body.switch_mode===true?'播放队列已发送至所选大屏，等待终端确认。':'播放配置已保存到所选大屏，不会切换当前展示模式。');
+  }
+  if(path==='/api/admin/media/play'&&method==='POST'){
+    const body=await readJson(request),terminalId=await getDisplayTargetId();if(!terminalId)error(409,'请先选择目标教室大屏，再投放媒体。');
+    const id=typeof body.media_id==='string'?body.media_id:'',asset=await first(db,'SELECT id,kind,filename FROM media_assets WHERE id=? AND deleted_at IS NULL',id);if(!asset)error(404,'所选媒体不存在或已移入回收站。');
+    const startPage=asset.kind==='pdf'?Math.max(1,Math.min(10000,Math.trunc(Number(body.page)||1))):1,startSeconds=asset.kind==='video'?Math.max(0,Math.min(86400,Math.trunc(Number(body.position_seconds)||0))):0;
+    const item={media_id:id,kind:asset.kind,filename:asset.filename,duration_seconds:30,fit:'contain',start_page:startPage,start_at_seconds:startSeconds};
+    const previous=await readDeviceDisplayState(db,terminalId);
+    const storedReturn=await first(db,'SELECT return_mode FROM display_device_media_queue WHERE terminal_id=? AND return_mode<>? ORDER BY position LIMIT 1',terminalId,'');
+    const returnMode=previous.settings.mode==='media'?(storedReturn?.return_mode||'standard'):previous.settings.mode;
+    await db.batch([db.prepare('DELETE FROM display_device_media_queue WHERE terminal_id=?').bind(terminalId),db.prepare('INSERT INTO display_device_media_queue(terminal_id,media_id,position,duration_seconds,fit,start_page,start_at_seconds,playback_mode,return_mode) VALUES(?,?,0,30,\'contain\',?,?,\'manual\',?)').bind(terminalId,id,startPage,startSeconds,returnMode)]);
+    const settings=validateDisplaySettings({...previous.settings,mode:'media',black_screen:false,frozen:false,auto_play:false},previous.settings),command=await saveDisplaySettingsCommand(db,previous,settings,'settings',terminalId);
+    await logAction(db,'media.play.now',id,{terminal_id:terminalId,kind:asset.kind,page:startPage,position_seconds:startSeconds,command_id:command.command_id});
+    return json({terminal_id:terminalId,media:item,command},202,'指定媒体已发送至所选大屏，等待终端执行回执。');
+  }
+  if(path==='/api/admin/media/queue'&&method==='GET')return json(await all(db,'SELECT q.id,q.media_id,q.position,q.duration_seconds,q.fit,q.playback_mode,q.pdf_auto_page_seconds,q.video_end_behavior,a.kind,a.filename,a.content_type,a.bytes FROM display_media_queue q JOIN media_assets a ON a.id=q.media_id WHERE a.deleted_at IS NULL ORDER BY q.position'));
+  if(path==='/api/admin/media/queue'&&method==='PUT'){
+    const body=await readJson(request);if(!Array.isArray(body.items)||body.items.length>200)error(400,'媒体队列无效。');
+    const defaultMode=['manual','sequence','loop','single-loop','shuffle','stop','restore'].includes(body.playback_mode)?body.playback_mode:'loop';
+    const values=body.items.map((item,index)=>{if(!item||typeof item.media_id!=='string')error(400,'媒体队列项目无效。');const duration=Number(item.duration_seconds??12);const fit=item.fit??'contain',pdf=item.pdf_auto_page_seconds==null?null:Number(item.pdf_auto_page_seconds),video=item.video_end_behavior||'next';if(!Number.isInteger(duration)||duration<3||duration>3600||!['contain','cover'].includes(fit)||pdf!==null&&(!Number.isInteger(pdf)||pdf<5||pdf>3600)||!['next','stop','manual'].includes(video))error(400,'媒体展示时长或填充方式无效。');return {media_id:item.media_id,position:index,duration,fit,pdf,video,playback_mode:defaultMode};});
+    if(new Set(values.map(item=>item.media_id)).size!==values.length)error(400,'同一媒体不能在队列中重复。');
+    for(const item of values)if(!await first(db,'SELECT id FROM media_assets WHERE id=? AND deleted_at IS NULL',item.media_id))error(400,'媒体队列包含不存在或已删除的资源。');
+    await db.batch([db.prepare('DELETE FROM display_media_queue'),...values.map(item=>db.prepare('INSERT INTO display_media_queue(media_id,position,duration_seconds,fit,playback_mode,pdf_auto_page_seconds,video_end_behavior) VALUES(?,?,?,?,?,?,?)').bind(item.media_id,item.position,item.duration,item.fit,item.playback_mode,item.pdf,item.video))]);
+    await logAction(db,'media.queue.update',null,{count:values.length,playback_mode:defaultMode,applied:false});return json({items:values,saved:true,playback_mode:defaultMode,command:null},200,'媒体播放队列已保存；未更改大屏当前展示。');
   }
 
   if (path === '/api/admin/scheduled' && method === 'GET') {
@@ -766,11 +4071,36 @@ async function routeApi(request, env, url) {
     const sql = `SELECT id,date,title,content,source,origin,created_at,updated_at FROM knowledge_entries WHERE status='published'${where.length ? ` AND ${where.join(' AND ')}` : ''} ORDER BY date DESC,id DESC${page.sql}`;
     return json(await all(db, sql, ...values, ...page.values));
   }
+  if (path === '/api/admin/search' && method === 'GET') {
+    const { where, values } = searchParts(url);
+    const page = pageParts(url);
+    const filters = where.length ? ` AND ${where.join(' AND ')}` : '';
+    const results = await all(db, `
+      SELECT id,date,title,content,updated_at,'published' AS status FROM knowledge_entries WHERE status='published'${filters}
+      UNION ALL
+      SELECT id,date,title,content,updated_at,'draft' AS status FROM knowledge_drafts WHERE 1=1${filters}
+      UNION ALL
+      SELECT id,date,title,content,updated_at,status FROM scheduled_entries WHERE status IN ('pending','conflict')${filters}
+      UNION ALL
+      SELECT id,date,title,content,updated_at,'trash' AS status FROM knowledge_entries WHERE status='trash'${filters}
+      ORDER BY updated_at DESC LIMIT ? OFFSET ?`, ...values, ...values, ...values, ...values, ...page.values);
+    return json(results);
+  }
   if (path === '/api/admin/entries' && method === 'POST') {
-    const value = validateEntry(await readJson(request), true);
+    const body = await readJson(request);
+    const value = validateEntry(body, true);
+    const requestId = body.request_id == null ? null : body.request_id;
+    if (requestId !== null && (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{16,80}$/.test(requestId))) error(400, '发布请求编号无效。');
+    if (requestId) {
+      const existing = await first(db, 'SELECT id,date,title,content,source,created_at,updated_at,status FROM knowledge_entries WHERE client_request_id=?', requestId);
+      if (existing) {
+        if (existing.date !== value.date || existing.title !== value.title || existing.content !== value.content || existing.status !== 'published') error(409, '此发布请求编号已用于其他内容，请重新尝试发布。');
+        return json({ ...existing, id: Number(existing.id), replayed: true }, 200, '该知识点已发布。');
+      }
+    }
     const duplicate = await duplicateForDate(db, value.date);
     if (duplicate) error(409, '该日期已有正式知识点，请打开原条目编辑。', { existing_entry: duplicate, edit_path: `/admin.html?edit=${duplicate.id}` });
-    return json(await addEntry(db, value), 201, '知识点已发布。');
+    return json(await addEntry(db, value, 'create', 'native', requestId), 201, '知识点已发布。');
   }
 
   const entryVersionsDiff = path.match(/^\/api\/admin\/entries\/([^/]+)\/versions\/diff$/);
@@ -876,7 +4206,7 @@ async function routeApi(request, env, url) {
       const value = validateEntry({ date, title: body.title ?? '', content: body.content ?? '' });
       const updated = timestamp();
       await run(db, `INSERT INTO knowledge_drafts(date,title,content,updated_at) VALUES(?,?,?,?)
-        ON CONFLICT(date) DO UPDATE SET title=excluded.title,content=excluded.content,updated_at=excluded.updated_at`, value.date, value.title, value.content, updated);
+        ON CONFLICT(class_id,date) DO UPDATE SET title=excluded.title,content=excluded.content,updated_at=excluded.updated_at`, value.date, value.title, value.content, updated);
       await logAction(db, 'draft.save', date, { title_length: value.title.length, content_length: value.content.length });
       return json({ ...value, updated_at: updated }, 200, '草稿已保存。');
     }
@@ -953,36 +4283,66 @@ async function routeApi(request, env, url) {
   }
 
   if (path === '/api/admin/backups' && method === 'GET') {
-    const objects = await listBackupObjects(env);
-    const backups = objects.map(object => ({
-      filename: object.key.slice('backups/'.length),
+    const objects = (await listBackupObjects(env)).filter(object => (object.customMetadata?.class_id || 'default') === requestedClassId);
+    const records = await all(getDb(env), 'SELECT filename,kind,status,error,created_at FROM class_backup_records WHERE class_id=?', requestedClassId);
+    const recordByFilename = new Map(records.map(record => [record.filename, record]));
+    const backups = objects.map(object => {
+      const filename=object.key.slice('backups/'.length),record=recordByFilename.get(filename);
+      recordByFilename.delete(filename);
+      return {
+      filename,
       created_at: object.customMetadata?.created_at || object.uploaded?.toISOString?.() || String(object.uploaded || ''),
-      size: object.size,
-      kind: object.customMetadata?.kind || 'manual'
-    })).sort((left, right) => right.created_at.localeCompare(left.created_at));
+      size: Number(object.customMetadata?.size || object.size || 0),
+      kind: object.customMetadata?.kind || 'manual', class_id: object.customMetadata?.class_id || 'default',
+      status: record?.status || 'complete',
+      error: record?.error || ''
+    };});
+    for(const record of recordByFilename.values())backups.push({filename:record.filename,created_at:record.created_at,size:0,kind:record.kind||'manual',class_id:requestedClassId,status:'failed',error:record.error||'备份主文件缺失，可清理关联文件和元数据'});
+    backups.sort((left, right) => right.created_at.localeCompare(left.created_at));
     return json(backups);
   }
   if (path === '/api/admin/backups' && method === 'POST') {
     await readJson(request);
-    return json(await createBackup(env, 'manual'), 201, '备份已创建。');
+    return json(await withBackupOperation(requestedClassId, '创建备份', () => createBackup(env, 'manual', requestedClassId)), 201, '班级备份已创建。');
+  }
+  const backupDelete = path.match(/^\/api\/admin\/backups\/([^/]+)$/);
+  if (backupDelete && method === 'DELETE') {
+    const filename = decodeURIComponent(backupDelete[1]);
+    return json(await withBackupOperation(requestedClassId, '处理备份', () => deleteBackupBundle(env, requestedClassId, filename)), 200, '备份和关联媒体文件已删除。');
   }
   const backupDownload = path.match(/^\/api\/admin\/backups\/([^/]+)\/download$/);
-  if (backupDownload && method === 'GET') return snapshotResponse(env, decodeURIComponent(backupDownload[1]));
+  if (backupDownload && method === 'GET') return snapshotResponse(env, decodeURIComponent(backupDownload[1]), requestedClassId);
   const backupRestore = path.match(/^\/api\/admin\/backups\/([^/]+)\/restore$/);
   if (backupRestore && method === 'POST') {
     const body = await readJson(request);
     if (body.confirm !== true) error(400, '恢复备份需要明确确认。');
     const filename = decodeURIComponent(backupRestore[1]);
+    return json(await withBackupOperation(requestedClassId, '恢复备份', async () => {
     if (!/^[A-Za-z0-9_.-]+\.json$/.test(filename)) error(400, '备份文件名无效。');
+    const backupRecord = await first(getDb(env), 'SELECT status,error FROM class_backup_records WHERE class_id=? AND filename=?', requestedClassId, filename);
+    if (backupRecord?.status === 'failed' && /删除/.test(backupRecord.error || '')) error(409, '此备份的关联文件删除未完成，已暂停恢复；请先重试删除或联系管理员。');
     const object = await env.BUCKET?.get(`backups/${filename}`);
     if (!object) error(404, '找不到备份文件。');
+    if ((object.customMetadata?.class_id || 'default') !== requestedClassId) error(404, '找不到该班级的备份文件。');
     const bytes = await object.arrayBuffer();
     if (bytes.byteLength > 100 * 1024 * 1024) error(413, '备份文件超过 100 MB 限制。');
     let snapshot;
     try { snapshot = JSON.parse(new TextDecoder().decode(bytes)); } catch { error(400, '备份文件不是有效 JSON。'); }
-    await createBackup(env, 'pre-restore');
+    await createBackup(env, 'pre-restore', requestedClassId);
+    if (Array.isArray(snapshot.media_assets) && snapshot.media_assets.length) {
+      if (typeof snapshot.media_backup_prefix !== 'string' || !snapshot.media_backup_prefix.startsWith('media-backups/')) error(400, '备份中缺少媒体资源备份索引。');
+      const mediaObjects=[];
+      for (const asset of snapshot.media_assets) {
+        if (!asset || !['image','video','pdf'].includes(asset.kind) || !/^[A-Za-z0-9_-]{20,80}$/.test(asset.id)) error(400,'备份媒体资源信息无效。');
+        const saved=await env.BUCKET.get(`${snapshot.media_backup_prefix}${asset.kind}/${asset.id}`);
+        if(!saved)error(400,`备份缺少媒体文件：${asset.filename||asset.id}。`);
+        mediaObjects.push({asset,bytes:new Uint8Array(await saved.arrayBuffer())});
+      }
+      for(const item of mediaObjects)await env.BUCKET.put(`media/${item.asset.kind}/${item.asset.id}`,item.bytes,{httpMetadata:{contentType:item.asset.content_type||'application/octet-stream'}});
+    }
     const result = await restoreSnapshot(db, snapshot);
-    return json({ ...result, pre_restore_backup: true }, 200, '备份已恢复，完整性检查通过。');
+    return { ...result, pre_restore_backup: true };
+    }), 200, '备份已恢复，完整性检查通过。');
   }
 
   if (path === '/api/admin/integrity' && method === 'GET') {
@@ -996,9 +4356,28 @@ async function routeApi(request, env, url) {
     if (foreignKeyViolations) violations.push({ type: 'orphan_versions', count: foreignKeyViolations });
     if (Number(invalidDates?.count || 0)) violations.push({ type: 'invalid_dates', count: Number(invalidDates.count) });
     if (Number(duplicates?.count || 0)) violations.push({ type: 'duplicate_published_dates', count: Number(duplicates.count) });
+    let mediaIntegrity = { status: 'unavailable', checked: 0, missing_count: 0, missing: [] };
+    if (env.BUCKET?.list) {
+      try {
+        const [assets, objectKeys] = await Promise.all([
+          all(db, 'SELECT id,kind,filename FROM media_assets ORDER BY id'),
+          listMediaObjectKeys(env)
+        ]);
+        const missing = assets.filter(asset => ['image','video','pdf'].includes(asset.kind) && !objectKeys.has(`media/${asset.kind}/${asset.id}`));
+        mediaIntegrity = {
+          status: missing.length ? 'missing' : 'ok',
+          checked: assets.length,
+          missing_count: missing.length,
+          missing: missing.slice(0, 50).map(asset => ({ id: asset.id, kind: asset.kind, filename: asset.filename }))
+        };
+        if (missing.length) violations.push({ type: 'missing_media_objects', count: missing.length });
+      } catch {
+        // A storage listing outage must be reported as unavailable, not mistaken for missing assets.
+      }
+    }
     const integrity = violations.length ? 'failed' : 'ok';
-    await logAction(db, 'database.integrity_check', null, { integrity, foreign_key_violations: foreignKeyViolations });
-    return json({ integrity, foreign_key_violations: foreignKeyViolations, violations });
+    await logAction(db, 'database.integrity_check', null, { integrity, foreign_key_violations: foreignKeyViolations, media_status: mediaIntegrity.status, missing_media: mediaIntegrity.missing_count });
+    return json({ integrity, foreign_key_violations: foreignKeyViolations, media_integrity: mediaIntegrity, violations });
   }
   if (path === '/api/admin/status' && method === 'GET') {
     const [published, drafts, trash, backupObjects, databaseSize] = await Promise.all([
@@ -1045,49 +4424,65 @@ function serveAsset(request, pathname) {
   } : {};
   const headers = responseHeaders({
     'Content-Type': asset.contentType,
-    'Cache-Control': pathname.endsWith('.html') ? 'no-cache' : 'public, max-age=3600',
+    'Cache-Control': pathname.endsWith('.html') ? 'no-cache' : pathname.endsWith('/assets/fonts/oppo-sans-4.0.ttf') ? 'public, max-age=31536000, immutable' : 'public, max-age=3600',
     ...previewFramePolicy
   });
-  const body = asset.encoding === 'base64'
-    ? Uint8Array.from(atob(asset.body), character => character.charCodeAt(0))
-    : asset.body;
+  let body = asset.body;
+  if (asset.encoding === 'base64') {
+    body = decodedAssetBodies.get(pathname);
+    if (!body) {
+      body = Uint8Array.from(atob(asset.body), character => character.charCodeAt(0));
+      decodedAssetBodies.set(pathname, body);
+    }
+  }
   return new Response(request.method === 'HEAD' ? null : body, { headers });
 }
 
 async function handle(request, env) {
+  const requestId = randomToken(12);
   try {
     const url = new URL(request.url);
     if (url.pathname.startsWith('/api/')) {
       const apiResponse = await routeApi(request, env, url);
+      apiResponse.headers.set('X-Request-Id', requestId);
       return apiResponse;
     }
     if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('Method not allowed', { status: 405, headers: responseHeaders({ Allow: 'GET, HEAD' }) });
     return serveAsset(request, assetPath(url.pathname));
   } catch (cause) {
     const status = cause instanceof HttpError ? cause.status : 500;
-    if (status >= 500) console.error('ClassNote request failed', request.method, new URL(request.url).pathname, cause?.stack || cause);
+    if (status >= 500) console.error('ClassNote request failed', requestId, request.method, new URL(request.url).pathname, cause?.stack || cause);
     const diagnostics = env.SESSION_SECRET && request.headers.get('x-classnote-diagnostics') === env.SESSION_SECRET;
     const message = status === 413 ? '请求内容超过 5 MB 限制。' : cause instanceof HttpError ? cause.message : diagnostics ? String(cause?.message || cause) : '服务器暂时无法处理该请求。';
     const data = cause instanceof HttpError ? cause.data : null;
-    return json(data, status, message);
+    return json(data, status, message, { 'X-Request-Id': requestId });
   }
 }
 
 export default {
   fetch: handle,
   async scheduled(event, env) {
-    // A Cloudflare Cron Trigger can call daily, weekly, and monthly snapshots.
-    // The hosting service must attach the corresponding cron expressions for this handler to run.
+    // Scheduled work is evaluated independently inside each active class scope.
     try {
-      await publishDue(getDb(env));
+      const rootDb = getDb(env);
+      const classes = await all(rootDb, "SELECT class_id FROM classes WHERE status='active' ORDER BY class_id");
+      for (const row of classes) {
+        const scoped = classDb(rootDb, row.class_id);
+        await publishDue(scoped);
+        await applyCurrentDisplayPlan(scoped);
+      }
       const cron = String(event?.cron || '');
       if (['0 2 * * *', '0 2 * * 1', '0 2 1 * *'].includes(cron)) {
         const kind = cron === '0 2 * * 1' ? 'weekly' : cron === '0 2 1 * *' ? 'monthly' : 'daily';
         const today = dateToday();
-        const alreadyCreated = (await listBackupObjects(env)).some(object =>
-          object.customMetadata?.kind === kind && String(object.customMetadata?.created_at || '').slice(0, 10) === today
-        );
-        if (!alreadyCreated) await createBackup(env, kind);
+        const backups = await listBackupObjects(env);
+        for (const row of classes) {
+          const alreadyCreated = backups.some(object =>
+            (object.customMetadata?.class_id || 'default') === row.class_id && object.customMetadata?.kind === kind &&
+            String(object.customMetadata?.created_at || '').slice(0, 10) === today
+          );
+          if (!alreadyCreated) await withBackupOperation(row.class_id, '创建定时备份', () => createBackup(env, kind, row.class_id));
+        }
       }
       return true;
     } catch (cause) {

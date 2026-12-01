@@ -1,0 +1,59 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile.cvm
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      PORT: "3000"
+      CLASSNOTE_DATA_DIR: /data
+      BACKUP_RETENTION: "20"
+    volumes:
+      - classnote-data:/data
+    expose:
+      - "3000"
+    networks:
+      - classnote-internal
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile.cvm
+    profiles: ["migration"]
+    env_file: .env
+    environment:
+      CLASSNOTE_DATA_DIR: /data
+    volumes:
+      - classnote-data:/data
+      - ./classnote-db-predeploy-20261128.json.gz:/migration/snapshot.json.gz:ro
+    entrypoint: ["node", "scripts/import-cvm-snapshot.mjs", "/migration/snapshot.json.gz"]
+    networks:
+      - classnote-internal
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      CLASSNOTE_SITE_HOST: ${CLASSNOTE_SITE_HOST:-111.231.136.38}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile.cvm:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      app:
+        condition: service_started
+    networks:
+      - classnote-internal
+
+volumes:
+  classnote-data:
+  caddy-data:
+  caddy-config:
+
+networks:
+  classnote-internal:

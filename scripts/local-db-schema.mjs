@@ -1,0 +1,26 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const migrations = [
+  '0000_classnote_initial.sql','0001_display_queue.sql','0002_scheduled_entries.sql',
+  '0003_display_remote_control.sql','0004_publish_idempotency.sql','0005_display_terminal_reliability.sql',
+  '0006_classroom_tools.sql','0007_classroom_workspace.sql','0008_display_config_history.sql',
+  '0009_multi_class_scoping.sql','0010_device_pairing_and_terminal_history.sql','0011_admin_security_settings.sql',
+  '0012_classroom_students.sql','0013_device_pairing_attempt_limits.sql','0014_terminal_interaction_state.sql',
+  '0015_desktop_clock_and_announcements.sql','0016_desktop_clock_wallpaper_library.sql','0017_device_display_state.sql',
+  '0018_device_display_history_scope.sql','0019_course_templates.sql','0020_media_workspace.sql'
+];
+
+export async function loadLocalMigrations() {
+  return Promise.all(migrations.map(async file => {
+    const source = await readFile(path.join(root, 'drizzle', file), 'utf8');
+    return source.replace(/--> statement-breakpoint/g, '');
+  }));
+}
+
+export function applyLocalMigrations(database, sources) {
+  for (const source of sources) database.exec(source);
+  database.pragma('foreign_keys = ON');
+}
