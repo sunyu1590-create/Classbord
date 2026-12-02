@@ -68,7 +68,7 @@
 .auto-display-indicator[hidden] { display:none !important; }
 .auto-display-indicator .ui-icon { width:14px; height:14px; }
 .auto-display-indicator time { min-width:3.2em; text-align:right; }
-.display-local-feedback { position:fixed; z-index:31; right:18px; bottom:calc(70px + env(safe-area-inset-bottom)); max-width:min(86vw,480px); padding:9px 12px; border:1px solid var(--stroke); border-radius:5px; color:var(--ink); background:var(--panel-solid); font-size:13px; }
+.display-local-feedback { position:fixed; z-index:31; right:18px; bottom:calc(70px + env(safe-area-inset-bottom)); max-width:min(86vw,480px); padding:9px 12px; border:1px solid var(--stroke); border-radius:5px; color:var(--ink); background:var(--panel-solid); font-size:13px; pointer-events:none; }
 .display-local-feedback[hidden] { display:none !important; }
 .classroom-local-toolbar { position:fixed; z-index:36; left:50%; bottom:max(18px,env(safe-area-inset-bottom)); display:flex; align-items:center; gap:4px; max-width:calc(100vw - 32px); padding:7px; border:1px solid color-mix(in srgb,var(--ink) 16%,transparent); border-radius:14px; background:color-mix(in srgb,var(--panel-solid) 88%,transparent); box-shadow:0 10px 34px rgba(0,0,0,.2); backdrop-filter:blur(18px) saturate(110%); -webkit-backdrop-filter:blur(18px) saturate(110%); opacity:0; pointer-events:none; transform:translate(-50%,12px); transition:opacity .18s ease,transform .22s cubic-bezier(.2,.75,.2,1); }
 .display-page.controls-awake .classroom-local-toolbar,.classroom-local-toolbar:focus-within,.display-page.tools-open .classroom-local-toolbar { opacity:1; pointer-events:auto; transform:translate(-50%,0); }

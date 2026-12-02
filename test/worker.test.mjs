@@ -187,7 +187,7 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.doesNotMatch(result.text, /大屏实时控制台/);
     assert.doesNotMatch(result.text, /CLASSROOM WORKSPACE|CLASSNOTE \/ DISPLAY|CLASSNOTE \/ CONTROL|CLASSNOTE \/ WORKSPACE/);
     assert.doesNotMatch(result.text, /__CLASSNOTE_(?:VERSION|BUILD)__/);
-    assert.match(result.text, /content="2\.2\.1"/);
+    assert.match(result.text, /content="2\.3\.0"/);
     const staticIcons = [...new Set([...result.text.matchAll(/data-lucide="([a-z0-9-]+)"/g)].map(match => match[1]))];
     const staticIconResponses = await Promise.all(staticIcons.map(name => call(`/assets/icons/${name}.svg`)));
     for (let index = 0; index < staticIcons.length; index++) assert.equal(staticIconResponses[index].response.status, 200, `missing Lucide icon asset: ${staticIcons[index]}`);

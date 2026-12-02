@@ -156,8 +156,12 @@
   const localModeRestorePendingKey = `classnote.local-mode.pending.${terminalId}`;
   try { localModeRestorePending = JSON.parse(localStorage.getItem(localModeRestorePendingKey) || 'null'); } catch {}
   const brushProfileKey=`classnote.whiteboard.brushes.${terminalId}`;
-  const brushProfiles={pen:{color:'#24262B',width:4},ballpoint:{color:'#D76A68',width:4},pencil:{color:'#24262B',width:3},marker:{color:'#E6C354',width:12},brush:{color:'#5E8BC5',width:7},eraser:{color:'#FFFFFF',width:18}};
-  try{Object.assign(brushProfiles,JSON.parse(localStorage.getItem(brushProfileKey)||'{}'));}catch{}
+  const activeBrushKey=`classnote.whiteboard.active-brush.${terminalId}`;
+  const brushProfiles={pen:{color:'#24262B',width:4,opacity:100},ballpoint:{color:'#D76A68',width:4,opacity:100},pencil:{color:'#24262B',width:3,opacity:100},marker:{color:'#E6C354',width:12,opacity:100},brush:{color:'#5E8BC5',width:7,opacity:100},eraser:{color:'#FFFFFF',width:18,opacity:100}};
+  try{const stored=JSON.parse(localStorage.getItem(brushProfileKey)||'{}');for(const [tool,profile] of Object.entries(stored))if(brushProfiles[tool]&&profile&&typeof profile==='object')brushProfiles[tool]={...brushProfiles[tool],...profile,opacity:Math.max(20,Math.min(100,Number(profile.opacity)||100))};}catch{}
+  let lastDrawingBrushTool='ballpoint';
+  try{const saved=localStorage.getItem(activeBrushKey);if(['pen','ballpoint','pencil','marker','brush'].includes(saved))lastDrawingBrushTool=saved;}catch{}
+  let brushPressTimer=0,brushLongPressTriggered=false;
   let lastHeadFingerprint = '';
 
   function readOrCreateTerminalId() {
@@ -994,12 +998,28 @@
     const live=$('#display-whiteboard-live-canvas');if(live&&(live.width!==width||live.height!==height)){live.width=width;live.height=height;}
     const remoteCanvas=$('#display-whiteboard-remote-canvas');if(remoteCanvas&&(remoteCanvas.width!==width||remoteCanvas.height!==height)){remoteCanvas.width=width;remoteCanvas.height=height;}
     const screen=$('#whiteboard-screen');const page=whiteboardDocument.pages?.find(item=>item.id===whiteboardDocument.active_page_id)||whiteboardDocument.pages?.[0];
-    if(screen){const background=page?.background||'white',customColor=page?.background_color||'#FFFFFF';screen.dataset.background=background;screen.style.setProperty('--whiteboard-custom-background',customColor);const rgb=background==='custom'?customColor.match(/[a-f\d]{2}/ig)?.map(value=>parseInt(value,16))||[255,255,255]:null;const dark=background==='green'||background==='graphite'||background==='blue'||Boolean(rgb&&rgb[0]*.299+rgb[1]*.587+rgb[2]*.114<145);screen.dataset.backgroundTone=dark?'dark':'light';$('#display-whiteboard-title').textContent=whiteboardDocument.name||'课堂白板';$('#display-whiteboard-sync').textContent=whiteboardLocalActive?'本地占用 · 不上传':'本地保存 · 不上传';$('#display-whiteboard-background').value=background;$('#display-whiteboard-background-color').value=customColor;for(const button of document.querySelectorAll('[data-background-preset]'))button.setAttribute('aria-pressed',String(button.dataset.backgroundPreset===background));$('#display-whiteboard-page-count').textContent=`${Math.max(1,(whiteboardDocument.pages||[]).findIndex(item=>item.id===page?.id)+1)} / ${Math.max(1,whiteboardDocument.pages?.length||1)}`;}
+    if(screen){const background=page?.background||'white',customColor=page?.background_color||'#FFFFFF';screen.dataset.background=background;screen.style.setProperty('--whiteboard-custom-background',customColor);const rgb=background==='custom'?customColor.match(/[a-f\d]{2}/ig)?.map(value=>parseInt(value,16))||[255,255,255]:null;const dark=background==='green'||background==='graphite'||background==='blue'||Boolean(rgb&&rgb[0]*.299+rgb[1]*.587+rgb[2]*.114<145);screen.dataset.backgroundTone=dark?'dark':'light';$('#display-whiteboard-title').textContent=whiteboardDocument.name||'课堂白板';$('#display-whiteboard-sync').textContent=whiteboardLocalActive?'本地占用 · 不上传':'本地保存 · 不上传';$('#display-whiteboard-background').value=background;$('#display-whiteboard-background-color').value=customColor;for(const button of document.querySelectorAll('[data-background-preset]'))button.setAttribute('aria-pressed',String(button.dataset.backgroundPreset===background));$('#display-whiteboard-page-count').textContent=`${Math.max(1,(whiteboardDocument.pages||[]).findIndex(item=>item.id===page?.id)+1)} / ${Math.max(1,whiteboardDocument.pages?.length||1)}`;const thumbnails=$('#display-whiteboard-pages-panel');if(thumbnails&&!thumbnails.hidden&&thumbnails.dataset.closing!=='true')renderWhiteboardPageThumbnails();}
     const context=canvas.getContext('2d');if(!context)return;context.clearRect(0,0,width,height);
     for(const stroke of page?.strokes||whiteboardDocument.strokes||[]){drawWhiteboardStroke(context,stroke,width,height,ratio);}
     if(displayWhiteboardDrawing?.stroke?.tool==='eraser')drawWhiteboardStroke(context,displayWhiteboardDrawing.stroke,width,height,ratio);
     drawRemoteWhiteboardLayer(width,height,ratio);
     if(!whiteboardResizeObserver&&'ResizeObserver'in window){whiteboardResizeObserver=new ResizeObserver(()=>drawWhiteboard());whiteboardResizeObserver.observe(canvas);}
+  }
+  function renderWhiteboardPageThumbnails(){
+    const host=$('#display-whiteboard-page-thumbnails');if(!host)return;
+    const doc=normalizeClientWhiteboard(whiteboardDocument),fragment=document.createDocumentFragment();
+    doc.pages.forEach((page,index)=>{
+      const card=document.createElement('article');card.className=`display-whiteboard-page-card${page.id===doc.active_page_id?' is-active':''}`;card.dataset.pageId=page.id;
+      const select=document.createElement('button');select.type='button';select.className='display-whiteboard-page-select';select.dataset.pageSelect=page.id;select.setAttribute('aria-pressed',String(page.id===doc.active_page_id));select.setAttribute('aria-label',`打开第 ${index+1} 页`);
+      const canvas=document.createElement('canvas');canvas.width=160;canvas.height=90;const context=canvas.getContext('2d');const background=page.background==='custom'?page.background_color:({white:'#fff',warm:'#F6F1E7',gray:'#E9EBEE',green:'#253B30',graphite:'#191B1F',blue:'#202C3C'})[page.background]||'#fff';context.fillStyle=background;context.fillRect(0,0,canvas.width,canvas.height);
+      for(const stroke of page.strokes||[])drawWhiteboardStroke(context,stroke,canvas.width,canvas.height,1);
+      const meta=document.createElement('span');meta.className='display-whiteboard-page-meta';meta.append(Object.assign(document.createElement('strong'),{textContent:page.name||`第 ${index+1} 页`}),Object.assign(document.createElement('small'),{textContent:`${(page.strokes||[]).length} 笔`}));select.append(canvas,meta);
+      const actions=document.createElement('div');actions.className='display-whiteboard-page-order';
+      for(const [direction,iconName,label] of [[-1,'arrow-up','上移页面'],[1,'arrow-down','下移页面']]){const button=document.createElement('button');button.type='button';button.dataset.pageShift=String(direction);button.dataset.pageId=page.id;button.disabled=index===0&&direction<0||index===doc.pages.length-1&&direction>0;button.setAttribute('aria-label',`${label}：${page.name||`第 ${index+1} 页`}`);const icon=document.createElement('span');icon.dataset.lucide=iconName;button.append(icon);actions.append(button);}
+      card.append(select,actions);fragment.append(card);
+    });
+    host.replaceChildren(fragment);
+    for(const placeholder of host.querySelectorAll('[data-lucide]')){const image=document.createElement('img');image.className='ui-icon';image.src=`/assets/icons/${placeholder.dataset.lucide}.svg`;image.alt='';image.setAttribute('aria-hidden','true');placeholder.replaceWith(image);}
   }
   function drawRemoteWhiteboardLayer(width,height,ratio){
     const canvas=$('#display-whiteboard-remote-canvas');if(!canvas)return;const context=canvas.getContext('2d');if(!context)return;
@@ -1007,10 +1027,10 @@
     context.clearRect(0,0,width,height);const page=remoteWhiteboardDocument.pages?.find(item=>item.id===remoteWhiteboardDocument.active_page_id)||remoteWhiteboardDocument.pages?.[0];
     for(const stroke of page?.strokes||remoteWhiteboardDocument.strokes||[])drawWhiteboardStroke(context,stroke,width,height,ratio);
   }
-  function brushStyle(tool,width,pressure){const p=Number(pressure)>0?Math.max(.15,Math.min(1,Number(pressure))):.5;if(tool==='marker')return{width:width*2.15,alpha:.34};if(tool==='pencil')return{width:width*.78,alpha:.64};if(tool==='ballpoint')return{width:width*.72,alpha:.92};if(tool==='brush')return{width:width*(.45+p*1.25),alpha:.9};if(tool==='pen')return{width:width*(.68+p*.64),alpha:.98};return{width,alpha:1};}
-  function drawWhiteboardSegment(context,stroke,a,b,width,height,ratio=1){const style=brushStyle(stroke.tool,Number(stroke.width)||4,(Number(a?.p)||Number(b?.p)||.5));context.save();context.globalCompositeOperation=stroke.tool==='eraser'?'destination-out':stroke.tool==='marker'?'multiply':'source-over';context.globalAlpha=style.alpha;context.strokeStyle=stroke.color||'#202020';context.lineWidth=style.width*ratio;context.lineCap='round';context.lineJoin='round';context.beginPath();context.moveTo(a.x*width,a.y*height);context.lineTo(b.x*width,b.y*height);context.stroke();context.restore();}
+  function brushStyle(tool,width,pressure,opacity=100){const p=Number(pressure)>0?Math.max(.15,Math.min(1,Number(pressure))):.5;let style;if(tool==='marker')style={width:width*2.15,alpha:.34};else if(tool==='pencil')style={width:width*.78,alpha:.64};else if(tool==='ballpoint')style={width:width*.72,alpha:.92};else if(tool==='brush')style={width:width*(.45+p*1.25),alpha:.9};else if(tool==='pen')style={width:width*(.68+p*.64),alpha:.98};else style={width,alpha:1};style.alpha*=Math.max(.2,Math.min(1,(Number(opacity)||100)/100));return style;}
+  function drawWhiteboardSegment(context,stroke,a,b,width,height,ratio=1){const style=brushStyle(stroke.tool,Number(stroke.width)||4,(Number(a?.p)||Number(b?.p)||.5),stroke.opacity);context.save();context.globalCompositeOperation=stroke.tool==='eraser'?'destination-out':stroke.tool==='marker'?'multiply':'source-over';context.globalAlpha=style.alpha;context.strokeStyle=stroke.color||'#202020';context.lineWidth=style.width*ratio;context.lineCap='round';context.lineJoin='round';context.beginPath();context.moveTo(a.x*width,a.y*height);context.lineTo(b.x*width,b.y*height);context.stroke();context.restore();}
   function drawWhiteboardStroke(context,stroke,width,height,ratio=1){
-    const points=stroke?.points||[];if(!points.length)return;context.save();context.globalCompositeOperation=stroke.tool==='eraser'?'destination-out':stroke.tool==='marker'?'multiply':'source-over';context.strokeStyle=stroke.color||'#202020';context.fillStyle=stroke.color||'#202020';context.lineCap='round';context.lineJoin='round';const style=brushStyle(stroke.tool,Number(stroke.width)||4,points[0].p);context.globalAlpha=style.alpha;context.lineWidth=style.width*ratio;const first=points[0],last=points.at(-1);
+    const points=stroke?.points||[];if(!points.length)return;context.save();context.globalCompositeOperation=stroke.tool==='eraser'?'destination-out':stroke.tool==='marker'?'multiply':'source-over';context.strokeStyle=stroke.color||'#202020';context.fillStyle=stroke.color||'#202020';context.lineCap='round';context.lineJoin='round';const style=brushStyle(stroke.tool,Number(stroke.width)||4,points[0].p,stroke.opacity);context.globalAlpha=style.alpha;context.lineWidth=style.width*ratio;const first=points[0],last=points.at(-1);
     if(stroke.tool==='text'){const family=typeof stroke.font_family==='string'&&stroke.font_family.trim()?stroke.font_family:'"OPPO Sans 4.0",system-ui,sans-serif';context.font=`${Math.max(16,Number(stroke.font_size)||Number(stroke.width||4)*8)*ratio}px ${family}`;context.textBaseline='top';context.fillText(stroke.text||'',first.x*width,first.y*height,width*.8);context.restore();return;}
     const geometry=window.ClassNoteWhiteboardGeometry;
     if(geometry?.SHAPE_TOOLS.has(stroke.tool)){geometry.drawGeometry(context,stroke,width,height,ratio);context.restore();return;}
@@ -1114,10 +1134,10 @@
     const panel=$('#classroom-tools-panel'),library=$('#display-local-library');
     if(!panel?.hidden&&activeLocalPanelAnchor)positionPanelAbove(panel,activeLocalPanelAnchor);
     if(!library?.hidden&&activeLocalPanelAnchor)positionPanelAbove(library,activeLocalPanelAnchor);
-    for(const id of ['display-brush-panel','display-eraser-panel','display-background-panel','display-whiteboard-page-panel']){const open=$(`#${id}`);if(open&&!open.hidden&&activeWhiteboardPanelAnchor)positionPanelAbove(open,activeWhiteboardPanelAnchor);}
+    for(const id of ['display-brush-panel','display-eraser-panel','display-background-panel','display-whiteboard-page-panel','display-whiteboard-pages-panel']){const open=$(`#${id}`);if(open&&!open.hidden&&activeWhiteboardPanelAnchor)positionPanelAbove(open,activeWhiteboardPanelAnchor);}
   }
   function closeWhiteboardPopovers({immediate=false}={}){
-    for(const [id,triggerId] of [['display-brush-panel','display-brush-panel-toggle'],['display-eraser-panel','display-eraser-tool'],['display-background-panel','display-background-panel-toggle'],['display-whiteboard-page-panel','display-whiteboard-page-actions-toggle']]){
+    for(const [id,triggerId] of [['display-brush-panel','display-brush-panel-toggle'],['display-eraser-panel','display-eraser-tool'],['display-background-panel','display-background-panel-toggle'],['display-whiteboard-page-panel','display-whiteboard-page-actions-toggle'],['display-whiteboard-pages-panel','display-whiteboard-page-count']]){
       const panel=$(`#${id}`),trigger=$(`#${triggerId}`);
       if(panel&&immediate){panel._panelMotion?.cancel();panel._panelMotion=null;panel.hidden=true;panel.dataset.closing='false';panel.style.pointerEvents='';}
       else if(panel)setWhiteboardPopoverVisibility(panel,false);
@@ -1128,11 +1148,11 @@
   function setWhiteboardPopoverVisibility(panel,visible){
     if(!panel)return;
     panel._panelMotion?.cancel();panel._panelMotion=null;
-    if(visible){panel.dataset.closing='false';panel.hidden=false;panel.style.pointerEvents='';if(!matchMedia('(prefers-reduced-motion: reduce)').matches){panel._panelMotion=panel.animate([{opacity:0,transform:'translateY(7px) scale(.985)'},{opacity:1,transform:'translateY(0) scale(1)'}],{duration:160,easing:'cubic-bezier(.2,.7,.2,1)'});panel._panelMotion.onfinish=()=>{panel._panelMotion=null;};}return;}
+    if(visible){panel.dataset.closing='false';panel.hidden=false;panel.style.pointerEvents='';if(!matchMedia('(prefers-reduced-motion: reduce)').matches&&!document.body.classList.contains('reduce-motion')){panel._panelMotion=panel.animate([{opacity:0,transform:'translateY(7px) scale(.985)'},{opacity:1,transform:'translateY(0) scale(1)'}],{duration:200,easing:'cubic-bezier(.22,1,.36,1)'});panel._panelMotion.onfinish=()=>{panel._panelMotion=null;};}return;}
     if(panel.hidden||panel.dataset.closing==='true')return;
     panel.dataset.closing='true';panel.style.pointerEvents='none';
-    if(matchMedia('(prefers-reduced-motion: reduce)').matches){panel.hidden=true;panel.dataset.closing='false';panel.style.pointerEvents='';return;}
-    const animation=panel.animate([{opacity:1,transform:'translateY(0) scale(1)'},{opacity:0,transform:'translateY(5px) scale(.99)'}],{duration:120,easing:'ease-out'});panel._panelMotion=animation;
+    if(matchMedia('(prefers-reduced-motion: reduce)').matches||document.body.classList.contains('reduce-motion')){panel.hidden=true;panel.dataset.closing='false';panel.style.pointerEvents='';return;}
+    const animation=panel.animate([{opacity:1,transform:'translateY(0) scale(1)'},{opacity:0,transform:'translateY(5px) scale(.99)'}],{duration:140,easing:'cubic-bezier(.4,0,1,1)'});panel._panelMotion=animation;
     animation.onfinish=()=>{if(panel._panelMotion!==animation)return;panel.hidden=true;panel.dataset.closing='false';panel.style.pointerEvents='';panel._panelMotion=null;};
   }
   function toggleWhiteboardPopover(panelId,trigger){
@@ -1140,19 +1160,21 @@
     // Whiteboard panels are mutually exclusive. Remove the previous layer
     // before opening another so a parent/child choice never overlaps.
     closeWhiteboardPopovers({immediate:!wasOpen});if(wasOpen)return;
+    if(panelId==='display-whiteboard-pages-panel')renderWhiteboardPageThumbnails();
     setToolsPanel(false);const library=$('#display-local-library');if(library)library.hidden=true;
     setWhiteboardPopoverVisibility(panel,true);activeWhiteboardPanelAnchor=trigger;trigger?.setAttribute('aria-expanded','true');positionPanelAbove(panel,trigger);
   }
   function closeLocalPanels(event){
     const target=event?.target;
-    if(target?.closest?.('.classroom-local-toolbar,.display-whiteboard-dock,.classroom-tools-panel,.display-local-library,.display-whiteboard-page-panel,.display-brush-panel,.display-eraser-panel,.display-background-panel'))return;
-    const panel=$('#classroom-tools-panel'),library=$('#display-local-library');let didClose=false;
-    if(['display-brush-panel','display-eraser-panel','display-background-panel','display-whiteboard-page-panel'].some(id=>{const node=$(`#${id}`);return node&&!node.hidden&&node.dataset.closing!=='true';})){closeWhiteboardPopovers();didClose=true;}
+    if(target?.closest?.('.classroom-local-toolbar,.display-whiteboard-dock,.display-whiteboard-pages-control,.classroom-tools-panel,.display-local-library,.display-whiteboard-page-panel,.display-whiteboard-pages-panel,.display-brush-panel,.display-eraser-panel,.display-background-panel'))return;
+    const panel=$('#classroom-tools-panel'),library=$('#display-local-library');let didClose=false,closedWhiteboard=false;
+    if(['display-brush-panel','display-eraser-panel','display-background-panel','display-whiteboard-page-panel','display-whiteboard-pages-panel'].some(id=>{const node=$(`#${id}`);return node&&!node.hidden&&node.dataset.closing!=='true';})){closeWhiteboardPopovers();didClose=true;closedWhiteboard=true;}
     if(panel&&!panel.hidden){panel.hidden=true;document.body.classList.remove('tools-open');didClose=true;}
     if(library&&!library.hidden){library.hidden=true;didClose=true;}
     if(!didClose)return;
-    closeWhiteboardPopovers();activeLocalPanelAnchor=null;activeLocalPanelName='';sendHeartbeat();
-    if(target?.closest?.('#display-whiteboard-live-canvas,#display-annotation-canvas')){event.preventDefault();event.stopImmediatePropagation();}
+    if(!closedWhiteboard)closeWhiteboardPopovers();activeLocalPanelAnchor=null;activeLocalPanelName='';sendHeartbeat();
+    // Closing a transient panel never consumes the same pointerdown that starts
+    // a pen stroke. Let the event reach the canvas target and its pointer capture.
   }
   function showLocalFeedback(message){const feedback=$('#display-local-feedback');if(!feedback)return;feedback.textContent=message;feedback.hidden=false;window.clearTimeout(feedback._hideTimer);feedback._hideTimer=window.setTimeout(()=>{feedback.hidden=true;},4000);}
   async function requestLocalMode(mode){
@@ -1279,14 +1301,14 @@
   }
   function beginSpotlightDrag(event){const aperture=$('#display-spotlight-aperture');if(!aperture||$('#display-spotlight-layer')?.hidden)return;event.preventDefault();const rect=aperture.getBoundingClientRect();spotlightDrag={pointerId:event.pointerId,offsetX:event.clientX-(rect.left+rect.width/2),offsetY:event.clientY-(rect.top+rect.height/2)};aperture.setPointerCapture?.(event.pointerId);}
   function moveSpotlight(event){if(!spotlightDrag||spotlightDrag.pointerId!==event.pointerId)return;const aperture=$('#display-spotlight-aperture');if(!aperture)return;const half=aperture.offsetWidth/2;aperture.style.left=`${Math.max(half,Math.min(innerWidth-half,event.clientX-spotlightDrag.offsetX))}px`;aperture.style.top=`${Math.max(half,Math.min(innerHeight-half,event.clientY-spotlightDrag.offsetY))}px`;}
-  function whiteboardStrokeFromPointer(event,rect,tool,color,width){
+  function whiteboardStrokeFromPointer(event,rect,tool,color,width,opacity=100){
     const points=[],coalesced=event.getCoalescedEvents?.(),samples=coalesced?.length?coalesced:[event];for(const sample of samples)points.push({x:Math.max(0,Math.min(1,(sample.clientX-rect.left)/rect.width)),y:Math.max(0,Math.min(1,(sample.clientY-rect.top)/rect.height)),...(sample.pointerType==='pen'&&Number(sample.pressure)>0?{p:Math.max(.05,Math.min(1,Number(sample.pressure)))}:{})});
-    return{tool,color,width,points};
+    return{tool,color,width,opacity:Math.max(20,Math.min(100,Number(opacity)||100)),points};
   }
-  function whiteboardStrokeFromBoardPointer(event,rect,tool,color,width){
+  function whiteboardStrokeFromBoardPointer(event,rect,tool,color,width,opacity=100){
     const scale=Math.max(1,whiteboardViewport.scale),points=[],coalesced=event.getCoalescedEvents?.(),samples=coalesced?.length?coalesced:[event];
     for(const sample of samples)points.push({x:Math.max(0,Math.min(1,.5+(sample.clientX-rect.centerX-whiteboardViewport.x)/(rect.width*scale))),y:Math.max(0,Math.min(1,.5+(sample.clientY-rect.centerY-whiteboardViewport.y)/(rect.height*scale))),...(sample.pointerType==='pen'&&Number(sample.pressure)>0?{p:Math.max(.05,Math.min(1,Number(sample.pressure)))}:{})});
-    return{tool,color,width,points};
+    return{tool,color,width,opacity:Math.max(20,Math.min(100,Number(opacity)||100)),points};
   }
   function beginWhiteboardViewportPointer(event){
     if(event.pointerType!=='touch'||!event.target.closest?.('#display-whiteboard-live-canvas'))return;
@@ -1360,10 +1382,9 @@
   function reorderWhiteboardPage(delta){const doc=normalizeClientWhiteboard(whiteboardDocument);const index=doc.pages.findIndex(page=>page.id===doc.active_page_id),target=index+delta;if(index<0||target<0||target>=doc.pages.length)return;const ids=doc.pages.map(page=>page.id);[ids[index],ids[target]]=[ids[target],ids[index]];void postWhiteboardAction('page_reorder',{page_ids:ids});}
   function saveBrushProfiles(){try{localStorage.setItem(brushProfileKey,JSON.stringify(brushProfiles));}catch{}}
   function activeBrushProfile(){const tool=$('#display-whiteboard-tool')?.value||'pen';return brushProfiles[tool]||brushProfiles.pen;}
-  function updateBrushPanelPreview(){const color=$('#display-whiteboard-color')?.value||'#24262B',width=Number($('#display-whiteboard-width')?.value)||4;const preview=$('#display-brush-preview');if(preview){preview.style.setProperty('--preview-color',color);preview.style.background=`linear-gradient(165deg,transparent 46%,${color} 47% ${47+Math.min(8,width*.35)}%,transparent ${48+Math.min(8,width*.35)}%)`;preview.style.opacity=String($('#display-whiteboard-tool')?.value==='marker'?.38:.95);}for(const button of document.querySelectorAll('[data-brush-color]'))button.setAttribute('aria-pressed',String(button.dataset.brushColor.toUpperCase()===color.toUpperCase()));for(const button of document.querySelectorAll('[data-brush-width]'))button.setAttribute('aria-pressed',String(Number(button.dataset.brushWidth)===width));}
-  function selectBrush(tool){if(!brushProfiles[tool])return;const input=$('#display-whiteboard-tool');if(input)input.value=tool;if(tool!=='eraser')hideEraserCursor();const profile=brushProfiles[tool];$('#display-whiteboard-color').value=profile.color;$('#display-whiteboard-width').value=String(profile.width);for(const button of document.querySelectorAll('[data-brush-tool]'))button.setAttribute('aria-pressed',String(button.dataset.brushTool===tool));updateBrushPanelPreview();}
-  function rememberBrushProperty(){const tool=$('#display-whiteboard-tool')?.value;if(!brushProfiles[tool])return;brushProfiles[tool]={color:$('#display-whiteboard-color').value,width:Number($('#display-whiteboard-width').value)||4};saveBrushProfiles();updateBrushPanelPreview();}
-  selectBrush($('#display-whiteboard-tool')?.value||'pen');
+  function updateBrushPanelPreview(){const color=$('#display-whiteboard-color')?.value||'#24262B',width=Number($('#display-whiteboard-width')?.value)||4,opacity=Number($('#display-whiteboard-opacity')?.value)||100;const preview=$('#display-brush-preview');if(preview){preview.style.setProperty('--preview-color',color);preview.style.background=`linear-gradient(165deg,transparent 46%,${color} 47% ${47+Math.min(8,width*.35)}%,transparent ${48+Math.min(8,width*.35)}%)`;preview.style.opacity=String(opacity/100);}for(const button of document.querySelectorAll('[data-brush-color]'))button.setAttribute('aria-pressed',String(button.dataset.brushColor.toUpperCase()===color.toUpperCase()));for(const button of document.querySelectorAll('[data-brush-width]'))button.setAttribute('aria-pressed',String(Number(button.dataset.brushWidth)===width));const label=$('#display-whiteboard-opacity-value');if(label)label.value=label.textContent=`${opacity}%`;$('#display-brush-panel-toggle')?.style.setProperty('--current-brush-color',color);}
+  function selectBrush(tool){if(!brushProfiles[tool]||tool==='eraser')return;const input=$('#display-whiteboard-tool');if(input)input.value=tool;lastDrawingBrushTool=tool;try{localStorage.setItem(activeBrushKey,tool);}catch{}hideEraserCursor();const profile=brushProfiles[tool];$('#display-whiteboard-color').value=profile.color;$('#display-whiteboard-width').value=String(profile.width);$('#display-whiteboard-opacity').value=String(profile.opacity??100);$('#display-brush-panel-toggle')?.setAttribute('aria-pressed','true');$('#display-eraser-tool')?.setAttribute('aria-pressed','false');for(const button of document.querySelectorAll('[data-brush-tool]'))button.setAttribute('aria-pressed',String(button.dataset.brushTool===tool));for(const button of document.querySelectorAll('[data-whiteboard-tool]'))button.setAttribute('aria-pressed',String(button.dataset.whiteboardTool===tool));updateBrushPanelPreview();}
+  function rememberBrushProperty(){const tool=$('#display-whiteboard-tool')?.value;if(!brushProfiles[tool])return;brushProfiles[tool]={...brushProfiles[tool],color:$('#display-whiteboard-color').value,width:Number($('#display-whiteboard-width').value)||4,opacity:Math.max(20,Math.min(100,Number($('#display-whiteboard-opacity')?.value)||100))};saveBrushProfiles();updateBrushPanelPreview();}
   function openClassroomTool(name,trigger=null){
     if(terminalKind==='preview'){showLocalFeedback('布局预览不支持本地课堂操作。');return;}
     if(!settings.local_controls_enabled){showLocalFeedback('大屏本地课堂操作已由管理端锁定。');return;}
@@ -1397,9 +1418,15 @@
     const rect=$('#display-whiteboard-stage')?.getBoundingClientRect();if(!rect||event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom){hideEraserCursor();return;}
     const size=Math.max(20,(Number($('#display-whiteboard-width')?.value)||18)*(whiteboardViewport.scale||1));eraserCursor.style.left=`${event.clientX}px`;eraserCursor.style.top=`${event.clientY}px`;eraserCursor.style.width=`${size}px`;eraserCursor.style.height=`${size}px`;eraserCursor.hidden=false;
   }
-  $('#display-brush-panel-toggle')?.addEventListener('click',event=>{if(!brushProfiles[$('#display-whiteboard-tool')?.value])selectBrush('pen');void setWhiteboardLocalOwnership(true);toggleWhiteboardPopover('display-brush-panel',event.currentTarget);});
+  const brushToggle=$('#display-brush-panel-toggle');
+  brushToggle?.addEventListener('pointerdown',()=>{window.clearTimeout(brushPressTimer);brushLongPressTriggered=false;brushPressTimer=window.setTimeout(()=>{brushLongPressTriggered=true;if(!['pen','ballpoint','pencil','marker','brush'].includes($('#display-whiteboard-tool')?.value))selectBrush(lastDrawingBrushTool);void setWhiteboardLocalOwnership(true);toggleWhiteboardPopover('display-brush-panel',brushToggle);},430);});
+  for(const name of ['pointerup','pointercancel','pointerleave'])brushToggle?.addEventListener(name,()=>window.clearTimeout(brushPressTimer));
+  brushToggle?.addEventListener('contextmenu',event=>event.preventDefault());
+  brushToggle?.addEventListener('click',event=>{if(brushLongPressTriggered){brushLongPressTriggered=false;return;}const active=$('#display-whiteboard-tool')?.value||'select',isBrush=['pen','ballpoint','pencil','marker','brush'].includes(active);void setWhiteboardLocalOwnership(true);if(!isBrush){selectBrush(lastDrawingBrushTool);closeWhiteboardPopovers({immediate:true});return;}toggleWhiteboardPopover('display-brush-panel',event.currentTarget);});
   $('#display-background-panel-toggle')?.addEventListener('click',event=>toggleWhiteboardPopover('display-background-panel',event.currentTarget));
   $('#display-whiteboard-page-actions-toggle')?.addEventListener('click',event=>toggleWhiteboardPopover('display-whiteboard-page-panel',event.currentTarget));
+  $('#display-whiteboard-page-count')?.addEventListener('click',event=>toggleWhiteboardPopover('display-whiteboard-pages-panel',event.currentTarget));
+  $('#display-whiteboard-pages-panel')?.addEventListener('click',event=>{const close=event.target.closest('[data-close-whiteboard-pages]');if(close){closeWhiteboardPopovers();return;}const select=event.target.closest('[data-page-select]');if(select){void postWhiteboardAction('page_select',{page_id:select.dataset.pageSelect});closeWhiteboardPopovers();return;}const shift=event.target.closest('[data-page-shift]');if(shift&&!shift.disabled){const ids=normalizeClientWhiteboard(whiteboardDocument).pages.map(item=>item.id),index=ids.indexOf(shift.dataset.pageId),target=index+Number(shift.dataset.pageShift);if(index>=0&&target>=0&&target<ids.length){[ids[index],ids[target]]=[ids[target],ids[index]];void postWhiteboardAction('page_reorder',{page_ids:ids});}}});
   $('#display-whiteboard-page-panel')?.addEventListener('click',event=>{const button=event.target.closest('button');if(!button)return;if(button.id==='display-background-panel-toggle')return;const localTool=button.dataset.localTool;if(localTool){closeWhiteboardPopovers();openClassroomTool(localTool,button);return;}if(button.dataset.whiteboardTool){const select=$('#display-whiteboard-tool');if(select){select.value=button.dataset.whiteboardTool;select.dispatchEvent(new Event('change',{bubbles:true}));}closeWhiteboardPopovers();return;}closeWhiteboardPopovers();});
   $('#display-whiteboard-dock')?.addEventListener('click',event=>{const button=event.target.closest('[data-local-tool]');if(button)openClassroomTool(button.dataset.localTool,button);});
   $('#display-whiteboard-dock')?.addEventListener('pointerdown',event=>event.stopPropagation());
@@ -1407,14 +1434,19 @@
   $('#display-whiteboard-background-color')?.addEventListener('input',event=>{const color=event.currentTarget.value;$('#display-whiteboard-background').value='custom';const screen=$('#whiteboard-screen');screen.dataset.background='custom';screen.dataset.backgroundTone=((parseInt(color.slice(1,3),16)*.299+parseInt(color.slice(3,5),16)*.587+parseInt(color.slice(5,7),16)*.114)<145)?'dark':'light';screen.style.setProperty('--whiteboard-custom-background',color);});
   $('#display-whiteboard-background-color')?.addEventListener('change',event=>queueWhiteboardAction('background',{background:'custom',background_color:event.currentTarget.value}));
   $('#display-whiteboard-reset-view')?.addEventListener('click',resetWhiteboardViewport);
-  document.querySelectorAll('[data-brush-tool]').forEach(button=>button.addEventListener('click',()=>{selectBrush(button.dataset.brushTool);void setWhiteboardLocalOwnership(true);}));
+  document.querySelectorAll('[data-brush-tool]').forEach(button=>button.addEventListener('click',()=>{selectBrush(button.dataset.brushTool);void setWhiteboardLocalOwnership(true);closeWhiteboardPopovers();}));
   document.querySelectorAll('[data-brush-color]').forEach(button=>button.addEventListener('click',()=>{$('#display-whiteboard-color').value=button.dataset.brushColor;rememberBrushProperty();}));
   document.querySelectorAll('[data-brush-width]').forEach(button=>button.addEventListener('click',()=>{$('#display-whiteboard-width').value=button.dataset.brushWidth;rememberBrushProperty();}));
-  $('#display-whiteboard-tool')?.addEventListener('change',event=>{const tool=event.currentTarget.value;if(brushProfiles[tool])selectBrush(tool);else updateBrushPanelPreview();if(tool!=='eraser')hideEraserCursor();if(tool==='select')void setWhiteboardLocalOwnership(false);else if(document.body.dataset.displayMode==='whiteboard')void setWhiteboardLocalOwnership(true);});
-  document.querySelectorAll('[data-whiteboard-tool]').forEach(button=>button.addEventListener('click',()=>{const tool=button.dataset.whiteboardTool;const select=$('#display-whiteboard-tool');if(select){select.value=tool;select.dispatchEvent(new Event('change',{bubbles:true}));}for(const item of document.querySelectorAll('[data-whiteboard-tool]'))item.setAttribute('aria-pressed',String(item===button));if(tool==='eraser'){void setWhiteboardLocalOwnership(true);$('#display-eraser-width').value=String(brushProfiles.eraser.width);toggleWhiteboardPopover('display-eraser-panel',button);return;}closeWhiteboardPopovers();}));
+  $('#display-whiteboard-opacity')?.addEventListener('input',rememberBrushProperty);
+  $('#display-whiteboard-tool')?.addEventListener('change',event=>{const tool=event.currentTarget.value;if(brushProfiles[tool]&&tool!=='eraser')selectBrush(tool);else updateBrushPanelPreview();$('#display-brush-panel-toggle')?.setAttribute('aria-pressed',String(['pen','ballpoint','pencil','marker','brush'].includes(tool)));for(const button of document.querySelectorAll('[data-whiteboard-tool]'))button.setAttribute('aria-pressed',String(button.dataset.whiteboardTool===tool));if(tool!=='eraser')hideEraserCursor();if(tool==='select')void setWhiteboardLocalOwnership(false);else if(document.body.dataset.displayMode==='whiteboard')void setWhiteboardLocalOwnership(true);});
+  document.querySelectorAll('[data-whiteboard-tool]').forEach(button=>button.addEventListener('click',()=>{const tool=button.dataset.whiteboardTool,select=$('#display-whiteboard-tool'),current=select?.value;if(tool==='eraser'&&current==='eraser'){toggleWhiteboardPopover('display-eraser-panel',button);return;}if(select){select.value=tool;select.dispatchEvent(new Event('change',{bubbles:true}));}if(tool==='eraser'){void setWhiteboardLocalOwnership(true);$('#display-eraser-width').value=String(brushProfiles.eraser.width);$('#display-whiteboard-width').value=String(brushProfiles.eraser.width);closeWhiteboardPopovers({immediate:true});return;}closeWhiteboardPopovers();}));
   document.querySelectorAll('[data-eraser-width]').forEach(button=>button.addEventListener('click',()=>{$('#display-eraser-width').value=button.dataset.eraserWidth;$('#display-whiteboard-width').value=button.dataset.eraserWidth;rememberBrushProperty();}));
   $('#display-eraser-width')?.addEventListener('input',event=>{$('#display-whiteboard-width').value=event.currentTarget.value;rememberBrushProperty();updateEraserCursorSize();});
   function updateEraserCursorSize(){if(!eraserCursor||eraserCursor.hidden)return;const size=Math.max(20,(Number($('#display-whiteboard-width')?.value)||18)*(whiteboardViewport.scale||1));eraserCursor.style.width=`${size}px`;eraserCursor.style.height=`${size}px`;}
+  // Resolve the saved brush only after the eraser cursor binding exists.  The
+  // initial selectBrush call runs during startup, so calling it above this
+  // point would hit the temporal dead zone and abort display initialization.
+  selectBrush(lastDrawingBrushTool);
   $('#display-eraser-clear-page')?.addEventListener('click',()=>$('#display-whiteboard-clear')?.click());
   $('#display-whiteboard-color')?.addEventListener('input',rememberBrushProperty);$('#display-whiteboard-width')?.addEventListener('input',rememberBrushProperty);
   $('#display-brush-custom-color')?.addEventListener('input',event=>{$('#display-whiteboard-color').value=event.currentTarget.value;rememberBrushProperty();});
@@ -1424,7 +1456,7 @@
     const rect=whiteboardUntransformedRect(whiteboardLiveCanvas);if(rect.width<1||rect.height<1)return;event.preventDefault();whiteboardLiveCanvas.setPointerCapture(event.pointerId);
     const tool=$('#display-whiteboard-tool').value;if(tool==='select')return;
     void setWhiteboardLocalOwnership(true);
-    const stroke=whiteboardStrokeFromBoardPointer(event,rect,tool,$('#display-whiteboard-color').value,Number($('#display-whiteboard-width').value)||4);
+    const profile=brushProfiles[tool]||activeBrushProfile();const stroke=whiteboardStrokeFromBoardPointer(event,rect,tool,$('#display-whiteboard-color').value,Number($('#display-whiteboard-width').value)||4,profile.opacity);
     displayWhiteboardDrawing={pointerId:event.pointerId,stroke};
     if(tool==='eraser'){const board=$('#display-whiteboard-canvas'),context=board?.getContext('2d');if(board&&context)drawWhiteboardStroke(context,stroke,board.width,board.height,board.width/rect.width);updateEraserCursor(event);}
     else if(tool!=='text'){const ctx=whiteboardLiveCanvas.getContext('2d');drawWhiteboardStroke(ctx,stroke,whiteboardLiveCanvas.width,whiteboardLiveCanvas.height,whiteboardLiveCanvas.width/rect.width);}
@@ -1452,17 +1484,16 @@
   annotationCanvas?.addEventListener('pointerup',finishAnnotationPointer);annotationCanvas?.addEventListener('pointercancel',finishAnnotationPointer);annotationCanvas?.addEventListener('lostpointercapture',finishAnnotationPointer);
   window.addEventListener('blur',()=>{if(displayWhiteboardDrawing)finishWhiteboardPointer({pointerId:displayWhiteboardDrawing.pointerId});if(annotationDrawing)finishAnnotationPointer({pointerId:annotationDrawing.pointerId});});
   document.addEventListener('visibilitychange',()=>{if(document.hidden){if(displayWhiteboardDrawing)finishWhiteboardPointer({pointerId:displayWhiteboardDrawing.pointerId});if(annotationDrawing)finishAnnotationPointer({pointerId:annotationDrawing.pointerId});}});
-  $('#display-whiteboard-undo')?.addEventListener('click',()=>void postWhiteboardAction('undo'));
-  $('#display-whiteboard-redo')?.addEventListener('click',()=>void postWhiteboardAction('redo'));
+  $('#display-whiteboard-undo')?.addEventListener('click',()=>{closeWhiteboardPopovers({immediate:true});void postWhiteboardAction('undo');});
+  $('#display-whiteboard-redo')?.addEventListener('click',()=>{closeWhiteboardPopovers({immediate:true});void postWhiteboardAction('redo');});
   $('#display-whiteboard-clear')?.addEventListener('click',async()=>{if(await window.ClassNoteUI.confirm('清空当前白板页？此操作会清除本页笔迹。'))void postWhiteboardAction('clear',{confirm:true});});
-  $('#display-whiteboard-add-page')?.addEventListener('click',()=>void postWhiteboardAction('page_create'));
+  $('#display-whiteboard-add-page')?.addEventListener('click',()=>{closeWhiteboardPopovers({immediate:true});void postWhiteboardAction('page_create');});
   $('#display-whiteboard-duplicate-page')?.addEventListener('click',()=>void postWhiteboardAction('page_duplicate'));
   $('#display-whiteboard-move-page-up')?.addEventListener('click',()=>reorderWhiteboardPage(-1));
   $('#display-whiteboard-move-page-down')?.addEventListener('click',()=>reorderWhiteboardPage(1));
   $('#display-whiteboard-delete-page')?.addEventListener('click',async()=>{const page=activeWhiteboardPage();if(whiteboardDocument.pages.length<2){showLocalFeedback('白板至少保留一页。');return;}if(await window.ClassNoteUI.confirm(`删除“${page.name}”？${page.strokes.length?'此页包含笔迹。':''}`))void postWhiteboardAction('page_delete',{page_id:page.id,confirm:true});});
-  $('#display-whiteboard-page-prev')?.addEventListener('click',()=>pageMove(-1));
-  $('#display-whiteboard-page-next')?.addEventListener('click',()=>pageMove(1));
-  $('#display-whiteboard-page-count')?.addEventListener('click',async()=>{const doc=normalizeClientWhiteboard(whiteboardDocument);const selected=await window.ClassNoteUI.prompt(`输入要打开的页码（1–${doc.pages.length}）：`,String(doc.pages.findIndex(page=>page.id===doc.active_page_id)+1));const page=doc.pages[Number(selected)-1];if(page)void postWhiteboardAction('page_select',{page_id:page.id});});
+  $('#display-whiteboard-page-prev')?.addEventListener('click',()=>{closeWhiteboardPopovers({immediate:true});pageMove(-1);});
+  $('#display-whiteboard-page-next')?.addEventListener('click',()=>{closeWhiteboardPopovers({immediate:true});pageMove(1);});
   $('#display-whiteboard-page-count')?.addEventListener('contextmenu',async event=>{event.preventDefault();const page=activeWhiteboardPage();const name=await window.ClassNoteUI.prompt('页面名称',page.name);if(name?.trim())void postWhiteboardAction('page_rename',{page_id:page.id,name:name.trim()});});
   $('#display-whiteboard-title')?.addEventListener('dblclick',async()=>{const name=await window.ClassNoteUI.prompt('白板名称',whiteboardDocument.name||'课堂白板');if(name?.trim())void postWhiteboardAction('rename',{name:name.trim()});});
   $('#display-whiteboard-background')?.addEventListener('change',event=>queueWhiteboardAction('background',{background:event.currentTarget.value,background_color:$('#display-whiteboard-background-color').value}));

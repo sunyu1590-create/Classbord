@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="/vendor/katex/katex.min.css">
   <link rel="stylesheet" href="/assets/industrial.css?v=__CLASSNOTE_BUILD__">
   <link rel="stylesheet" href="/assets/classnote-interactions.css?v=__CLASSNOTE_BUILD__">
+  <link rel="stylesheet" href="/assets/motion-system.css?v=__CLASSNOTE_BUILD__">
 </head>
 <body class="admin-page" data-theme="dark">
   <main class="admin-bootstrap" id="admin-bootstrap" role="status" aria-live="polite">
@@ -606,7 +607,7 @@
               <details class="help-item"><summary>课堂计时</summary><div class="help-answer"><p>选择倒计时、正向计时、专注时钟或重要日期，配置后开始。剩余时间依据服务端记录的目标时间计算。</p><button class="text-button" data-view="timers">打开课堂计时</button></div></details>
               <details class="help-item"><summary>课程表、临时调课和学习任务</summary><div class="help-answer"><p>固定周课表与指定日期临时调整分别管理，临时安排优先显示。任务可设截止时间和大屏展示状态。</p><button class="text-button" data-view="courses">打开课程表</button></div></details>
               <details class="help-item"><summary>公告与临时通知</summary><div class="help-answer"><p>公告可以设置发布时间和有效期。临时通知用于短时覆盖大屏，结束后按当前恢复规则返回原展示状态。</p><button class="text-button" data-view="announcements">打开公告</button></div></details>
-              <details class="help-item"><summary>媒体、PDF 和电子白板</summary><div class="help-answer"><p>媒体资源通过私有 CloudBase 对象存储保存。白板笔迹按画布比例同步；媒体加载失败时可在资源列表重试。</p><button class="text-button" data-view="media">打开媒体库</button> <button class="text-button" data-view="whiteboard">打开白板</button></div></details>
+              <details class="help-item"><summary>媒体、PDF 和电子白板</summary><div class="help-answer"><p>媒体资源保存在当前部署配置的持久化存储中。白板笔迹按既有画布比例与设备规则处理；媒体加载失败时可在资源列表重试。</p><button class="text-button" data-view="media">打开媒体库</button> <button class="text-button" data-view="whiteboard">打开白板</button></div></details>
               <details class="help-item"><summary>信息布局和自动展示计划</summary><div class="help-answer"><p>布局可以保存后再应用。自动计划在服务端评估，冲突按计划优先级处理；场景预设可批量切换展示配置。</p><button class="text-button" data-view="layouts">打开信息布局</button> <button class="text-button" data-view="plans">打开展示计划</button></div></details>
             </section>
             <section class="help-group"><h3>数据与安全</h3>
@@ -618,13 +619,14 @@
         </section>
 
         <section class="view-panel product-panel" data-panel="changelog" hidden aria-labelledby="changelog-heading">
-          <header class="product-header"><div><h2 id="changelog-heading">更新日志.</h2><p>仅记录此版本已实现的变更</p></div></header>
+          <header class="product-header"><div><h2 id="changelog-heading">ClassNote · 交互体系与全域动效更新</h2><p>版本 2.3.0 · 仅列出本次实际实现内容</p></div></header>
           <article class="release-card"><h3><span>当前版本</span><b data-product-version>__CLASSNOTE_VERSION__</b></h3><time class="product-meta" data-product-build>构建信息读取中</time>
-            <h4>工作台与知识库</h4><ul><li>总览移除重复的“最近使用”区域，保留快捷工具和真实搜索历史。</li><li>知识点列表统一显示日期、发布状态和真实编辑时间，整行可进入内容，菜单操作不会误触打开。</li><li>桌面时钟壁纸库与普通媒体库分开管理，只有明确上传或已经在时钟中使用的旧图片会出现在壁纸库。</li><li>修复旧壁纸登记项在管理端被类型筛选遗漏的问题；备份文件名窄屏截断但仍可查看完整名。</li></ul>
-            <h4>桌面时钟资源</h4><ul><li>壁纸继续存放在私有 CloudBase 对象存储，可单独预览、改名及删除。</li><li>已解码图片按资源 ID 在终端缓存；服务端轮询不会把相同图片当作新内容反复加载。</li><li>备份与恢复包含壁纸库登记信息，并保留既有时钟资源引用。</li></ul>
-            <h4>数据与兼容</h4><ul><li>继续使用 CloudBase PostgreSQL、私有对象存储、现有会话、CSRF 与终端通信机制。</li><li>保留五入口悬浮底栏、历史数据和用户展示配置；移除的“最近使用”仅清理其历史偏好缓存。</li><li>时钟壁纸登记采用兼容迁移，不改变知识点、草稿、媒体队列或其他教学数据。</li></ul>
+            <h4>交互与白板</h4><ul><li>管理端底栏中央改为快捷创建面板，可直接进入知识点、学习任务、课程、媒体、展示计划和课堂计时的现有流程。</li><li>白板首次进入默认使用圆珠笔；从其他工具切回时恢复上次笔型，点按当前画笔或长按打开属性面板。</li><li>画笔透明度与各笔型的颜色、粗细一起保存在当前终端本地；调整后立即更新笔迹。</li><li>白板返回、绘画和页面管理改为三个独立浮动控件组；页码入口可查看缩略图、切换和调整顺序。</li><li>关闭临时属性面板时不再拦截同一个画布按下事件，落笔可与面板收起同时发生。</li></ul>
+            <h4>视觉与动效</h4><ul><li>新增共享动效时长、缓动和 Solid Glass 材质令牌，并应用于底栏、快捷创建层和白板交互控件。</li><li>补充窄屏控件收纳、触控热区、动画中断及减少动态效果适配。</li></ul>
+            <h4>兼容</h4><ul><li>大屏白板仍按既有规则仅在设备本地保存笔迹，不随参数调整上传画布或笔迹数据。</li><li>本次没有新增数据库字段或迁移；页面笔迹和画笔偏好沿用既有本地存储及服务端白板数据结构。</li></ul>
+            <h4>此前版本 2.2.1</h4><ul><li>总览移除重复的“最近使用”区域，保留快捷工具和真实搜索历史。</li><li>知识点列表统一显示日期、发布状态和真实编辑时间，整行可进入内容，菜单操作不会误触打开。</li><li>桌面时钟壁纸库与普通媒体库分开管理，修复旧壁纸登记项筛选遗漏；壁纸可单独预览、改名及删除。</li><li>壁纸按资源 ID 在终端缓存，备份与恢复保留壁纸登记及既有时钟资源引用。</li><li>继续使用 CloudBase PostgreSQL、私有对象存储、现有会话、CSRF 与终端通信机制；壁纸登记采用兼容迁移，不改写教学数据。</li></ul>
           </article>
-          <p class="product-meta">发布日期 <time data-release-date>2026-11-29</time></p>
+          <p class="product-meta">发布日期 <time data-release-date>2026-12-02</time></p>
         </section>
 
         <section class="view-panel product-panel" data-panel="about" hidden aria-labelledby="about-heading">
@@ -677,12 +679,23 @@
     <button class="text-button" id="media-upload-cancel" type="button"><span data-lucide="x"></span>取消上传</button>
   </section>
   <nav class="mobile-dock" aria-label="主导航">
-    <button class="dock-item is-active" data-view="dashboard" type="button" aria-label="总览" title="总览"><span data-lucide="layout-dashboard" aria-hidden="true"></span></button>
-    <button class="dock-item" data-view="library" type="button" aria-label="知识库" title="知识库"><span data-lucide="library-big" aria-hidden="true"></span></button>
-    <button class="dock-item dock-create" data-action="new-entry" type="button" aria-label="新建知识点" title="新建知识点"><span data-lucide="plus" aria-hidden="true"></span></button>
-    <button class="dock-item" data-view="queue" type="button" aria-label="展示" title="展示"><span data-lucide="monitor" aria-hidden="true"></span></button>
-    <button class="dock-item" data-open-more type="button" aria-label="更多" title="更多"><span data-lucide="ellipsis" aria-hidden="true"></span></button>
+    <button class="dock-item is-active" data-view="dashboard" type="button" aria-label="总览" title="总览"><span data-lucide="layout-dashboard" aria-hidden="true"></span><small>总览</small></button>
+    <button class="dock-item" data-view="library" type="button" aria-label="知识库" title="知识库"><span data-lucide="library-big" aria-hidden="true"></span><small>知识库</small></button>
+    <button class="dock-item dock-create" id="dock-quick-create" type="button" aria-label="快捷创建" title="快捷创建" aria-haspopup="dialog" aria-expanded="false" aria-controls="quick-create-panel"><span data-lucide="plus" aria-hidden="true"></span></button>
+    <button class="dock-item" data-view="queue" type="button" aria-label="展示" title="展示"><span data-lucide="monitor" aria-hidden="true"></span><small>展示</small></button>
+    <button class="dock-item" data-open-more type="button" aria-label="更多" title="更多"><span data-lucide="ellipsis" aria-hidden="true"></span><small>更多</small></button>
   </nav>
+  <section class="quick-create-panel" id="quick-create-panel" role="dialog" aria-label="快捷创建" aria-modal="false" hidden>
+    <header><strong>快捷创建</strong><button type="button" class="icon-button" data-close-quick-create aria-label="关闭"><span data-lucide="x"></span></button></header>
+    <div class="quick-create-grid">
+      <button type="button" data-quick-create="entry"><span data-lucide="notebook-pen"></span><span>知识点</span></button>
+      <button type="button" data-quick-create="task"><span data-lucide="list-checks"></span><span>学习任务</span></button>
+      <button type="button" data-quick-create="course"><span data-lucide="calendar-plus"></span><span>课程</span></button>
+      <button type="button" data-quick-create="media"><span data-lucide="upload"></span><span>媒体资源</span></button>
+      <button type="button" data-quick-create="plan"><span data-lucide="calendar-clock"></span><span>展示计划</span></button>
+      <button type="button" data-quick-create="timer"><span data-lucide="timer"></span><span>课堂计时</span></button>
+    </div>
+  </section>
   <aside class="admin-global-floats" id="admin-global-floats" aria-label="全局终端和命令状态">
     <section class="global-command-task" id="global-command-task" hidden aria-live="polite">
       <div class="global-command-main"><span class="global-command-indicator" id="global-command-indicator" aria-hidden="true"></span><button id="global-command-toggle" type="button" aria-expanded="false" aria-controls="global-command-list"><strong id="global-command-summary">正在发送指令…</strong><small id="global-command-count"></small></button><button class="global-command-dismiss" id="global-command-dismiss" type="button" aria-label="关闭失败的命令状态" hidden><span data-lucide="x"></span></button></div>

@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="/assets/classnote-interactions.css?v=__CLASSNOTE_BUILD__">
   <link rel="stylesheet" href="/vendor/katex/katex.min.css">
   <link rel="stylesheet" href="/assets/industrial.css?v=__CLASSNOTE_BUILD__">
+  <link rel="stylesheet" href="/assets/motion-system.css?v=__CLASSNOTE_BUILD__">
 </head>
 <body class="display-page" data-theme="dark" data-display-mode="standard">
   <header class="display-header" id="display-header">
@@ -108,31 +109,34 @@
   </aside>
 
   <section class="whiteboard-screen" id="whiteboard-screen" aria-label="电子白板" data-background="white" hidden>
-    <header class="display-whiteboard-header"><strong id="display-whiteboard-title">课堂白板</strong><span id="display-whiteboard-sync" role="status">本地保存 · 不上传</span></header>
+    <span class="sr-only" id="display-whiteboard-title">课堂白板</span><span class="sr-only" id="display-whiteboard-sync" role="status">本地保存 · 不上传</span>
     <div class="display-whiteboard-stage" id="display-whiteboard-stage">
       <canvas id="display-whiteboard-canvas" aria-label="白板绘制区域"></canvas>
       <canvas id="display-whiteboard-remote-canvas" aria-label="管理端远程笔迹" aria-hidden="true"></canvas>
       <canvas id="display-whiteboard-live-canvas" aria-label="实时笔迹" aria-hidden="true"></canvas>
     </div>
-    <div class="display-whiteboard-dock" id="display-whiteboard-dock">
-      <div class="display-whiteboard-dock-segment" aria-label="页面管理">
-        <button class="display-tool-button display-whiteboard-exit" id="display-whiteboard-exit" type="button" aria-label="返回大屏展示" title="返回大屏展示"><span data-lucide="arrow-left"></span><small>返回大屏</small></button>
-        <button class="display-tool-button" id="display-whiteboard-page-prev" type="button" aria-label="上一页"><span data-lucide="chevron-left"></span></button>
-        <button class="display-whiteboard-page-count" id="display-whiteboard-page-count" type="button" aria-label="选择白板页码">1 / 1</button>
-        <button class="display-tool-button" id="display-whiteboard-page-next" type="button" aria-label="下一页"><span data-lucide="chevron-right"></span></button>
-      </div>
+    <div class="display-whiteboard-return-control">
+      <button class="display-tool-button display-whiteboard-exit" id="display-whiteboard-exit" type="button" aria-label="返回大屏展示" title="返回大屏展示"><span data-lucide="arrow-left"></span><small>返回大屏</small></button>
+    </div>
+    <div class="display-whiteboard-dock" id="display-whiteboard-dock" role="toolbar" aria-label="白板绘画工具">
       <div class="display-whiteboard-dock-segment display-whiteboard-core-tools" aria-label="绘画工具">
         <button class="display-tool-button" type="button" data-whiteboard-tool="select" aria-label="选择工具" title="选择"><span data-lucide="pointer"></span><small>选择</small></button>
-        <button class="display-tool-button" id="display-brush-panel-toggle" type="button" aria-label="画笔设置" title="笔" aria-expanded="false"><span data-lucide="pencil"></span><small>笔</small></button>
+        <button class="display-tool-button" id="display-brush-panel-toggle" type="button" aria-label="画笔" title="画笔" aria-expanded="false"><span data-lucide="pencil"></span><small>笔</small></button>
         <button class="display-tool-button" id="display-eraser-tool" type="button" data-whiteboard-tool="eraser" aria-label="橡皮擦设置" title="橡皮" aria-expanded="false"><span data-lucide="eraser"></span><small>橡皮</small></button>
         <button class="display-tool-button" id="display-whiteboard-undo" type="button" aria-label="撤销"><span data-lucide="rotate-ccw"></span><small>撤销</small></button>
         <button class="display-tool-button" id="display-whiteboard-redo" type="button" aria-label="恢复"><span data-lucide="rotate-cw"></span><small>恢复</small></button>
         <button class="display-tool-button" id="display-whiteboard-page-actions-toggle" type="button" aria-label="更多工具" title="更多" aria-expanded="false"><span data-lucide="ellipsis"></span><small>更多</small></button>
-        <select id="display-whiteboard-tool" class="sr-only" aria-label="当前绘画工具"><option value="select">选择</option><option value="pen">钢笔</option><option value="ballpoint">圆珠笔</option><option value="pencil">铅笔</option><option value="marker">荧光笔</option><option value="brush">毛笔</option><option value="eraser">橡皮擦</option><option value="line">直线</option><option value="arrow">箭头</option><option value="rect">矩形</option><option value="ellipse">圆形</option><option value="ruler">直尺</option><option value="triangle">三角板</option><option value="protractor">量角器</option><option value="compass">圆规</option><option value="axes">坐标轴</option><option value="text">文字</option></select>
+        <select id="display-whiteboard-tool" class="sr-only" aria-label="当前绘画工具"><option value="select">选择</option><option value="pen">钢笔</option><option value="ballpoint" selected>圆珠笔</option><option value="pencil">铅笔</option><option value="marker">荧光笔</option><option value="brush">毛笔</option><option value="eraser">橡皮擦</option><option value="line">直线</option><option value="arrow">箭头</option><option value="rect">矩形</option><option value="ellipse">圆形</option><option value="ruler">直尺</option><option value="triangle">三角板</option><option value="protractor">量角器</option><option value="compass">圆规</option><option value="axes">坐标轴</option><option value="text">文字</option></select>
         <label class="display-whiteboard-color sr-only"><span class="sr-only">笔迹颜色</span><input id="display-whiteboard-color" type="color" value="#202020"></label>
         <label class="display-whiteboard-width sr-only"><span class="sr-only">笔迹粗细</span><input id="display-whiteboard-width" type="range" min="1" max="24" value="4"></label>
         <select id="display-whiteboard-background" class="sr-only" aria-label="白板背景"><option value="white">白纸</option><option value="warm">暖白纸</option><option value="gray">浅灰纸</option><option value="green">深绿黑板</option><option value="graphite">石墨黑</option><option value="blue">深蓝黑板</option><option value="grid">方格纸</option><option value="lined">横线纸</option><option value="dot">点阵纸</option><option value="custom">自定义</option></select>
       </div>
+    </div>
+    <div class="display-whiteboard-pages-control" role="group" aria-label="白板页面">
+      <button class="display-tool-button" id="display-whiteboard-page-prev" type="button" aria-label="上一页"><span data-lucide="chevron-left"></span></button>
+      <button class="display-whiteboard-page-count" id="display-whiteboard-page-count" type="button" aria-label="打开页面缩略图">1 / 1</button>
+      <button class="display-tool-button" id="display-whiteboard-page-next" type="button" aria-label="下一页"><span data-lucide="chevron-right"></span></button>
+      <button class="display-tool-button" id="display-whiteboard-add-page" type="button" aria-label="新建页面" title="新建页面"><span data-lucide="file-plus"></span></button>
     </div>
     <section class="display-whiteboard-page-panel" id="display-whiteboard-page-panel" aria-label="更多白板工具" hidden>
       <strong>白板工具</strong>
@@ -140,11 +144,15 @@
         <button type="button" data-whiteboard-tool="line"><span data-lucide="minus"></span>直线</button><button type="button" data-whiteboard-tool="arrow"><span data-lucide="move-up-right"></span>箭头</button><button type="button" data-whiteboard-tool="rect"><span data-lucide="square"></span>矩形</button><button type="button" data-whiteboard-tool="ellipse"><span data-lucide="circle"></span>圆形</button><button type="button" data-whiteboard-tool="text"><span data-lucide="type"></span>文字</button><button type="button" data-local-tool="tools"><span data-lucide="grid-2x2"></span>课堂工具</button>
       </div>
       <div class="display-whiteboard-extra-tools">
-        <button type="button" id="display-whiteboard-add-page"><span data-lucide="file-plus"></span>新建页</button><button type="button" id="display-whiteboard-duplicate-page"><span data-lucide="copy"></span>复制页</button><button type="button" id="display-whiteboard-move-page-up"><span data-lucide="arrow-up"></span>页面上移</button><button type="button" id="display-whiteboard-move-page-down"><span data-lucide="arrow-down"></span>页面下移</button><button type="button" id="display-whiteboard-delete-page" class="is-danger"><span data-lucide="trash-2"></span>删除页</button><button type="button" id="display-whiteboard-clear" class="is-danger"><span data-lucide="eraser"></span>清空本页</button>
+        <button type="button" id="display-whiteboard-duplicate-page"><span data-lucide="copy"></span>复制页</button><button type="button" id="display-whiteboard-move-page-up"><span data-lucide="arrow-up"></span>页面上移</button><button type="button" id="display-whiteboard-move-page-down"><span data-lucide="arrow-down"></span>页面下移</button><button type="button" id="display-whiteboard-delete-page" class="is-danger"><span data-lucide="trash-2"></span>删除页</button><button type="button" id="display-whiteboard-clear" class="is-danger"><span data-lucide="eraser"></span>清空本页</button>
       </div>
       <div class="display-whiteboard-extra-tools">
         <button type="button" id="display-background-panel-toggle" aria-expanded="false"><span data-lucide="paint-bucket"></span>画布背景</button><button type="button" id="display-whiteboard-reset-view"><span data-lucide="maximize-2"></span>恢复视图</button><button type="button" data-local-tool="fullscreen"><span data-lucide="maximize"></span>全屏</button>
       </div>
+    </section>
+    <section class="display-whiteboard-pages-panel" id="display-whiteboard-pages-panel" aria-label="白板页面缩略图" hidden>
+      <header><strong>白板页面</strong><button type="button" class="display-tool-button" data-close-whiteboard-pages aria-label="关闭页面缩略图"><span data-lucide="x"></span></button></header>
+      <div class="display-whiteboard-page-thumbnails" id="display-whiteboard-page-thumbnails"></div>
     </section>
     <section class="display-background-panel" id="display-background-panel" aria-label="白板背景预设" hidden>
       <div class="display-background-presets" role="group" aria-label="背景样式">
@@ -164,6 +172,7 @@
         <button type="button" data-brush-color="#24262B" aria-label="黑色" style="--swatch:#24262B"></button><button type="button" data-brush-color="#FFFFFF" aria-label="白色" style="--swatch:#FFFFFF"></button><button type="button" data-brush-color="#D76A68" aria-label="红色" style="--swatch:#D76A68"></button><button type="button" data-brush-color="#5E8BC5" aria-label="蓝色" style="--swatch:#5E8BC5"></button><button type="button" data-brush-color="#62A58A" aria-label="绿色" style="--swatch:#62A58A"></button><button type="button" data-brush-color="#E6C354" aria-label="黄色" style="--swatch:#E6C354"></button><button type="button" data-brush-color="#A18BC9" aria-label="紫色" style="--swatch:#A18BC9"></button><button type="button" data-brush-color="#E3A16A" aria-label="橙色" style="--swatch:#E3A16A"></button><label class="display-brush-custom" title="自定义颜色"><span data-lucide="pipette"></span><input id="display-brush-custom-color" data-native-control type="color" value="#D76A68" aria-label="自定义颜色"></label>
       </div>
       <div class="display-brush-widths" role="group" aria-label="笔迹粗细"><button type="button" data-brush-width="2" aria-label="极细"><i style="--line-size:2px"></i></button><button type="button" data-brush-width="4" aria-label="细"><i style="--line-size:4px"></i></button><button type="button" data-brush-width="7" aria-label="标准"><i style="--line-size:7px"></i></button><button type="button" data-brush-width="12" aria-label="粗"><i style="--line-size:12px"></i></button><button type="button" data-brush-width="18" aria-label="极粗"><i style="--line-size:18px"></i></button></div>
+      <label class="display-brush-opacity">透明度<input id="display-whiteboard-opacity" type="range" min="20" max="100" value="100"><output id="display-whiteboard-opacity-value">100%</output></label>
       <div class="display-brush-preview" id="display-brush-preview" aria-hidden="true"></div>
     </section>
     <section class="display-eraser-panel" id="display-eraser-panel" aria-label="橡皮擦属性" hidden>

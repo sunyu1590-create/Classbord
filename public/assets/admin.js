@@ -4471,6 +4471,37 @@
     }
     setView(result.dataset.searchView);
   });
+  const quickCreateTrigger = $('#dock-quick-create');
+  const quickCreatePanel = $('#quick-create-panel');
+  function setQuickCreateOpen(open) {
+    if (!quickCreatePanel || !quickCreateTrigger) return;
+    quickCreatePanel.hidden = !open;
+    quickCreateTrigger.setAttribute('aria-expanded', String(open));
+    if (open) quickCreatePanel.querySelector('[data-quick-create]')?.focus({ preventScroll: true });
+  }
+  quickCreateTrigger?.addEventListener('click', () => setQuickCreateOpen(quickCreatePanel.hidden));
+  quickCreatePanel?.addEventListener('click', event => {
+    if (event.target.closest('[data-close-quick-create]')) { setQuickCreateOpen(false); quickCreateTrigger?.focus({ preventScroll: true }); return; }
+    const action = event.target.closest('[data-quick-create]')?.dataset.quickCreate;
+    if (!action) return;
+    setQuickCreateOpen(false);
+    if (action === 'entry') { openEditor(); return; }
+    const targets = { task: 'tasks', course: 'courses', media: 'media', plan: 'plans', timer: 'timers' };
+    const view = targets[action];
+    if (!view) return;
+    setView(view);
+    requestAnimationFrame(() => {
+      if (action === 'task') $('#task-form input[name="title"]')?.focus({ preventScroll: true });
+      else if (action === 'course') $('#course-add')?.click();
+      else if (action === 'media') $('#media-upload')?.click();
+      else if (action === 'plan') $('#plan-form input[name="name"]')?.focus({ preventScroll: true });
+      else if (action === 'timer') $('#timer-center-form input[name="title"]')?.focus({ preventScroll: true });
+    });
+  });
+  document.addEventListener('pointerdown', event => {
+    if (!quickCreatePanel?.hidden && !quickCreatePanel.contains(event.target) && !quickCreateTrigger?.contains(event.target)) setQuickCreateOpen(false);
+  }, true);
+  document.addEventListener('keydown', event => { if (event.key === 'Escape' && quickCreatePanel && !quickCreatePanel.hidden) setQuickCreateOpen(false); });
   $$('[data-action="new-entry"]').forEach(button => button.addEventListener('click', () => openEditor()));
   $$('[data-action="refresh-dashboard"]').forEach(button => button.addEventListener('click', loadDashboard));
   $$('[data-open-more]').forEach(button => button.addEventListener('click', openMoreSheet));
