@@ -23,7 +23,7 @@
 
 /* Symmetric three-column topbar: the center title stays geometrically centered. */
 .admin-page .app-topbar {
-  display: grid !important;
+  display: grid;
   grid-template-columns: minmax(44px, 1fr) minmax(0, auto) minmax(44px, 1fr);
   align-items: center;
   min-height: 56px;
@@ -78,6 +78,22 @@
 .admin-page .quick-create-grid > button:hover,.admin-page .quick-create-grid > button:focus-visible { outline:0; border-color:var(--line); color:var(--text); background:var(--surface-raised); }
 .admin-page .quick-create-grid > button:active { transform:scale(.97); }
 .admin-page .quick-create-grid .ui-icon { width:20px; height:20px; color:var(--action); }
+
+/* Shared, low-cost feedback for controls that appear throughout the admin.
+   Avoid animating layout properties so dense lists remain stable. */
+.admin-page :where(.button,.icon-button,.text-button,.dock-item,.cn-select-trigger,.cn-temporal-trigger,.cn-color-trigger,.cn-calendar-nav,.cn-calendar-day,.cn-select-option),
+.display-page :where(button,.display-tool-button,.display-quick-action) {
+  transition-property: color,background-color,border-color,box-shadow,opacity,transform;
+  transition-duration: var(--cn-motion-state);
+  transition-timing-function: var(--cn-motion-ease-state);
+}
+.admin-page :where(.button,.icon-button,.text-button,.dock-item,.cn-select-trigger,.cn-temporal-trigger,.cn-color-trigger):active:not(:disabled),
+.display-page :where(button,.display-tool-button,.display-quick-action):active:not(:disabled) { transform: scale(.98); }
+.admin-page :where(input,textarea,select) { transition: border-color var(--cn-motion-state) var(--cn-motion-ease-state),background-color var(--cn-motion-state) var(--cn-motion-ease-state),box-shadow var(--cn-motion-state) var(--cn-motion-ease-state); }
+.admin-page :where(input,textarea,select):focus-visible { outline-offset: 2px; }
+.admin-page .view-panel:not([hidden]) { animation: cn-fade-enter var(--cn-motion-page) var(--cn-motion-ease-in) both; }
+.admin-page :where(.cn-interaction-dialog[open],.cn-select-popover:not([hidden]),.cn-temporal-popover:not([hidden]),.cn-color-popover:not([hidden]),.filter-sheet:not([hidden])) { animation: cn-fade-enter var(--cn-motion-control) var(--cn-motion-ease-in) both; }
+.display-page :where(.display-whiteboard-pages-panel:not([hidden]),.display-whiteboard-page-panel:not([hidden]),.display-brush-panel:not([hidden]),.display-eraser-panel:not([hidden]),.display-background-panel:not([hidden]),.classroom-tools-panel:not([hidden]),.display-image-zoom-controls:not([hidden])) { animation: cn-fade-enter var(--cn-motion-control) var(--cn-motion-ease-in) both; }
 
 /* Shared solid-glass treatment for interactive layers only. */
 .admin-page .global-device-capsule,
@@ -204,10 +220,13 @@
 @media (prefers-reduced-motion: reduce) {
   :root { --cn-motion-micro: 1ms; --cn-motion-state: 1ms; --cn-motion-control: 1ms; --cn-motion-panel: 1ms; --cn-motion-page: 1ms; }
   .admin-page.reduce-motion { --cn-motion-micro: 1ms; --cn-motion-state: 1ms; --cn-motion-control: 1ms; --cn-motion-panel: 1ms; --cn-motion-page: 1ms; }
-  .admin-page .quick-create-panel,.display-page .display-mode-entering { animation: none !important; }
+  .admin-page .quick-create-panel,.admin-page .view-panel,.display-page .display-mode-entering { animation: none !important; }
+  .admin-page :where(button,.button,.icon-button,.text-button,.dock-item,.cn-select-trigger,.cn-temporal-trigger,.cn-color-trigger,.cn-calendar-nav,.cn-calendar-day,.cn-select-option),
+  .display-page :where(button,.display-tool-button,.display-quick-action) { transition: none !important; }
   .display-page .display-whiteboard-dock,.display-page .display-whiteboard-pages-control,.display-page .display-whiteboard-return-control { transition: none !important; }
 }
-.admin-page.reduce-motion *, .display-page.reduce-motion * { scroll-behavior: auto !important; }
+.admin-page.reduce-motion { --cn-motion-micro: 1ms; --cn-motion-state: 1ms; --cn-motion-control: 1ms; --cn-motion-panel: 1ms; --cn-motion-page: 1ms; }
+.admin-page.reduce-motion *, .display-page.reduce-motion * { animation-duration: 1ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; transition-duration: 1ms !important; }
 .admin-page.reduce-motion .quick-create-panel,.display-page.reduce-motion .display-mode-entering { animation: none !important; }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .admin-page .mobile-dock,.admin-page .quick-create-panel,.admin-page .global-device-capsule,.admin-page .global-command-task,
@@ -215,3 +234,4 @@
   .display-page .display-whiteboard-pages-panel,.display-page .display-whiteboard-page-panel,.display-page .display-brush-panel,.display-page .display-eraser-panel,.display-page .display-background-panel { backdrop-filter:none; -webkit-backdrop-filter:none; }
 }
 @keyframes cn-glass-enter { from { opacity:0; transform:translateY(5px) scale(.99); } to { opacity:1; transform:translateY(0) scale(1); } }
+@keyframes cn-fade-enter { from { opacity:0; } to { opacity:1; } }
