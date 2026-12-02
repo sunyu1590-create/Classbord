@@ -4,6 +4,15 @@
 dist
 node_modules
 outputs
+artifacts
+*.tar.gz
+*.sha256
+ARCHITECTURE_REPORT.md
+CLASSNOTE_FULL_AUDIT.md
+FUNCTION_REPORT.md
+UI_REPORT.md
+RELEASE_ACCEPTANCE.md
+DEPLOYMENT_HANDOFF.md
 classnote-site.tar.gz
 .env
 .env.*

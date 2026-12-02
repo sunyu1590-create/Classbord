@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID, createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
@@ -35,7 +36,8 @@ function openDatabase(filename) {
     '0008_display_config_history.sql','0009_multi_class_scoping.sql','0010_device_pairing_and_terminal_history.sql','0011_admin_security_settings.sql',
     '0012_classroom_students.sql','0013_device_pairing_attempt_limits.sql','0014_terminal_interaction_state.sql','0015_desktop_clock_and_announcements.sql',
     '0016_desktop_clock_wallpaper_library.sql','0017_device_display_state.sql','0018_device_display_history_scope.sql','0019_course_templates.sql','0020_media_workspace.sql',
-    '0021_knowledge_management_and_runtime.sql'
+    '0021_knowledge_management_and_runtime.sql','0022_admin_login_rate_limits.sql','0023_announcement_lifecycle.sql',
+    '0024_learning_task_priority.sql','0025_learning_task_archive.sql','0026_learning_task_recurrence.sql'
   ];
   const byName = new Map(names.map((name, index) => [name, migrations[index]]));
   for (const name of names) {
@@ -62,9 +64,43 @@ class LocalStatement {
 }
 
 const openedDatabases = new Set();
+const classDatabaseAdapters = new Map();
+const requestDatabaseLeases = new AsyncLocalStorage();
+const MAX_CLASS_DATABASE_HANDLES = 32;
+
+function evictIdleClassDatabases() {
+  if (classDatabaseAdapters.size <= MAX_CLASS_DATABASE_HANDLES) return;
+  const idle = [...classDatabaseAdapters.entries()]
+    .filter(([, adapter]) => adapter.activeRequests === 0)
+    .sort((left, right) => left[1].lastUsedAt - right[1].lastUsedAt);
+  while (classDatabaseAdapters.size > MAX_CLASS_DATABASE_HANDLES && idle.length) {
+    const [classId, adapter] = idle.shift();
+    classDatabaseAdapters.delete(classId);
+    openedDatabases.delete(adapter.database);
+    try { adapter.database.close(); } catch (cause) { console.error('ClassNote class database close failed', cause?.message || cause); }
+  }
+}
+
+async function withDatabaseRequest(callback) {
+  const leases = new Set();
+  return requestDatabaseLeases.run(leases, async () => {
+    try { return await callback(); }
+    finally {
+      for (const adapter of leases) {
+        adapter.activeRequests = Math.max(0, adapter.activeRequests - 1);
+        adapter.lastUsedAt = Date.now();
+      }
+      evictIdleClassDatabases();
+    }
+  });
+}
+
 function makeAdapter(database, classAware = false) {
   openedDatabases.add(database);
   const adapter = {
+    database,
+    activeRequests: 0,
+    lastUsedAt: Date.now(),
     prepare(sql) { return new LocalStatement(database, sql); },
     async batch(statements) {
       const transaction = database.transaction(() => statements.map(statement => statement.run()));
@@ -72,15 +108,23 @@ function makeAdapter(database, classAware = false) {
     }
   };
   if (classAware) {
-    const classAdapters = new Map([['default', adapter]]);
     adapter.forClass = classId => {
       if (typeof classId !== 'string' || !/^[A-Za-z0-9_-]{3,80}$/.test(classId)) throw new Error('Class scope is invalid.');
       if (classId === 'default') return adapter;
-      if (!classAdapters.has(classId)) {
+      let scoped = classDatabaseAdapters.get(classId);
+      if (!scoped) {
         const key = createHash('sha256').update(classId).digest('hex');
-        classAdapters.set(classId, makeAdapter(openDatabase(path.join(databasesDir, `${key}.sqlite`))));
+        scoped = makeAdapter(openDatabase(path.join(databasesDir, `${key}.sqlite`)));
+        classDatabaseAdapters.set(classId, scoped);
       }
-      return classAdapters.get(classId);
+      scoped.lastUsedAt = Date.now();
+      const leases = requestDatabaseLeases.getStore();
+      if (leases && !leases.has(scoped)) {
+        scoped.activeRequests++;
+        leases.add(scoped);
+      }
+      evictIdleClassDatabases();
+      return scoped;
     };
   }
   return adapter;
@@ -183,6 +227,17 @@ async function runtimeDiagnostics() {
 
 const env = {
   DB,
+  DATABASE_CAPABILITIES: {
+    dialect: 'sqlite',
+    label: '腾讯云 CVM · SQLite · 本地对象存储',
+    async getMetrics() {
+      const files = await Promise.all([databasePath, `${databasePath}-wal`, `${databasePath}-shm`].map(async filename => {
+        try { return { filename: path.basename(filename), size_bytes: (await stat(filename)).size }; }
+        catch (cause) { if (cause?.code === 'ENOENT') return { filename: path.basename(filename), size_bytes: 0 }; throw cause; }
+      }));
+      return { size_bytes: files.reduce((sum, file) => sum + file.size_bytes, 0), files };
+    }
+  },
   BUCKET: new LocalPrivateBucket(),
   SESSION_SECRET: sessionSecret,
   ADMIN_PASSWORD_HASH: process.env.ADMIN_PASSWORD_HASH || '',
@@ -209,11 +264,11 @@ async function runScheduleTick() {
     }
     const keys = new Set(due.map(item => item.key));
     for (const key of lastScheduledRuns) if (!keys.has(key)) lastScheduledRuns.delete(key);
-    const publishSucceeded = await worker.scheduled({ cron: '' }, env);
+    const publishSucceeded = await withDatabaseRequest(() => worker.scheduled({ cron: '' }, env));
     if (!publishSucceeded) return;
     for (const item of due) {
       if (lastScheduledRuns.has(item.key)) continue;
-      await worker.scheduled({ cron: item.cron }, env);
+      await withDatabaseRequest(() => worker.scheduled({ cron: item.cron }, env));
       lastScheduledRuns.add(item.key);
     }
   })().catch(cause => console.error('ClassNote CVM scheduler failed', cause?.stack || cause)).finally(() => { scheduleTickPromise = null; });
@@ -245,7 +300,7 @@ const server = createServer(async (incoming, outgoing) => {
       headers,
       ...(incoming.method === 'GET' || incoming.method === 'HEAD' ? {} : { body: incoming, duplex: 'half' })
     });
-    const response = await worker.fetch(request, env);
+    const response = await withDatabaseRequest(() => worker.fetch(request, env));
     outgoing.writeHead(response.status, Object.fromEntries(response.headers.entries()));
     if (!response.body || incoming.method === 'HEAD') { outgoing.end(); return; }
     const body = Readable.fromWeb(response.body);

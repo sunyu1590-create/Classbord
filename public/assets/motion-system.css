@@ -1,25 +1,6 @@
 /* ClassNote shared motion and Solid Glass tokens. Keep content surfaces opaque;
    glass is reserved for interactive controls and floating layers. */
-:root {
-  --cn-motion-ease-in: cubic-bezier(.22, 1, .36, 1);
-  --cn-motion-ease-out: cubic-bezier(.4, 0, 1, 1);
-  --cn-motion-ease-state: cubic-bezier(.4, 0, .2, 1);
-  --cn-motion-micro: 120ms;
-  --cn-motion-state: 160ms;
-  --cn-motion-control: 210ms;
-  --cn-motion-panel: 260ms;
-  --cn-motion-page: 300ms;
-  --cn-glass-blur: 10px;
-  --cn-glass-light: rgba(252, 252, 253, .95);
-  --cn-glass-dark: rgba(29, 30, 33, .94);
-  --cn-glass-line-light: rgba(34, 38, 46, .12);
-  --cn-glass-line-dark: rgba(255, 255, 255, .13);
-  --cn-glass-shadow: 0 8px 26px rgba(12, 15, 22, .16);
-  --cn-glass-surface: var(--cn-glass-dark);
-  --cn-glass-line: var(--cn-glass-line-dark);
-}
-.admin-page[data-theme="light"] { --cn-glass-surface: var(--cn-glass-light); --cn-glass-line: var(--cn-glass-line-light); }
-.admin-page[data-theme="dark"] { --cn-glass-surface: var(--cn-glass-dark); --cn-glass-line: var(--cn-glass-line-dark); }
+/* Tokens live in design-tokens.css; this file only defines shared behavior. */
 
 /* Symmetric three-column topbar: the center title stays geometrically centered. */
 .admin-page .app-topbar {
@@ -91,12 +72,24 @@
 .admin-page :where(input,textarea,select):focus-visible { outline-offset: 2px; }
 .admin-page .view-panel:not([hidden]) { animation: cn-fade-enter var(--cn-motion-page) var(--cn-motion-ease-in) both; }
 .admin-page :where(.cn-interaction-dialog[open],.cn-select-popover:not([hidden]),.cn-temporal-popover:not([hidden]),.cn-color-popover:not([hidden]),.filter-sheet:not([hidden])) { animation: cn-fade-enter var(--cn-motion-control) var(--cn-motion-ease-in) both; }
-.display-page :where(.display-whiteboard-pages-panel:not([hidden]),.display-whiteboard-page-panel:not([hidden]),.display-brush-panel:not([hidden]),.display-eraser-panel:not([hidden]),.display-background-panel:not([hidden]),.classroom-tools-panel:not([hidden]),.display-image-zoom-controls:not([hidden])) { animation: cn-fade-enter var(--cn-motion-control) var(--cn-motion-ease-in) both; }
+.admin-page :where(.display-target-popover:not([hidden]),.global-device-panel:not([hidden]),.class-switch-sheet:not([hidden]),.class-copy-dialog[open],.course-detail-dialog[open],.whiteboard-more-panel:not([hidden])) { animation: cn-glass-enter var(--cn-motion-control) var(--cn-motion-ease-in) both; }
+.admin-page .onboarding-panel:not([hidden]) > .onboarding-card { animation: cn-glass-enter var(--cn-motion-panel) var(--cn-motion-ease-in) both; }
+.admin-page .filter-popover[open] > .filter-sheet { animation: cn-glass-enter var(--cn-motion-control) var(--cn-motion-ease-in) both; }
+.display-page :where(.display-whiteboard-pages-panel:not([hidden]),.display-whiteboard-page-panel:not([hidden]),.display-brush-panel:not([hidden]),.display-eraser-panel:not([hidden]),.display-background-panel:not([hidden]),.display-image-zoom-controls:not([hidden]),.display-local-library:not([hidden]),.display-annotation-toolbar:not([hidden]),.display-connection:not([hidden]),.display-local-feedback:not([hidden])) { animation: cn-glass-enter var(--cn-motion-control) var(--cn-motion-ease-in) both; }
+.display-page .classroom-local-toolbar { transition: opacity var(--cn-motion-state) var(--cn-motion-ease-state), transform var(--cn-motion-control) var(--cn-motion-ease-in); }
+.display-page .classroom-tools-panel:not([hidden]) { animation: cn-glass-enter var(--cn-motion-control) var(--cn-motion-ease-in) both; }
 
 /* Shared solid-glass treatment for interactive layers only. */
 .admin-page .global-device-capsule,
 .admin-page .global-command-task,
 .admin-page .filter-sheet,
+.admin-page .display-target-popover,
+.admin-page .global-device-panel,
+.admin-page .class-switch-sheet,
+.admin-page .class-copy-dialog,
+.admin-page .course-detail-dialog,
+.admin-page .onboarding-card,
+.admin-page .whiteboard-more-panel,
 .admin-page .cn-interaction-dialog,
 .admin-page .cn-select-popover,
 .admin-page .cn-temporal-popover,
@@ -108,9 +101,23 @@
   backdrop-filter: blur(var(--cn-glass-blur));
   -webkit-backdrop-filter: blur(var(--cn-glass-blur));
 }
+.display-page .classroom-local-toolbar,
+.display-page .classroom-tools-panel,
+.display-page .display-local-library,
+.display-page .display-image-zoom-controls,
+.display-page .display-annotation-toolbar,
+.display-page .display-connection,
+.display-page .display-local-feedback,
+.display-page .media-controls {
+  border-color: var(--cn-glass-line);
+  background-color: var(--cn-glass-surface);
+  box-shadow: var(--cn-glass-shadow);
+  backdrop-filter: blur(var(--cn-glass-blur));
+  -webkit-backdrop-filter: blur(var(--cn-glass-blur));
+}
 
 /* Whiteboard becomes a full-viewport canvas with independent control groups. */
-.display-page { --cn-board-glass: rgba(252, 252, 253, .95); --cn-board-glass-line: rgba(34, 38, 46, .14); --cn-board-glass-blur: 10px; }
+.display-page { --cn-board-glass: var(--cn-glass-light); --cn-board-glass-line: var(--cn-glass-line-light); --cn-board-glass-blur: var(--cn-glass-blur); }
 .display-page .whiteboard-screen { overflow: hidden; }
 .display-page .display-whiteboard-header { display: none !important; }
 .display-page .display-whiteboard-stage { inset: 0; top: 0; left: 0; width: 100%; height: 100%; max-height: none; aspect-ratio: auto; transform: none; }
@@ -150,6 +157,7 @@
   background: var(--cn-board-glass); box-shadow: var(--cn-glass-shadow);
   backdrop-filter: blur(var(--cn-board-glass-blur)); -webkit-backdrop-filter: blur(var(--cn-board-glass-blur));
 }
+.display-page .classroom-tools-panel { border-radius: 14px; color: var(--ink); }
 .display-page .display-whiteboard-pages-panel { position: fixed; z-index: 44; left: auto; right: max(14px,env(safe-area-inset-right)); bottom: calc(74px + env(safe-area-inset-bottom)); display: grid; gap: 9px; width: min(390px,calc(100vw - 28px)); max-height: min(62dvh,520px); overflow: hidden; padding: 11px; }
 .display-page .display-whiteboard-pages-panel[hidden] { display: none !important; }
 .display-page .display-whiteboard-pages-panel > header { display:flex; min-height:40px; align-items:center; justify-content:space-between; padding:0 1px 7px; border-bottom:1px solid #24262b20; font-size:14px; }
@@ -214,20 +222,14 @@
   .display-page .display-whiteboard-pages-control #display-whiteboard-add-page { width: 40px; flex-basis: 40px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  :root { --cn-motion-micro: 1ms; --cn-motion-state: 1ms; --cn-motion-control: 1ms; --cn-motion-panel: 1ms; --cn-motion-page: 1ms; }
-  .admin-page.reduce-motion { --cn-motion-micro: 1ms; --cn-motion-state: 1ms; --cn-motion-control: 1ms; --cn-motion-panel: 1ms; --cn-motion-page: 1ms; }
+  .admin-page *, .display-page * { animation-duration: 1ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; transition-duration: 1ms !important; }
   .admin-page .quick-create-panel,.admin-page .view-panel,.display-page .display-mode-entering { animation: none !important; }
   .admin-page :where(button,.button,.icon-button,.text-button,.dock-item,.cn-select-trigger,.cn-temporal-trigger,.cn-color-trigger,.cn-calendar-nav,.cn-calendar-day,.cn-select-option),
   .display-page :where(button,.display-tool-button,.display-quick-action) { transition: none !important; }
   .display-page .display-whiteboard-dock,.display-page .display-whiteboard-pages-control,.display-page .display-whiteboard-return-control { transition: none !important; }
 }
-.admin-page.reduce-motion { --cn-motion-micro: 1ms; --cn-motion-state: 1ms; --cn-motion-control: 1ms; --cn-motion-panel: 1ms; --cn-motion-page: 1ms; }
+.admin-page.reduce-motion,.display-page.reduce-motion { --cn-motion-micro: 1ms; --cn-motion-state: 1ms; --cn-motion-control: 1ms; --cn-motion-panel: 1ms; --cn-motion-page: 1ms; --cn-motion-display: 1ms; --cn-motion-media: 1ms; }
 .admin-page.reduce-motion *, .display-page.reduce-motion * { animation-duration: 1ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; transition-duration: 1ms !important; }
 .admin-page.reduce-motion .quick-create-panel,.display-page.reduce-motion .display-mode-entering { animation: none !important; }
-@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .admin-page .mobile-dock,.admin-page .quick-create-panel,.admin-page .global-device-capsule,.admin-page .global-command-task,
-  .display-page .display-whiteboard-return-control,.display-page .display-whiteboard-dock,.display-page .display-whiteboard-pages-control,
-  .display-page .display-whiteboard-pages-panel,.display-page .display-whiteboard-page-panel,.display-page .display-brush-panel,.display-page .display-eraser-panel,.display-page .display-background-panel { backdrop-filter:none; -webkit-backdrop-filter:none; }
-}
 @keyframes cn-glass-enter { from { opacity:0; transform:translateY(5px) scale(.99); } to { opacity:1; transform:translateY(0) scale(1); } }
 @keyframes cn-fade-enter { from { opacity:0; } to { opacity:1; } }

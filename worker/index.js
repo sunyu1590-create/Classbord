@@ -200,9 +200,95 @@ async function run(db, sql, ...values) {
   return db.prepare(sql).bind(...values).run();
 }
 
+async function readDatabaseMetrics(db, env) {
+  const provider = env.DATABASE_CAPABILITIES;
+  if (!provider || typeof provider.getMetrics !== 'function') {
+    return { status: 'unavailable', dialect: provider?.dialect || db?.dialect || 'unknown', reason: '数据库适配器未提供存储统计能力。' };
+  }
+  try {
+    const metrics = await provider.getMetrics(db);
+    if (!metrics || !Number.isFinite(Number(metrics.size_bytes)) || Number(metrics.size_bytes) < 0) {
+      return { status: 'unavailable', dialect: provider.dialect || 'unknown', reason: '数据库适配器未返回有效大小。' };
+    }
+    return { status: 'available', dialect: provider.dialect || metrics.dialect || 'unknown', ...metrics, size_bytes: Number(metrics.size_bytes) };
+  } catch (cause) {
+    console.error('ClassNote database metrics unavailable', String(cause?.message || cause));
+    return { status: 'unavailable', dialect: provider.dialect || 'unknown', reason: '数据库大小暂时不可用。' };
+  }
+}
+
 async function logAction(db, action, target = null, details = {}) {
   await run(db, 'INSERT INTO system_logs(action,target,details,created_at) VALUES(?,?,?,?)', action,
     target == null ? null : String(target), JSON.stringify(details), timestamp());
+}
+
+async function transitionTask(db, id, action) {
+  const row = await first(db, 'SELECT id,class_id,title,content,due_date,status,show_on_display,priority,pinned,repeat_rule,recurrence_series_id,subject_id,archived_at,deleted_at FROM learning_tasks WHERE id=?', id);
+  if (!row) return { id, success: false, error: '任务不存在。' };
+  const now = timestamp();
+  let sql = '';
+  let values = [];
+  const followUpStatements = [];
+  switch (action) {
+    case 'complete':
+    case 'reopen': {
+      if (row.deleted_at || row.archived_at) return { id, title: row.title, success: false, error: '只能在当前任务列表中更改完成状态。' };
+      const status = action === 'complete' ? 'done' : 'open';
+      if (row.status === status) return { id, title: row.title, success: true, changed: false };
+      sql = 'UPDATE learning_tasks SET status=?,updated_at=? WHERE id=? AND deleted_at=\'\' AND archived_at=\'\'';
+      values = [status, now, id];
+      if (action === 'complete' && row.repeat_rule && row.repeat_rule !== 'none' && !row.recurrence_series_id) {
+        return { id, title: row.title, success: false, error: '重复任务缺少周期标识，请先编辑并重新保存。' };
+      }
+      if (action === 'complete' && row.repeat_rule && row.repeat_rule !== 'none') {
+        const nextDueDate = nextTaskDueDate(row.repeat_rule, row.due_date);
+        if (!nextDueDate) return { id, title: row.title, success: false, error: '重复任务的截止日期无效，无法生成下一周期。' };
+        followUpStatements.push(db.prepare(`INSERT INTO learning_tasks(class_id,title,content,due_date,status,show_on_display,priority,pinned,repeat_rule,recurrence_series_id,subject_id,created_at,updated_at)
+          VALUES(?,?,?,?,'open',?,?,?,?,?,?,?,?) ON CONFLICT(class_id,recurrence_series_id,due_date) DO NOTHING`)
+          .bind(row.class_id, row.title, row.content || '', nextDueDate, Number(row.show_on_display) ? 1 : 0,
+            ['normal','high','urgent'].includes(row.priority) ? row.priority : 'normal', Number(row.pinned) ? 1 : 0,
+            row.repeat_rule, row.recurrence_series_id, row.subject_id || '', now, now));
+      }
+      break;
+    }
+    case 'archive':
+      if (row.deleted_at) return { id, title: row.title, success: false, error: '回收站中的任务不能直接归档。' };
+      if (row.archived_at) return { id, title: row.title, success: true, changed: false };
+      sql = 'UPDATE learning_tasks SET archived_at=?,updated_at=? WHERE id=? AND deleted_at=\'\' AND archived_at=\'\'';
+      values = [now, now, id];
+      break;
+    case 'unarchive':
+      if (row.deleted_at || !row.archived_at) return { id, title: row.title, success: false, error: '任务已不在归档列表中。' };
+      sql = 'UPDATE learning_tasks SET archived_at=\'\',updated_at=? WHERE id=? AND deleted_at=\'\' AND archived_at<>\'\'';
+      values = [now, id];
+      break;
+    case 'trash':
+      if (row.deleted_at) return { id, title: row.title, success: true, changed: false };
+      sql = 'UPDATE learning_tasks SET deleted_at=?,updated_at=? WHERE id=? AND deleted_at=\'\'';
+      values = [now, now, id];
+      break;
+    case 'restore':
+      if (!row.deleted_at) return { id, title: row.title, success: false, error: '任务不在回收站中。' };
+      sql = 'UPDATE learning_tasks SET deleted_at=\'\',updated_at=? WHERE id=? AND deleted_at<>\'\'';
+      values = [now, id];
+      break;
+    case 'permanent':
+      if (!row.deleted_at) return { id, title: row.title, success: false, error: '永久删除仅适用于回收站中的任务。' };
+      sql = 'DELETE FROM learning_tasks WHERE id=? AND deleted_at<>\'\'';
+      values = [id];
+      break;
+    default:
+      return { id, title: row.title, success: false, error: '任务操作类型无效。' };
+  }
+  const audit = db.prepare('INSERT INTO system_logs(action,target,details,created_at) VALUES(?,?,?,?)')
+    .bind(`task.${action}`, String(id), JSON.stringify({ title: row.title }), now);
+  try {
+    await db.batch([db.prepare(sql).bind(...values), ...followUpStatements, audit]);
+    return { id, title: row.title, success: true, changed: true };
+  } catch (cause) {
+    console.error(`ClassNote task transition failed (${action}, ${id})`, String(cause?.message || cause));
+    return { id, title: row.title, success: false, error: '保存失败，请重试。' };
+  }
 }
 
 async function readSession(request, db, env) {
@@ -215,7 +301,7 @@ async function readSession(request, db, env) {
   let expected;
   try { expected = await signature(sid, requireSecret(env)); } catch { return null; }
   if (!safeEqual(supplied, expected)) return null;
-  const session = await first(db, 'SELECT sid,csrf_token,expires_at,active_class_id FROM admin_sessions WHERE sid=?', sid);
+  const session = await first(db, 'SELECT sid,csrf_token,expires_at,active_class_id,password_authenticated FROM admin_sessions WHERE sid=?', sid);
   if (!session || session.expires_at <= timestamp()) {
     if (session) await run(db, 'DELETE FROM admin_sessions WHERE sid=?', sid);
     return null;
@@ -224,9 +310,16 @@ async function readSession(request, db, env) {
 }
 
 function isAuthenticatedSession(session) {
-  // Only issueAdminSession creates this namespace, and the cookie is signed with
-  // the server secret. Existing anonymous sessions from older releases fail closed.
-  return Boolean(session?.sid && session.sid.startsWith('admin_'));
+  // Old releases could mint a signed admin cookie while login was disabled.
+  // Only sessions explicitly issued after password verification are accepted.
+  return Boolean(session?.sid && session.sid.startsWith('admin_') && Number(session.password_authenticated) === 1);
+}
+
+function isAdministratorAuthenticationRequired() {
+  // Authentication is a server policy, not a user-editable presentation flag.
+  // Local previews also use a generated password, so anonymous access is not
+  // needed for development or first-run initialization.
+  return true;
 }
 
 async function verifyAdminPassword(password, configured, env) {
@@ -250,10 +343,48 @@ async function hashAdminPassword(password, env) {
   return `pbkdf2-sha256$${iterations}$${encodeBase64Url(salt)}$${encodeBase64Url(new Uint8Array(bits))}`;
 }
 
+async function adminLoginRateKey(request, env) {
+  const forwarded = request.headers.get('x-real-ip') || request.headers.get('cf-connecting-ip') || request.headers.get('x-forwarded-for')?.split(',')[0];
+  const source = String(forwarded || `agent:${request.headers.get('user-agent') || 'unknown'}`).trim().slice(0, 256);
+  return signature(`classnote-admin-login:${source}`, requireSecret(env));
+}
+
+async function assertAdminLoginAllowed(db, request, env) {
+  const key = await adminLoginRateKey(request, env);
+  const now = timestamp();
+  const row = await first(db, 'SELECT blocked_until FROM admin_login_attempt_limits WHERE source_key=?', key);
+  const blockedUntil = Date.parse(row?.blocked_until || '');
+  if (Number.isFinite(blockedUntil) && blockedUntil > Date.now()) {
+    const retryAfter = Math.max(1, Math.ceil((blockedUntil - Date.now()) / 1000));
+    error(429, '登录尝试过于频繁，请稍后重试。', { retry_after_seconds: retryAfter });
+  }
+  await run(db, 'DELETE FROM admin_login_attempt_limits WHERE updated_at<?', new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString());
+  return { key, now };
+}
+
+async function recordAdminLoginFailure(db, key, now) {
+  const windowStart = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+  const blockedUntil = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  await run(db, `INSERT INTO admin_login_attempt_limits(source_key,window_started_at,attempts,blocked_until,updated_at)
+    VALUES(?,?,1,'',?) ON CONFLICT(source_key) DO UPDATE SET
+      attempts=CASE WHEN admin_login_attempt_limits.window_started_at<=? THEN 1 ELSE admin_login_attempt_limits.attempts+1 END,
+      window_started_at=CASE WHEN admin_login_attempt_limits.window_started_at<=? THEN excluded.window_started_at ELSE admin_login_attempt_limits.window_started_at END,
+      blocked_until=CASE WHEN admin_login_attempt_limits.window_started_at<=? THEN ''
+        WHEN admin_login_attempt_limits.attempts+1>=6 THEN ? ELSE admin_login_attempt_limits.blocked_until END,
+      updated_at=excluded.updated_at`, key, now, now, windowStart, windowStart, windowStart, blockedUntil);
+}
+
+async function clearAdminLoginFailures(db, key) {
+  await run(db, 'DELETE FROM admin_login_attempt_limits WHERE source_key=?', key);
+}
+
 async function readAdminSecuritySettings(db, env) {
   const row = await first(db, 'SELECT login_enabled,password_hash,updated_at FROM admin_security_settings WHERE id=1');
   return {
-    login_enabled: Number(row?.login_enabled ?? 1) !== 0,
+    // The database flag is retained for backward compatibility, but cannot
+    // disable authentication on a remotely reachable deployment.
+    login_enabled: true,
+    configured_login_enabled: Number(row?.login_enabled ?? 1) !== 0,
     has_password: Boolean(row?.password_hash || env.ADMIN_PASSWORD_HASH),
     password_hash: row?.password_hash || env.ADMIN_PASSWORD_HASH || '',
     stored_password_hash: row?.password_hash || '',
@@ -267,7 +398,7 @@ async function issueAdminSession(db, env) {
   const csrf = randomToken();
   const created = timestamp();
   const expires = new Date(Date.now() + SESSION_TTL * 1000).toISOString();
-  await run(db, 'INSERT INTO admin_sessions(sid,csrf_token,expires_at,created_at,active_class_id) VALUES(?,?,?,?,?)', sid, csrf, expires, created, 'default');
+  await run(db, 'INSERT INTO admin_sessions(sid,csrf_token,expires_at,created_at,active_class_id,password_authenticated) VALUES(?,?,?,?,?,1)', sid, csrf, expires, created, 'default');
   const signed = `${sid}.${await signature(sid, secret)}`;
   const cookie = `${SESSION_COOKIE}=${encodeURIComponent(signed)}; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=${SESSION_TTL}`;
   return { session: { sid, csrf_token: csrf, expires_at: expires }, cookie };
@@ -528,18 +659,42 @@ function validateCourse(input) {
   if (typeof notes !== 'string' || notes.length > 1000) error(400, '课程备注不能超过 1000 个字符。');
   return { weekday, title: title.trim(), start_time: start, end_time: end, notes };
 }
-function validateTask(input) {
+function validateTask(input, current = null) {
   const title = input?.title;
   const content = input?.content ?? '';
   const dueDate = input?.due_date ?? '';
   const status = input?.status ?? 'open';
-  const show = input?.show_on_display ?? false;
+  const show = input?.show_on_display ?? Boolean(current?.show_on_display);
+  const priority = input?.priority ?? current?.priority ?? 'normal';
+  const pinnedInput = input?.pinned ?? Boolean(current?.pinned);
+  const repeatRule = input?.repeat_rule ?? current?.repeat_rule ?? 'none';
+  const subjectId = normalizeKnowledgeId(input?.subject_id ?? current?.subject_id ?? '', '学科');
+  const pinned = pinnedInput === true || pinnedInput === 1;
   if (typeof title !== 'string' || !title.trim() || title.trim().length > MAX_TITLE) error(400, '任务标题为必填项，最多 300 个字符。');
   if (typeof content !== 'string' || content.length > MAX_CONTENT) error(400, '任务内容不能超过 100000 个字符。');
   if (dueDate !== '' && !isValidDate(dueDate)) error(400, '截止日期必须是有效的 YYYY-MM-DD。');
   if (!['open', 'done'].includes(status)) error(400, '任务状态无效。');
   if (typeof show !== 'boolean') error(400, '大屏显示选项无效。');
-  return { title: title.trim(), content, due_date: dueDate, status, show_on_display: show ? 1 : 0 };
+  if (!['normal', 'high', 'urgent'].includes(priority)) error(400, '任务优先级无效。');
+  if (pinnedInput !== true && pinnedInput !== false && pinnedInput !== 0 && pinnedInput !== 1) error(400, '任务置顶选项无效。');
+  if (!['none','daily','weekdays','weekly'].includes(repeatRule)) error(400, '任务重复规则无效。');
+  if (repeatRule !== 'none' && !dueDate) error(400, '重复任务必须设置截止日期。');
+  if (current?.status === 'done' && input?.repeat_rule != null && repeatRule !== (current.repeat_rule || 'none')) {
+    error(409, '已完成任务的下一周期已独立生成；请编辑当前未完成的周期来调整重复规则。');
+  }
+  const recurrenceSeriesId = repeatRule === 'none' ? null : current?.recurrence_series_id || randomHex(16);
+  return { title: title.trim(), content, due_date: dueDate, status, show_on_display: show ? 1 : 0, priority, pinned: pinned ? 1 : 0, repeat_rule: repeatRule, recurrence_series_id: recurrenceSeriesId, subject_id: subjectId };
+}
+function nextTaskDueDate(rule, dueDate) {
+  if (!['daily','weekdays','weekly'].includes(rule) || !isValidDate(dueDate)) return '';
+  const [year, month, day] = dueDate.split('-').map(Number);
+  const next = new Date(Date.UTC(year, month - 1, day));
+  if (rule === 'weekly') next.setUTCDate(next.getUTCDate() + 7);
+  else {
+    next.setUTCDate(next.getUTCDate() + 1);
+    if (rule === 'weekdays') while (next.getUTCDay() === 0 || next.getUTCDay() === 6) next.setUTCDate(next.getUTCDate() + 1);
+  }
+  return next.toISOString().slice(0, 10);
 }
 function validateAnnouncement(input) {
   const title = input?.title ?? '';
@@ -562,24 +717,37 @@ function validateAnnouncement(input) {
   return { title: title.trim(), content, scheduled_at: scheduledAt, expires_at: expiresAt, pinned: pinned ? 1 : 0, display_duration_seconds: Number(displayDuration), reminder_enabled: reminderEnabled ? 1 : 0, reminder_duration_seconds: Number(reminderDuration) };
 }
 
-async function activeAnnouncement(db) {
+async function processAnnouncementSchedule(db) {
   const now = timestamp();
-  await run(db, `UPDATE classroom_announcements SET status='published',published_at=CASE WHEN published_at='' THEN ? ELSE published_at END,updated_at=?
-    WHERE status='scheduled' AND scheduled_at<>'' AND scheduled_at<=?`, now, now, now);
-  await run(db, "UPDATE classroom_announcements SET status='expired',updated_at=? WHERE status='published' AND expires_at<>'' AND expires_at<=?", now, now);
-  const active = await all(db, `SELECT id,title,content,published_at,expires_at,updated_at,pinned,display_duration_seconds,reminder_enabled,reminder_duration_seconds FROM classroom_announcements
-    WHERE status='published' AND (scheduled_at='' OR scheduled_at<=?) AND (expires_at='' OR expires_at>?)
-    ORDER BY pinned DESC,published_at DESC,id DESC LIMIT 100`, now, now);
+  await run(db, `UPDATE classroom_announcements SET status='published',published_at=CASE WHEN published_at='' THEN ? ELSE published_at END,
+    publication_id=CASE WHEN publication_id='' THEN CAST(id AS TEXT)||':'||? ELSE publication_id END,updated_at=?
+    WHERE status='scheduled' AND scheduled_at<>'' AND scheduled_at<=? AND paused_at='' AND deleted_at=''`, now, now, now, now);
+  await run(db, "UPDATE classroom_announcements SET status='expired',updated_at=? WHERE status='published' AND expires_at<>'' AND expires_at<=? AND paused_at='' AND deleted_at=''", now, now);
+  const durationCandidates = await all(db, `SELECT id,published_at,scheduled_at,display_duration_seconds FROM classroom_announcements
+    WHERE status='published' AND display_duration_seconds>0 AND paused_at='' AND deleted_at=''`);
   const nowMs = Date.now();
-  const expiredByDuration = active.filter(item => {
+  const expiredByDuration = durationCandidates.filter(item => {
     const duration = Number(item.display_duration_seconds) || 0;
-    const publishedAt = Date.parse(item.published_at || '');
+    const publishedAt = Date.parse(item.published_at || item.scheduled_at || '');
     return duration > 0 && Number.isFinite(publishedAt) && publishedAt + duration * 1000 <= nowMs;
   });
   if (expiredByDuration.length) {
-    await db.batch(expiredByDuration.map(item => db.prepare("UPDATE classroom_announcements SET status='expired',updated_at=? WHERE id=? AND status='published'").bind(now, item.id)));
+    await db.batch(expiredByDuration.map(item => db.prepare("UPDATE classroom_announcements SET status='expired',updated_at=? WHERE id=? AND status='published' AND paused_at='' AND deleted_at=''").bind(now, item.id)));
   }
-  return active.find(item => !expiredByDuration.some(expired => Number(expired.id) === Number(item.id))) || null;
+}
+
+async function activeAnnouncement(db) {
+  const now = timestamp();
+  const candidates = await all(db, `SELECT id,title,content,published_at,publication_id,scheduled_at,expires_at,updated_at,pinned,display_duration_seconds,reminder_enabled,reminder_duration_seconds FROM classroom_announcements
+    WHERE (status='published' OR (status='scheduled' AND scheduled_at<>'' AND scheduled_at<=?))
+      AND (expires_at='' OR expires_at>?) AND paused_at='' AND deleted_at=''
+    ORDER BY pinned DESC,COALESCE(NULLIF(published_at,''),scheduled_at) DESC,id DESC LIMIT 100`, now, now);
+  const nowMs = Date.now();
+  return candidates.find(item => {
+    const duration = Number(item.display_duration_seconds) || 0;
+    const publishedAt = Date.parse(item.published_at || item.scheduled_at || '');
+    return !(duration > 0 && Number.isFinite(publishedAt) && publishedAt + duration * 1000 <= nowMs);
+  }) || null;
 }
 
 const DESKTOP_CLOCK_CONFIG_KEYS = [
@@ -893,7 +1061,7 @@ function localCalendarParts(date, timeZone) {
   return { date: `${values.year}-${values.month}-${values.day}`, time: `${values.hour}:${values.minute}`, weekday: ({ Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 })[values.weekday] || 1 };
 }
 
-async function applyCurrentDisplayPlan(db, initialState = null, terminalId = null) {
+async function applyCurrentDisplayPlan(db, initialState = null, terminalId = null, { persist = true } = {}) {
   let state = initialState || (terminalId ? await readDeviceDisplayState(db, terminalId) : await readDisplayState(db));
   const zone = state.settings.time_zone || 'Asia/Shanghai';
   let local;
@@ -919,6 +1087,7 @@ async function applyCurrentDisplayPlan(db, initialState = null, terminalId = nul
   } else {
     return { ...state, active_plan: null, plan_conflicts: matches.slice(1).map(row => ({ id: Number(row.id), name: row.name })) };
   }
+  if (!persist) return { ...state, settings: next, active_plan: active ? { id: Number(active.id), name: active.name } : null, plan_conflicts: matches.slice(1).map(row => ({ id: Number(row.id), name: row.name })) };
   await saveDisplaySettingsCommand(db, state, next, 'settings', terminalId);
   state = terminalId ? await readDeviceDisplayState(db, terminalId) : await readDisplayState(db);
   return { ...state, active_plan: active ? { id: Number(active.id), name: active.name } : null, plan_conflicts: matches.slice(1).map(row => ({ id: Number(row.id), name: row.name })) };
@@ -1370,6 +1539,44 @@ async function settleExpiredCountdown(db, terminalId = null) {
   await persist(next, 'display.countdown.finished');
 }
 
+function projectExpiredCountdown(state) {
+  const settings = state?.settings;
+  const end = Date.parse(settings?.countdown_end_at || '');
+  if (settings?.countdown_status !== 'running' || !Number.isFinite(end) || end > Date.now() || settings.timer_type === 'countup') return state;
+  const nowMs = Date.now();
+  if (settings.timer_type === 'focus') {
+    const cycle = Math.max(1, Number(settings.timer_cycle_index) || 1);
+    const cycles = Math.max(1, Number(settings.timer_focus_cycles) || 1);
+    let next;
+    if (settings.timer_phase === 'focus' && cycle < cycles) {
+      const duration = Number(settings.timer_break_seconds) || 300;
+      next = { ...settings, timer_phase: 'break', countdown_duration_seconds: duration,
+        countdown_remaining_seconds: duration, countdown_end_at: new Date(nowMs + duration * 1000).toISOString() };
+    } else if (settings.timer_phase === 'break' && cycle < cycles) {
+      const nextCycle = cycle + 1;
+      const duration = Number(settings.timer_focus_seconds) || 1500;
+      next = { ...settings, timer_phase: 'focus', timer_cycle_index: nextCycle,
+        countdown_duration_seconds: duration, countdown_remaining_seconds: duration,
+        countdown_end_at: new Date(nowMs + duration * 1000).toISOString() };
+    } else {
+      next = { ...settings, timer_status: 'finished', countdown_status: 'finished',
+        countdown_remaining_seconds: 0, countdown_end_at: '', timer_started_at: '' };
+    }
+    if (next.timer_status === 'finished') {
+      const behavior = settings.countdown_end_behavior;
+      next.mode = behavior === 'desktop_clock' || behavior === 'standard' ? behavior : settings.mode;
+    }
+    return { ...state, settings: next };
+  }
+  const behavior = settings.countdown_end_behavior;
+  return { ...state, settings: validateDisplaySettings({
+    ...settings,
+    mode: behavior === 'desktop_clock' || behavior === 'standard' ? behavior : settings.mode,
+    countdown_status: 'finished', timer_status: 'finished', timer_started_at: '',
+    countdown_remaining_seconds: 0, countdown_end_at: ''
+  }, settings) };
+}
+
 function boundedRevision(value, maximum) {
   const revision = Number(value);
   return Number.isSafeInteger(revision) && revision >= 0 ? Math.min(revision, maximum) : 0;
@@ -1799,8 +2006,17 @@ async function restoreSnapshot(db, snapshot) {
   }
   if (Array.isArray(snapshot.learning_tasks)) {
     const rows = snapshot.learning_tasks.filter(row => row && Number.isSafeInteger(Number(row.id)) && typeof row.title === 'string' && typeof row.content === 'string' && ['open', 'done'].includes(row.status));
-    const inserts = rows.map(row => db.prepare('INSERT INTO learning_tasks(id,title,content,due_date,status,show_on_display,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)')
-      .bind(Number(row.id), row.title, row.content, String(row.due_date || ''), row.status, Number(row.show_on_display) ? 1 : 0, String(row.created_at || timestamp()), String(row.updated_at || timestamp())));
+    const subjectIds = new Set(subjectRows.map(row => String(row.id)));
+    const inserts = rows.map(row => {
+      const repeatRule = ['none','daily','weekdays','weekly'].includes(row.repeat_rule) ? row.repeat_rule : 'none';
+      const recurrenceSeriesId = repeatRule !== 'none' && typeof row.recurrence_series_id === 'string' && /^[A-F0-9]{32}$/.test(row.recurrence_series_id) ? row.recurrence_series_id : null;
+      const subjectId = subjectIds.has(String(row.subject_id || '')) ? String(row.subject_id) : '';
+      return db.prepare('INSERT INTO learning_tasks(id,title,content,due_date,status,show_on_display,priority,pinned,subject_id,repeat_rule,recurrence_series_id,archived_at,deleted_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .bind(Number(row.id), row.title, row.content, String(row.due_date || ''), row.status, Number(row.show_on_display) ? 1 : 0,
+        ['normal','high','urgent'].includes(row.priority) ? row.priority : 'normal', Number(row.pinned) ? 1 : 0, subjectId,
+        recurrenceSeriesId ? repeatRule : 'none', recurrenceSeriesId, String(row.archived_at || ''), String(row.deleted_at || ''),
+        String(row.created_at || timestamp()), String(row.updated_at || timestamp()));
+    });
     for (let index = 0; index < inserts.length; index += 80) await db.batch(inserts.slice(index, index + 80));
   }
   if (Array.isArray(snapshot.classroom_announcements)) {
@@ -1921,6 +2137,30 @@ async function restoreSnapshot(db, snapshot) {
   return { entries: entryRows.length, drafts: draftRows.length, integrity: 'ok' };
 }
 
+async function pruneOrphanedDeviceQueues(rootDb, scopedDb, classId) {
+  const [boundRows, queuedRows] = await Promise.all([
+    all(rootDb, "SELECT terminal_id FROM class_devices WHERE class_id=? AND status='bound'", classId),
+    all(scopedDb, 'SELECT DISTINCT terminal_id FROM display_device_media_queue')
+  ]);
+  const boundIds = new Set(boundRows.map(row => row.terminal_id));
+  const staleIds = queuedRows.map(row => row.terminal_id).filter(terminalId => !boundIds.has(terminalId));
+  for (const terminalId of staleIds) await run(scopedDb, 'DELETE FROM display_device_media_queue WHERE terminal_id=?', terminalId);
+  return staleIds.length;
+}
+
+async function retireDeviceFromClass(scopedDb, terminalId, now, rootDb, classId) {
+  if (scopedDb !== rootDb) {
+    await run(scopedDb, "UPDATE class_devices SET status='unbound',credential_hash=NULL,updated_at=? WHERE terminal_id=? AND class_id=?", now, terminalId, classId);
+  }
+  await run(scopedDb, 'DELETE FROM display_device_media_queue WHERE terminal_id=?', terminalId);
+}
+
+async function expireStaleDisplayCommands(db) {
+  const cutoff = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+  await run(db, `UPDATE display_commands SET status='expired',error='终端超过有效时间未确认。'
+    WHERE status IN ('pending','received') AND created_at<?`, cutoff);
+}
+
 async function importRecords(db, body) {
   const records = normalizeImport(body);
   if (!records.length) error(400, '没有可导入的记录。');
@@ -2027,7 +2267,6 @@ async function routeApi(request, env, url) {
       const reference = `custom:${id}`;
       const selected = classWallpaper?.wallpaper_id === reference || deviceWallpaper?.wallpaper_id === reference || (state.settings.desktop_clock_layouts || []).some(layout => layout.wallpaper?.id === reference || (layout.wallpaper?.carousel || []).includes(reference));
       if (candidate && selected) {
-        await run(terminal.db,'INSERT INTO desktop_clock_wallpapers(id,class_id,name,created_at) VALUES(?,?,?,?) ON CONFLICT(class_id,id) DO NOTHING',id,terminal.binding.class_id,String(candidate.filename||'我的壁纸').slice(0,180)||'我的壁纸',timestamp());
         registered = { id };
         asset = candidate;
       }
@@ -2192,8 +2431,7 @@ async function routeApi(request, env, url) {
     const displayTerminalId = previewClassId
       ? await previewTerminalForClass(request, rootDb, previewClassId)
       : /^[A-Za-z0-9_-]{16,80}$/.test(terminalId) ? terminalId : null;
-    await settleExpiredCountdown(db, displayTerminalId);
-    let state = await applyCurrentDisplayPlan(db, displayTerminalId ? await readDeviceDisplayState(db, displayTerminalId) : await readDisplayState(db), displayTerminalId);
+    let state = projectExpiredCountdown(await applyCurrentDisplayPlan(db, displayTerminalId ? await readDeviceDisplayState(db, displayTerminalId) : await readDisplayState(db), displayTerminalId, { persist: false }));
     let local;
     try { local = localCalendarParts(new Date(), state.settings.time_zone || 'Asia/Shanghai'); }
     catch { local = localCalendarParts(new Date(), 'UTC'); }
@@ -2205,7 +2443,7 @@ async function routeApi(request, env, url) {
       activeAnnouncement(db),
       coursesForDate(db, local.date, local.weekday),
       all(db,'SELECT id,weekday,title,start_time,end_time,notes FROM class_schedule ORDER BY weekday,start_time,id'),
-      all(db, "SELECT id,title,content,due_date FROM learning_tasks WHERE status='open' AND show_on_display=1 ORDER BY CASE WHEN due_date='' THEN 1 ELSE 0 END,due_date,id LIMIT 12"),
+      all(db, "SELECT t.id,t.title,t.content,t.due_date,t.subject_id,COALESCE(s.name,'') AS subject FROM learning_tasks t LEFT JOIN knowledge_subjects s ON s.class_id=t.class_id AND s.id=t.subject_id WHERE t.status='open' AND t.show_on_display=1 AND t.archived_at='' AND t.deleted_at='' ORDER BY t.pinned DESC,CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END,CASE WHEN t.due_date='' THEN 1 ELSE 0 END,t.due_date,t.id LIMIT 12"),
       informationLayout(db),
       first(db, 'SELECT revision,updated_at FROM whiteboard_state WHERE id=1'),
       first(rootDb, 'SELECT wallpaper_id,settings_json,updated_at FROM class_wallpapers WHERE class_id=?', wallpaperClassId),
@@ -2349,11 +2587,9 @@ async function routeApi(request, env, url) {
   }
 
   if (path === '/api/queue' && method === 'GET') {
-    await publishDue(db);
     return json(await all(db, `SELECT e.id,e.date,e.title,e.content,e.source,e.created_at,e.updated_at FROM display_queue q JOIN knowledge_entries e ON e.id=q.entry_id WHERE e.status='published' ORDER BY q.position`));
   }
   if (path === '/api/knowledge' && method === 'GET') {
-    await publishDue(db);
     return json(await all(db, "SELECT id,date,title,content,source,created_at,updated_at FROM knowledge_entries WHERE status='published' ORDER BY date DESC,id DESC"));
   }
   const publicEntry = path.match(/^\/api\/knowledge\/([^/]+)$/);
@@ -2370,10 +2606,14 @@ async function routeApi(request, env, url) {
     if (!origin || new URL(origin).host !== new URL(request.url).host) error(403, '登录请求来源无效。');
     if (!(request.headers.get('Content-Type') || '').toLowerCase().includes('application/json')) error(415, '登录请求必须使用 JSON。');
     const body = await readJson(request);
-    if (adminSecurity.login_enabled) {
-      if (!adminSecurity.password_hash) error(503, '管理员密码尚未设置，请联系系统部署管理员。');
-      if (!await verifyAdminPassword(body.password, adminSecurity.password_hash, env)) error(401, '管理员密码不正确。');
+    if (!isAdministratorAuthenticationRequired()) error(503, '管理端认证策略未配置。');
+    if (!adminSecurity.password_hash) error(503, '管理员密码尚未设置，请由部署管理员通过安全初始化流程设置。');
+    const rate = await assertAdminLoginAllowed(rootDb, request, env);
+    if (!await verifyAdminPassword(body.password, adminSecurity.password_hash, env)) {
+      await recordAdminLoginFailure(rootDb, rate.key, timestamp());
+      error(401, '管理员密码不正确。');
     }
+    await clearAdminLoginFailures(rootDb, rate.key);
     const issued = await issueAdminSession(rootDb, env);
     const activeClassId = issued.session.active_class_id || 'default';
     const activeClass = await first(rootDb, 'SELECT class_id,name,class_code,status FROM classes WHERE class_id=?', activeClassId);
@@ -2382,19 +2622,13 @@ async function routeApi(request, env, url) {
       { 'Set-Cookie': issued.cookie, 'Cache-Control': 'no-store' });
   }
   if (path === '/api/admin/session' && method === 'GET') {
-    let session = await readSession(request, rootDb, env);
-    let setCookie = null;
-    if (!isAuthenticatedSession(session)) {
-      if (adminSecurity.login_enabled) error(401, '请先登录管理端。');
-      const issued = await issueAdminSession(rootDb, env);
-      session = issued.session;
-      setCookie = issued.cookie;
-    }
+    const session = await readSession(request, rootDb, env);
+    if (!isAuthenticatedSession(session)) error(401, '请先登录管理端。');
     const activeClassId = session.active_class_id || 'default';
     const activeClass = await first(rootDb, 'SELECT class_id,name,class_code,status FROM classes WHERE class_id=?', activeClassId);
     return json({ authenticated: true, csrf_token: session.csrf_token, expires_at: session.expires_at,
       active_class_id: activeClassId, active_class: activeClass || { class_id: 'default', name: '默认班级', class_code: 'DEFAULT', status: 'active' },
-      login_enabled: adminSecurity.login_enabled }, 200, '管理会话有效。', { 'Cache-Control': 'no-store', ...(setCookie ? { 'Set-Cookie': setCookie } : {}) });
+      login_enabled: true }, 200, '管理会话有效。', { 'Cache-Control': 'no-store' });
   }
   if (path === '/api/admin/logout' && method === 'POST') {
     const session = await requireCsrf(request, rootDb, env);
@@ -2417,14 +2651,15 @@ async function routeApi(request, env, url) {
   if (path === '/api/admin/security' && method === 'PUT') {
     const body = await readJson(request);
     if (body.login_enabled !== undefined && typeof body.login_enabled !== 'boolean') error(400, '登录开关值无效。');
-    const loginEnabled = body.login_enabled === undefined ? adminSecurity.login_enabled : body.login_enabled;
+    if (body.login_enabled === false) error(409, '公网管理端必须启用管理员密码登录，此设置不能关闭。');
+    const loginEnabled = true;
     const newPassword = body.new_password === undefined ? '' : body.new_password;
     const confirmPassword = body.confirm_password === undefined ? '' : body.confirm_password;
     let passwordHash = adminSecurity.stored_password_hash;
     if (newPassword !== '') {
       if (typeof newPassword !== 'string' || newPassword.length < 12 || newPassword.length > 512) error(400, '管理员密码长度需为 12 至 512 个字符。');
       if (newPassword !== confirmPassword) error(400, '两次输入的管理员密码不一致。');
-      if (adminSecurity.login_enabled && !await verifyAdminPassword(body.current_password, adminSecurity.password_hash, env)) error(401, '当前管理员密码不正确。');
+      if (adminSecurity.has_password && !await verifyAdminPassword(body.current_password, adminSecurity.password_hash, env)) error(401, '当前管理员密码不正确。');
       passwordHash = await hashAdminPassword(newPassword, env);
     } else if (confirmPassword) {
       error(400, '请输入新的管理员密码。');
@@ -2436,9 +2671,8 @@ async function routeApi(request, env, url) {
     await run(rootDb, `INSERT INTO admin_security_settings(id,login_enabled,password_hash,updated_at) VALUES(1,?,?,?)
       ON CONFLICT(id) DO UPDATE SET login_enabled=excluded.login_enabled,password_hash=excluded.password_hash,updated_at=excluded.updated_at`,
       loginEnabled ? 1 : 0, passwordHash, now);
-    const sessionRevoked = loginEnabled && (!adminSecurity.login_enabled || newPassword !== '');
+    const sessionRevoked = Boolean(newPassword);
     if (sessionRevoked) await run(rootDb, 'DELETE FROM admin_sessions');
-    else if (newPassword) await run(rootDb, 'DELETE FROM admin_sessions WHERE sid<>?', session.sid);
     await logAction(rootDb, 'admin.security.update', null, { login_enabled: loginEnabled, password_changed: Boolean(newPassword) });
     const headers = { 'Cache-Control': 'no-store' };
     if (sessionRevoked) headers['Set-Cookie'] = `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=0`;
@@ -2531,7 +2765,7 @@ async function routeApi(request, env, url) {
       const dependencies = await Promise.all([
         ['正式知识点', "SELECT COUNT(*) AS count FROM knowledge_entries"], ['草稿', 'SELECT COUNT(*) AS count FROM knowledge_drafts'],
         ['待发布', 'SELECT COUNT(*) AS count FROM scheduled_entries'], ['课程表', 'SELECT COUNT(*) AS count FROM class_schedule'],
-        ['学习任务', 'SELECT COUNT(*) AS count FROM learning_tasks'], ['公告', 'SELECT COUNT(*) AS count FROM classroom_announcements'],
+        ['学习任务', "SELECT COUNT(*) AS count FROM learning_tasks WHERE archived_at='' AND deleted_at=''"], ['公告', 'SELECT COUNT(*) AS count FROM classroom_announcements'],
         ['学生名单', 'SELECT COUNT(*) AS count FROM class_students'], ['点名记录', 'SELECT COUNT(*) AS count FROM classroom_roll_call_draws'],
         ['媒体', 'SELECT COUNT(*) AS count FROM media_assets'], ['展示计划', 'SELECT COUNT(*) AS count FROM display_plans'],
         ['展示队列', 'SELECT COUNT(*) AS count FROM display_queue'], ['白板记录', 'SELECT COUNT(*) AS count FROM whiteboard_snapshots']
@@ -3053,6 +3287,7 @@ async function routeApi(request, env, url) {
         await run(rootDb,'UPDATE class_devices SET class_id=?,updated_at=? WHERE terminal_id=? AND class_id=?',requestedClassId,timestamp(),terminalId,targetClassId).catch(()=>{});
         throw cause;
       }
+      await retireDeviceFromClass(db, terminalId, now, rootDb, requestedClassId);
       await logAction(db,'device.move',terminalId,{from_class_id:requestedClassId,to_class_id:targetClassId,target_class_name:targetClass.name,terminal_name:device.terminal_name});
       return json({terminal_id:terminalId,from_class_id:requestedClassId,to_class_id:targetClassId,status:device.status,moved_at:now},200,`终端已转移至“${targetClass.name}”。`);
     }
@@ -3060,6 +3295,7 @@ async function routeApi(request, env, url) {
       if (device.status !== 'bound') error(409, '该终端已经解除绑定。');
       const now = timestamp();
       await run(rootDb, "UPDATE class_devices SET status='unbound',credential_hash=NULL,updated_at=? WHERE terminal_id=? AND class_id=?", now, terminalId, requestedClassId);
+      await retireDeviceFromClass(db, terminalId, now, rootDb, requestedClassId);
       await logAction(db, 'device.unbind', terminalId, { terminal_name: device.terminal_name });
       return json({ terminal_id: terminalId, status: 'unbound', unbound_at: now }, 200, '终端已解除绑定，历史展示记录已保留。');
     }
@@ -3137,7 +3373,7 @@ async function routeApi(request, env, url) {
       all(db, "SELECT id,title,date,'草稿' AS type,'drafts' AS view FROM knowledge_drafts WHERE instr(lower(title),lower(?))>0 OR instr(lower(content),lower(?))>0 OR instr(lower(date),lower(?))>0 ORDER BY updated_at DESC LIMIT 8", query, query, query),
       all(db, "SELECT id,title,date,'待发布' AS type,'scheduled' AS view FROM scheduled_entries WHERE status IN ('pending','conflict') AND (instr(lower(title),lower(?))>0 OR instr(lower(content),lower(?))>0) ORDER BY publish_at LIMIT 8", query, query),
       all(db, "SELECT id,title,'课程表' AS type,'courses' AS view FROM class_schedule WHERE instr(lower(title),lower(?))>0 OR instr(lower(notes),lower(?))>0 LIMIT 6", query, query),
-      all(db, "SELECT id,title,'学习任务' AS type,'tasks' AS view FROM learning_tasks WHERE instr(lower(title),lower(?))>0 OR instr(lower(content),lower(?))>0 LIMIT 6", query, query),
+      all(db, "SELECT t.id,t.title,'学习任务' AS type,'tasks' AS view FROM learning_tasks t WHERE t.archived_at='' AND t.deleted_at='' AND (instr(lower(t.title),lower(?))>0 OR instr(lower(t.content),lower(?))>0 OR EXISTS(SELECT 1 FROM knowledge_subjects ks WHERE ks.class_id=t.class_id AND ks.id=t.subject_id AND instr(lower(ks.name),lower(?))>0)) LIMIT 6", query, query, query),
       all(db, "SELECT id,title,'班级公告' AS type,'announcements' AS view FROM classroom_announcements WHERE instr(lower(title),lower(?))>0 OR instr(lower(content),lower(?))>0 LIMIT 6", query, query),
       all(db, "SELECT id,name AS title,'信息布局' AS type,'layouts' AS view FROM information_layouts WHERE instr(lower(name),lower(?))>0 LIMIT 4", query),
       all(db, "SELECT id,name AS title,'场景预设' AS type,'scenarios' AS view FROM display_scenarios WHERE instr(lower(name),lower(?))>0 LIMIT 4", query),
@@ -3482,90 +3718,241 @@ async function routeApi(request, env, url) {
   }
 
   if (path === '/api/admin/tasks' && method === 'GET') {
-    return json(await all(db, 'SELECT id,title,content,due_date,status,show_on_display,created_at,updated_at FROM learning_tasks ORDER BY CASE WHEN status=\'open\' THEN 0 ELSE 1 END,CASE WHEN due_date=\'\' THEN 1 ELSE 0 END,due_date,updated_at DESC,id DESC'));
+    const view = url.searchParams.get('view') || 'active';
+    if (!['active','archived','trash'].includes(view)) error(400, '任务列表范围无效。');
+    const scope = view === 'trash' ? "deleted_at<>''" : view === 'archived' ? "deleted_at='' AND archived_at<>''" : "deleted_at='' AND archived_at=''";
+    return json(await all(db, `SELECT id,title,content,due_date,status,show_on_display,priority,pinned,subject_id,repeat_rule,recurrence_series_id,archived_at,deleted_at,created_at,updated_at
+      FROM learning_tasks WHERE ${scope}
+      ORDER BY CASE WHEN status='open' THEN 0 ELSE 1 END,pinned DESC,
+        CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END,
+        CASE WHEN due_date='' THEN 1 ELSE 0 END,due_date,updated_at DESC,id DESC`));
+  }
+  if (path === '/api/admin/tasks/batch' && method === 'POST') {
+    const body = await readJson(request);
+    const action = body.action;
+    const ids = Array.isArray(body.ids) ? [...new Set(body.ids.map(validId).filter(Boolean))] : [];
+    if (!['complete','reopen','archive','unarchive','trash','restore','permanent'].includes(action)) error(400, '请选择有效的批量任务操作。');
+    if (!Array.isArray(body.ids) || body.ids.length < 1 || body.ids.length > 100 || ids.length !== body.ids.length) error(400, '一次可选择 1 至 100 条有效任务。');
+    const results = [];
+    for (const id of ids) results.push(await transitionTask(db, id, action));
+    const succeeded = results.filter(item => item.success).length;
+    return json({ action, requested: ids.length, succeeded, failed: ids.length - succeeded, results }, 200,
+      ids.length === succeeded ? `已处理 ${succeeded} 项任务。` : `已处理 ${succeeded}/${ids.length} 项任务；失败项可查看明细后重试。`);
+  }
+  const taskActionRoute = path.match(/^\/api\/admin\/tasks\/(\d+)\/(archive|unarchive|restore|permanent)$/);
+  if (taskActionRoute && ['POST','DELETE'].includes(method)) {
+    const id = validId(taskActionRoute[1]);
+    const action = taskActionRoute[2];
+    if (action === 'permanent' && method !== 'DELETE' || action !== 'permanent' && method !== 'POST') error(405, '该任务操作不支持此请求方法。');
+    const result = await transitionTask(db, id, action);
+    if (!result.success) error(result.error.includes('不存在') ? 404 : 409, result.error);
+    const message = ({ archive:'任务已归档。', unarchive:'任务已移出归档。', restore:'任务已恢复。', permanent:'任务已永久删除。' })[action];
+    return json({ id, success: true, changed: Boolean(result.changed) }, 200, message);
   }
   const taskRoute = path.match(/^\/api\/admin\/tasks\/(\d+)$/);
   if (taskRoute && ['PUT', 'DELETE'].includes(method)) {
     const id = validId(taskRoute[1]);
-    const current = await first(db, 'SELECT id,title FROM learning_tasks WHERE id=?', id);
+    const current = await first(db, 'SELECT id,class_id,title,content,due_date,status,show_on_display,priority,pinned,subject_id,repeat_rule,recurrence_series_id,archived_at,deleted_at FROM learning_tasks WHERE id=?', id);
     if (!current) error(404, '学习任务不存在。');
     if (method === 'DELETE') {
-      await run(db, 'DELETE FROM learning_tasks WHERE id=?', id);
-      await logAction(db, 'task.delete', id, { title: current.title });
-      return json({ id }, 200, '学习任务已删除。');
+      const result = await transitionTask(db, id, 'trash');
+      if (!result.success) error(409, result.error);
+      return json({ id, deleted_at: result.changed ? timestamp() : current.deleted_at }, 200, '任务已移入回收站。');
     }
-    const value = validateTask(await readJson(request));
+    if (current.deleted_at) error(409, '回收站中的任务不能直接编辑，请先恢复。');
+    const value = validateTask(await readJson(request), current);
+    value.subject_id = await ensureSubject(db, activeClassId, value.subject_id);
     const now = timestamp();
-    await run(db, 'UPDATE learning_tasks SET title=?,content=?,due_date=?,status=?,show_on_display=?,updated_at=? WHERE id=?',
-      value.title, value.content, value.due_date, value.status, value.show_on_display, now, id);
-    await logAction(db, 'task.update', id, { title: value.title, status: value.status });
+    const statements = [db.prepare(`UPDATE learning_tasks SET title=?,content=?,due_date=?,status=?,show_on_display=?,priority=?,pinned=?,repeat_rule=?,recurrence_series_id=?,subject_id=?,updated_at=? WHERE id=?`)
+      .bind(value.title, value.content, value.due_date, value.status, value.show_on_display, value.priority, value.pinned, value.repeat_rule, value.recurrence_series_id, value.subject_id, now, id)];
+    if (current.status !== 'done' && value.status === 'done' && value.repeat_rule !== 'none') {
+      const nextDueDate = nextTaskDueDate(value.repeat_rule, value.due_date);
+      if (!nextDueDate) error(400, '重复任务的截止日期无效，无法生成下一周期。');
+      statements.push(db.prepare(`INSERT INTO learning_tasks(class_id,title,content,due_date,status,show_on_display,priority,pinned,repeat_rule,recurrence_series_id,subject_id,created_at,updated_at)
+        VALUES(?,?,?,?,'open',?,?,?,?,?,?,?,?) ON CONFLICT(class_id,recurrence_series_id,due_date) DO NOTHING`)
+        .bind(current.class_id, value.title, value.content, nextDueDate, value.show_on_display, value.priority, value.pinned,
+          value.repeat_rule, value.recurrence_series_id, value.subject_id, now, now));
+    }
+    statements.push(db.prepare('INSERT INTO system_logs(action,target,details,created_at) VALUES(?,?,?,?)')
+      .bind('task.update', String(id), JSON.stringify({ title: value.title, status: value.status, priority: value.priority, pinned: value.pinned, repeat_rule: value.repeat_rule }), now));
+    try { await db.batch(statements); }
+    catch (cause) { console.error(`ClassNote task update failed (${id})`, String(cause?.message || cause)); error(500, '学习任务保存失败，请重试。'); }
     return json({ id, ...value, updated_at: now }, 200, '学习任务已更新。');
   }
   if (path === '/api/admin/tasks' && method === 'POST') {
     const value = validateTask(await readJson(request));
+    value.subject_id = await ensureSubject(db, activeClassId, value.subject_id);
     const now = timestamp();
-    const result = await run(db, 'INSERT INTO learning_tasks(title,content,due_date,status,show_on_display,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',
-      value.title, value.content, value.due_date, value.status, value.show_on_display, now, now);
+    const result = await run(db, 'INSERT INTO learning_tasks(title,content,due_date,status,show_on_display,priority,pinned,subject_id,repeat_rule,recurrence_series_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+      value.title, value.content, value.due_date, value.status, value.show_on_display, value.priority, value.pinned, value.subject_id, value.repeat_rule, value.recurrence_series_id, now, now);
     const id = Number(result.meta.last_row_id);
     await logAction(db, 'task.create', id, { title: value.title });
     return json({ id, ...value, created_at: now, updated_at: now }, 201, '学习任务已保存。');
   }
 
   if (path === '/api/admin/announcements' && method === 'GET') {
+    const trashView = url.searchParams.get('view') === 'trash';
+    const deletedFilter = trashView ? "deleted_at<>''" : "deleted_at=''";
     const now = timestamp();
-    await activeAnnouncement(db);
-    return json(await all(db, 'SELECT id,title,content,status,scheduled_at,expires_at,published_at,pinned,display_duration_seconds,reminder_enabled,reminder_duration_seconds,created_at,updated_at FROM classroom_announcements ORDER BY CASE WHEN status=\'published\' THEN 0 WHEN status=\'scheduled\' THEN 1 ELSE 2 END,pinned DESC,updated_at DESC,id DESC'));
+    const rows = await all(db, `SELECT id,title,content,
+      CASE WHEN expires_at<>'' AND expires_at<=? THEN 'expired' WHEN paused_at<>'' THEN 'paused' ELSE status END AS status,status AS stored_status,
+      scheduled_at,expires_at,published_at,publication_id,pinned,display_duration_seconds,reminder_enabled,reminder_duration_seconds,
+      paused_at,paused_remaining_seconds,deleted_at,created_at,updated_at
+      FROM classroom_announcements WHERE ${deletedFilter}
+      ORDER BY CASE WHEN paused_at<>'' THEN 1 WHEN status='published' THEN 0 WHEN status='scheduled' THEN 1 ELSE 2 END,
+      pinned DESC,updated_at DESC,id DESC`, now);
+    return json(rows);
   }
-  const announcementRoute = path.match(/^\/api\/admin\/announcements\/(\d+)(?:\/(publish|stop))?$/);
+  const announcementRoute = path.match(/^\/api\/admin\/announcements\/(\d+)(?:\/(publish|stop|pause|resume|restore|permanent))?$/);
   if (announcementRoute) {
     const id = validId(announcementRoute[1]);
     const action = announcementRoute[2] || '';
-    const current = await first(db, 'SELECT id,title,status FROM classroom_announcements WHERE id=?', id);
+    const current = await first(db, 'SELECT id,title,status,scheduled_at,expires_at,published_at,publication_id,display_duration_seconds,paused_at,paused_remaining_seconds,deleted_at FROM classroom_announcements WHERE id=?', id);
     if (!current) error(404, '班级公告不存在。');
     if (method === 'DELETE' && !action) {
-      await run(db, 'DELETE FROM classroom_announcements WHERE id=?', id);
-      await logAction(db, 'announcement.delete', id, { title: current.title });
-      return json({ id }, 200, '公告已删除。');
+      if (current.deleted_at) error(409, '公告已经在回收站中。');
+      const now = timestamp();
+      await run(db, "UPDATE classroom_announcements SET deleted_at=?,updated_at=? WHERE id=? AND deleted_at=''", now, now, id);
+      await logAction(db, 'announcement.trash', id, { title: current.title });
+      return json({ id, deleted_at: now }, 200, '公告已移入回收站。');
+    }
+    if (method === 'DELETE' && action === 'permanent') {
+      if (!current.deleted_at) error(409, '请先将公告移入回收站，再永久删除。');
+      await run(db, 'DELETE FROM classroom_announcements WHERE id=? AND deleted_at<>\'\'', id);
+      await logAction(db, 'announcement.delete.permanent', id, { title: current.title });
+      return json({ id, deleted: true }, 200, '公告已永久删除。');
+    }
+    if (method === 'POST' && action === 'restore') {
+      if (!current.deleted_at) error(409, '该公告不在回收站中。');
+      const now = timestamp();
+      const expired = Boolean(current.expires_at && current.expires_at <= now);
+      const remainsPaused = !expired && Boolean(current.paused_at);
+      const publishDue = !expired && !remainsPaused && current.status === 'scheduled' && current.scheduled_at && current.scheduled_at <= now;
+      const status = expired ? 'expired' : publishDue ? 'published' : current.status;
+      const scheduledAt = publishDue ? '' : current.scheduled_at;
+      const publishedAt = publishDue ? now : (current.published_at || '');
+      const publicationId = publishDue ? randomToken(18) : current.publication_id;
+      const pausedAt = expired ? '' : current.paused_at;
+      const pausedRemaining = expired ? -1 : Number(current.paused_remaining_seconds);
+      await run(db, 'UPDATE classroom_announcements SET status=?,scheduled_at=?,published_at=?,publication_id=?,paused_at=?,paused_remaining_seconds=?,deleted_at=\'\',updated_at=? WHERE id=?', status, scheduledAt, publishedAt, publicationId, pausedAt, pausedRemaining, now, id);
+      await logAction(db, 'announcement.restore', id, { title: current.title, status });
+      return json({ id, status: remainsPaused ? 'paused' : status, stored_status: status, deleted_at: '', paused_at: pausedAt }, 200,
+        remainsPaused ? '公告已恢复到回收站前的暂停状态。' : status === 'published' ? '公告已恢复并开始展示。' : '公告已恢复。');
+    }
+    if (current.deleted_at) error(409, '请先从回收站恢复公告，再执行此操作。');
+    if (method === 'POST' && action === 'pause') {
+      if (current.paused_at) return json({ id, status: 'paused', paused_at: current.paused_at }, 200, '公告已经暂停。');
+      if (!['published', 'scheduled'].includes(current.status)) error(409, '只有展示中或待展示的公告可以暂停。');
+      const now = timestamp();
+      if (current.expires_at && current.expires_at <= now) {
+        await run(db, "UPDATE classroom_announcements SET status='expired',updated_at=? WHERE id=?", now, id);
+        return json({ id, status: 'expired' }, 200, '公告已超过有效期，不能暂停。');
+      }
+      let remaining = -1;
+      if (current.status === 'published' && Number(current.display_duration_seconds) > 0) {
+        const publishedAt = Date.parse(current.published_at || '');
+        remaining = Number.isFinite(publishedAt) ? Math.ceil((publishedAt + Number(current.display_duration_seconds) * 1000 - Date.now()) / 1000) : 0;
+        if (remaining <= 0) {
+          await run(db, "UPDATE classroom_announcements SET status='expired',updated_at=? WHERE id=?", now, id);
+          return json({ id, status: 'expired' }, 200, '公告展示时长已结束，不能暂停。');
+        }
+      }
+      const publicationId = current.status === 'published' ? (current.publication_id || `${id}:${current.published_at || ''}`) : current.publication_id;
+      await run(db, 'UPDATE classroom_announcements SET paused_at=?,paused_remaining_seconds=?,publication_id=?,updated_at=? WHERE id=?', now, remaining, publicationId, now, id);
+      await logAction(db, 'announcement.pause', id, { title: current.title, remaining_seconds: remaining });
+      return json({ id, status: 'paused', stored_status: current.status, paused_at: now, paused_remaining_seconds: remaining }, 200, '公告已暂停；暂停期间冻结展示时长。');
+    }
+    if (method === 'POST' && action === 'resume') {
+      if (!current.paused_at) error(409, '该公告当前没有暂停。');
+      const now = timestamp();
+      if (current.expires_at && current.expires_at <= now) {
+        await run(db, "UPDATE classroom_announcements SET status='expired',paused_at='',paused_remaining_seconds=-1,updated_at=? WHERE id=?", now, id);
+        await logAction(db, 'announcement.expire', id, { title: current.title, reason: 'absolute_expiry_while_paused' });
+        return json({ id, status: 'expired', paused_at: '' }, 200, '公告已超过有效期，恢复后不会重新展示。');
+      }
+      let status = current.status;
+      let scheduledAt = current.scheduled_at;
+      let publishedAt = current.published_at;
+      let publicationId = current.publication_id;
+      if (status === 'scheduled' && scheduledAt && scheduledAt <= now) {
+        status = 'published'; scheduledAt = ''; publishedAt = now; publicationId = randomToken(18);
+      } else if (status === 'published' && Number(current.display_duration_seconds) > 0 && Number(current.paused_remaining_seconds) >= 0) {
+        const duration = Number(current.display_duration_seconds);
+        const remaining = Math.max(0, Math.min(duration, Number(current.paused_remaining_seconds)));
+        const elapsed = duration - remaining;
+        publishedAt = new Date(Date.now() - elapsed * 1000).toISOString();
+      }
+      await run(db, 'UPDATE classroom_announcements SET status=?,scheduled_at=?,published_at=?,publication_id=?,paused_at=\'\',paused_remaining_seconds=-1,updated_at=? WHERE id=?', status, scheduledAt, publishedAt, publicationId, now, id);
+      await logAction(db, 'announcement.resume', id, { title: current.title, status });
+      return json({ id, status, scheduled_at: scheduledAt, published_at: publishedAt, publication_id: publicationId, paused_at: '' }, 200, status === 'published' ? '公告已恢复展示。' : '公告已恢复，等待计划时间。');
     }
     if (method === 'POST' && action === 'publish') {
       const now = timestamp();
-      await run(db, "UPDATE classroom_announcements SET status='published',scheduled_at='',published_at=?,updated_at=? WHERE id=?", now, now, id);
+      if (current.expires_at && current.expires_at <= now) error(409, '公告已超过有效期，请先修改有效时间。');
+      const publicationId = randomToken(18);
+      await run(db, "UPDATE classroom_announcements SET status='published',scheduled_at='',published_at=?,publication_id=?,paused_at='',paused_remaining_seconds=-1,updated_at=? WHERE id=?", now, publicationId, now, id);
       await logAction(db, 'announcement.publish', id, { title: current.title });
-      return json({ id, status: 'published', published_at: now }, 200, '公告已发布到大屏。');
+      return json({ id, status: 'published', published_at: now, publication_id: publicationId }, 200, '公告已发布到大屏。');
     }
     if (method === 'POST' && action === 'stop') {
       const now = timestamp();
-      await run(db, "UPDATE classroom_announcements SET status='expired',updated_at=? WHERE id=?", now, id);
+      await run(db, "UPDATE classroom_announcements SET status='expired',paused_at='',paused_remaining_seconds=-1,updated_at=? WHERE id=?", now, id);
       await logAction(db, 'announcement.stop', id, { title: current.title });
       return json({ id, status: 'expired' }, 200, '大屏公告已结束。');
     }
     if (method === 'PUT' && !action) {
-      const value = validateAnnouncement(await readJson(request));
-      const status = value.scheduled_at && value.scheduled_at > timestamp() ? 'scheduled' : current.status === 'published' ? 'published' : 'draft';
+      const body = await readJson(request);
+      const value = validateAnnouncement(body);
       const now = timestamp();
-      await run(db, 'UPDATE classroom_announcements SET title=?,content=?,status=?,scheduled_at=?,expires_at=?,pinned=?,display_duration_seconds=?,reminder_enabled=?,reminder_duration_seconds=?,updated_at=? WHERE id=?',
-        value.title, value.content, status, value.scheduled_at, value.expires_at, value.pinned, value.display_duration_seconds, value.reminder_enabled, value.reminder_duration_seconds, now, id);
-      await logAction(db, 'announcement.update', id, { title: value.title, status });
-      return json({ id, ...value, status, updated_at: now }, 200, '公告已更新。');
+      const publishNow = body.publish_now === true;
+      const preserveStatus = body.preserve_status === true;
+      if (publishNow && value.expires_at && value.expires_at <= now) error(400, '立即展示的公告有效期必须晚于当前时间。');
+      const scheduled = !publishNow && value.scheduled_at && value.scheduled_at > now;
+      const status = publishNow ? 'published' : preserveStatus ? current.status : scheduled ? 'scheduled' : current.status === 'published' ? 'published' : 'draft';
+      const scheduledAt = status === 'scheduled' ? value.scheduled_at : '';
+      const publishedAt = publishNow ? now : status === 'published' ? (current.published_at || now) : '';
+      const publicationId = publishNow ? randomToken(18) : status === 'published' ? current.publication_id : '';
+      const pausedAt = publishNow || !['published', 'scheduled'].includes(status) ? '' : current.paused_at;
+      const pausedRemaining = !pausedAt || value.display_duration_seconds === 0
+        ? -1
+        : Number(current.paused_remaining_seconds) < 0
+          ? value.display_duration_seconds
+          : Math.max(0, Math.min(value.display_duration_seconds, Number(current.paused_remaining_seconds)));
+      const updateStatement = db.prepare(`UPDATE classroom_announcements SET title=?,content=?,status=?,scheduled_at=?,expires_at=?,published_at=?,publication_id=?,pinned=?,display_duration_seconds=?,reminder_enabled=?,reminder_duration_seconds=?,paused_at=?,paused_remaining_seconds=?,updated_at=? WHERE id=?`)
+        .bind(value.title, value.content, status, scheduledAt, value.expires_at, publishedAt, publicationId, value.pinned, value.display_duration_seconds, value.reminder_enabled, value.reminder_duration_seconds, pausedAt, pausedRemaining, now, id);
+      if (publishNow) {
+        const logStatement = db.prepare('INSERT INTO system_logs(action,target,details,created_at) VALUES(?,?,?,?)')
+          .bind('announcement.update_publish', String(id), JSON.stringify({ title: value.title, status }), now);
+        await db.batch([updateStatement, logStatement]);
+      } else {
+        await updateStatement.run();
+        await logAction(db, 'announcement.update', id, { title: value.title, status });
+      }
+      return json({ id, ...value, scheduled_at: scheduledAt, published_at: publishedAt, publication_id: publicationId, status: pausedAt ? 'paused' : status, stored_status: status, paused_at: pausedAt, updated_at: now }, 200, publishNow ? '公告已保存并开始展示。' : '公告已更新。');
     }
     error(405, '公告操作无效。');
   }
   if (path === '/api/admin/announcements' && method === 'POST') {
-    const value = validateAnnouncement(await readJson(request));
+    const body = await readJson(request);
+    const value = validateAnnouncement(body);
     const now = timestamp();
-    const scheduled = value.scheduled_at && value.scheduled_at > now;
-    const status = scheduled ? 'scheduled' : 'draft';
-    const result = await run(db, 'INSERT INTO classroom_announcements(title,content,status,scheduled_at,expires_at,published_at,pinned,display_duration_seconds,reminder_enabled,reminder_duration_seconds,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-      value.title, value.content, status, value.scheduled_at, value.expires_at, '', value.pinned, value.display_duration_seconds, value.reminder_enabled, value.reminder_duration_seconds, now, now);
+    const publishNow = body.publish_now === true;
+    if (publishNow && value.expires_at && value.expires_at <= now) error(400, '立即展示的公告有效期必须晚于当前时间。');
+    const scheduled = !publishNow && value.scheduled_at && value.scheduled_at > now;
+    const status = publishNow ? 'published' : scheduled ? 'scheduled' : 'draft';
+    const scheduledAt = publishNow ? '' : value.scheduled_at;
+    const publicationId = publishNow ? randomToken(18) : '';
+    const result = await run(db, 'INSERT INTO classroom_announcements(title,content,status,scheduled_at,expires_at,published_at,publication_id,pinned,display_duration_seconds,reminder_enabled,reminder_duration_seconds,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      value.title, value.content, status, scheduledAt, value.expires_at, publishNow ? now : '', publicationId, value.pinned, value.display_duration_seconds, value.reminder_enabled, value.reminder_duration_seconds, now, now);
     const id = Number(result.meta.last_row_id);
-    await logAction(db, 'announcement.create', id, { title: value.title, status });
-    return json({ id, ...value, status, created_at: now, updated_at: now }, 201, scheduled ? '公告已加入定时发布。' : '公告已保存为草稿。');
+    await logAction(db, publishNow ? 'announcement.create_publish' : 'announcement.create', id, { title: value.title, status });
+    return json({ id, ...value, status, scheduled_at: scheduledAt, published_at: publishNow ? now : '', publication_id: publicationId, created_at: now, updated_at: now }, 201,
+      publishNow ? '公告已保存并开始展示。' : scheduled ? '公告已加入定时发布。' : '公告已保存为草稿。');
   }
 
   if (path === '/api/admin/display/settings' && method === 'GET') {
     const targetTerminalId = await getDisplayTargetId();
-    await settleExpiredCountdown(db,targetTerminalId);
-    const state = targetTerminalId ? await readDeviceDisplayState(db, targetTerminalId) : await readDisplayState(db);
+    const state = projectExpiredCountdown(targetTerminalId ? await readDeviceDisplayState(db, targetTerminalId) : await readDisplayState(db));
     return json(state, 200, '大屏设置已读取。', { 'Cache-Control': 'no-store' });
   }
   if (path === '/api/admin/wallpaper' && method === 'GET') {
@@ -3858,8 +4245,7 @@ async function routeApi(request, env, url) {
   }
   if (path === '/api/admin/display/commands' && method === 'GET') {
     const url = new URL(request.url);
-    await run(db, `UPDATE display_commands SET status='expired',error='终端超过有效时间未确认。'
-      WHERE status IN ('pending','received') AND created_at<?`, new Date(Date.now() - 5 * 60 * 1000).toISOString());
+    const expiryBoundary = new Date(Date.now() - 5 * 60 * 1000).toISOString();
     const idsRaw = url.searchParams.get('ids') || '';
     const ids = [...new Set(idsRaw.split(',').filter(Boolean))];
     if (ids.length > 50 || ids.some(id => !/^[A-Za-z0-9_-]{16,80}$/.test(id))) error(400, '命令状态查询标识无效。');
@@ -3870,7 +4256,12 @@ async function routeApi(request, env, url) {
       : await all(db, `SELECT c.command_id,c.command_type,c.revision,c.target_terminal_id,c.status,c.created_at,c.received_at,c.applied_at,c.error,t.terminal_name
           FROM display_commands c LEFT JOIN display_terminals t ON t.terminal_id=c.target_terminal_id
           WHERE c.status IN ('pending','received') ORDER BY c.created_at DESC LIMIT 50`);
-    return json(rows.map(row => ({ ...row, revision:Number(row.revision||0), terminal_name:row.terminal_name||'教室大屏' })), 200, '终端命令状态已读取。', { 'Cache-Control':'no-store' });
+    return json(rows.map(row => {
+      const expired = ['pending','received'].includes(row.status) && row.created_at < expiryBoundary;
+      return { ...row, status: expired ? 'expired' : row.status,
+        error: expired ? (row.error || '终端超过有效时间未确认。') : row.error,
+        revision:Number(row.revision||0), terminal_name:row.terminal_name||'教室大屏' };
+    }), 200, '终端命令状态已读取。', { 'Cache-Control':'no-store' });
   }
   const retryDisplayCommand = path.match(/^\/api\/admin\/display\/commands\/([A-Za-z0-9_-]{16,80})\/retry$/);
   if (retryDisplayCommand && method === 'POST') {
@@ -4364,7 +4755,8 @@ async function routeApi(request, env, url) {
       await db.batch([
         db.prepare("UPDATE knowledge_entries SET subject_id='',updated_at=? WHERE class_id=? AND subject_id=?").bind(now, activeClassId, id),
         db.prepare("UPDATE knowledge_drafts SET subject_id='' WHERE class_id=? AND subject_id=?").bind(activeClassId, id),
-        db.prepare("UPDATE scheduled_entries SET subject_id='' WHERE class_id=? AND subject_id=?").bind(activeClassId, id),
+      db.prepare("UPDATE scheduled_entries SET subject_id='' WHERE class_id=? AND subject_id=?").bind(activeClassId, id),
+      db.prepare("UPDATE learning_tasks SET subject_id='',updated_at=? WHERE class_id=? AND subject_id=?").bind(now, activeClassId, id),
         db.prepare('DELETE FROM knowledge_subjects WHERE class_id=? AND id=?').bind(activeClassId, id)
       ]);
       await logAction(db, 'knowledge.subject.delete', id, { name: current.name });
@@ -4794,18 +5186,28 @@ async function routeApi(request, env, url) {
     return json({ integrity, foreign_key_violations: foreignKeyViolations, media_integrity: mediaIntegrity, violations });
   }
   if (path === '/api/admin/status' && method === 'GET') {
-    const [published, drafts, trash, backupObjects, databaseSize] = await Promise.all([
+    const [published, drafts, trash, databaseResult, backupResult] = await Promise.all([
       first(db, "SELECT COUNT(*) AS count FROM knowledge_entries WHERE status='published'"),
       first(db, 'SELECT COUNT(*) AS count FROM knowledge_drafts'),
       first(db, "SELECT COUNT(*) AS count FROM knowledge_entries WHERE status='trash'"),
-      env.BUCKET ? listBackupObjects(env) : Promise.resolve([]),
-      env.RUNTIME_PLATFORM ? first(db, 'SELECT pg_database_size(current_database()) AS size_bytes') : Promise.resolve(null)
+      readDatabaseMetrics(db, env),
+      env.BUCKET ? listBackupObjects(env).then(objects => ({ status: 'available', objects }))
+        .catch(cause => {
+          console.error('ClassNote backup metrics unavailable', String(cause?.message || cause));
+          return { status: 'unavailable', objects: [], reason: '备份存储当前不可读取。' };
+        }) : Promise.resolve({ status: 'unavailable', objects: [], reason: '备份存储未配置。' })
     ]);
+    const backupObjects = backupResult.objects;
+    const backupBytes = backupObjects.reduce((sum, object) => sum + Math.max(0, Number(object.size) || 0), 0);
+    const databaseMetrics = databaseResult;
     return json({
-      node: env.RUNTIME_PLATFORM || 'Cloudflare Workers',
+      node: env.DATABASE_CAPABILITIES?.label || env.RUNTIME_PLATFORM || 'Cloudflare Workers',
       uptime_seconds: typeof env.UPTIME_SECONDS === 'function' ? env.UPTIME_SECONDS() : null,
-      database_size_bytes: databaseSize ? Number(databaseSize.size_bytes || 0) : null,
-      data_dir: env.RUNTIME_PLATFORM ? '腾讯云 CloudBase PostgreSQL / 私有对象存储' : '托管的私有 D1 / R2 存储',
+      database_size_bytes: databaseMetrics.status === 'available' ? databaseMetrics.size_bytes : null,
+      database: databaseMetrics,
+      object_storage: { status: 'unavailable', reason: '当前存储适配器未提供对象存储总用量统计。' },
+      backup_storage: { status: backupResult.status, count: backupObjects.length, size_bytes: backupResult.status === 'available' ? backupBytes : null, reason: backupResult.reason || null },
+      data_dir: env.DATABASE_CAPABILITIES?.label || env.RUNTIME_PLATFORM || '托管数据库与对象存储',
       published_count: Number(published?.count || 0),
       draft_count: Number(drafts?.count || 0), trash_count: Number(trash?.count || 0),
       backup_retention: Math.max(1, Number.parseInt(env.BACKUP_RETENTION || '20', 10) || 20),
@@ -4869,7 +5271,9 @@ async function handle(request, env) {
     const diagnostics = env.SESSION_SECRET && request.headers.get('x-classnote-diagnostics') === env.SESSION_SECRET;
     const message = status === 413 ? '请求内容超过 5 MB 限制。' : cause instanceof HttpError ? cause.message : diagnostics ? String(cause?.message || cause) : '服务器暂时无法处理该请求。';
     const data = cause instanceof HttpError ? cause.data : null;
-    return json(data, status, message, { 'X-Request-Id': requestId });
+    const headers = { 'X-Request-Id': requestId };
+    if (status === 429 && Number.isSafeInteger(Number(data?.retry_after_seconds))) headers['Retry-After'] = String(data.retry_after_seconds);
+    return json(data, status, message, headers);
   }
 }
 
@@ -4882,8 +5286,16 @@ export default {
       const classes = await all(rootDb, "SELECT class_id FROM classes WHERE status='active' ORDER BY class_id");
       for (const row of classes) {
         const scoped = classDb(rootDb, row.class_id);
+        await expireStaleDisplayCommands(scoped);
+        await processAnnouncementSchedule(scoped);
         await publishDue(scoped);
+        await settleExpiredCountdown(scoped);
+        const boundDeviceRows = await all(rootDb, "SELECT terminal_id FROM class_devices WHERE class_id=? AND status='bound'", row.class_id);
+        const boundDeviceIds = new Set(boundDeviceRows.map(device => device.terminal_id));
+        const deviceStates = await all(scoped, 'SELECT terminal_id FROM display_device_states');
+        for (const deviceState of deviceStates) if (boundDeviceIds.has(deviceState.terminal_id)) await settleExpiredCountdown(scoped, deviceState.terminal_id);
         await applyCurrentDisplayPlan(scoped);
+        await pruneOrphanedDeviceQueues(rootDb, scoped, row.class_id);
       }
       const cron = String(event?.cron || '');
       if (['0 2 * * *', '0 2 * * 1', '0 2 1 * *'].includes(cron)) {

@@ -67,6 +67,8 @@
   let recentHasMore = false;
   let libraryRequest = 0;
   let knowledgeMetadata = { subjects: [], tags: [] };
+  let knowledgeMetadataClassId = '';
+  let knowledgeMetadataLoaded = false;
   let knowledgeMetadataRequest = null;
   let searchTimer = 0;
   let autosaveTimer = 0;
@@ -133,6 +135,8 @@
   let preserveMediaPanelOnReturn = false;
   let mediaUploadXhr = null;
   let taskRowsCache = [];
+  let taskBatchMode = false;
+  let taskSelectedIds = new Set();
   let whiteboardDocument = { strokes:[],redo:[] };
   let whiteboardRevision = 0;
   let whiteboardDrawing = null;
@@ -191,6 +195,12 @@
   const localDate = () => {
     const now = new Date();
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  };
+  const localDateAfter = days => {
+    const date = new Date();
+    date.setHours(12, 0, 0, 0);
+    date.setDate(date.getDate() + days);
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
   };
   const modeName = mode => ({ standard:'标准展示', immersive:'沉浸教学', desktop_clock:'桌面时钟', countdown:'课堂计时', information:'综合信息', custom_information:'综合信息', information_custom:'综合信息', media:'媒体展示', whiteboard:'电子白板' }[mode] || '标准展示');
   const formatDate = value => String(value || '').slice(0, 10);
@@ -872,6 +882,7 @@
       classDevicesLoading=false;
       classDevicesLoadPromise=null;
       updateClassDeviceDiscoveryStatus();
+      renderDisplayTargets();
     });
     return classDevicesLoadPromise;
   }
@@ -1241,24 +1252,26 @@
   }
   async function loadFeatureCenterCounts() {
     const badges = ['#more-draft-count', '#more-scheduled-count', '#more-trash-count'];
-    try {
-      const [dashboard, scheduled, systemStatus] = await Promise.all([
-        api('/api/admin/dashboard'), api('/api/admin/scheduled'), api('/api/admin/status')
-      ]);
-      const values = [dashboard.drafts, scheduled.length, systemStatus.trash_count];
-      badges.forEach((selector, index) => {
-        const badge = $(selector);
-        badge.hidden = false;
-        badge.textContent = String(Number(values[index]) || 0);
-        badge.removeAttribute('title');
-      });
-    } catch {
-      badges.forEach(selector => {
-        const badge = $(selector);
+    const results = await Promise.allSettled([
+      api('/api/admin/dashboard'), api('/api/admin/scheduled'), api('/api/admin/status')
+    ]);
+    const values = [
+      results[0].status === 'fulfilled' ? results[0].value.drafts : null,
+      results[1].status === 'fulfilled' ? results[1].value.length : null,
+      results[2].status === 'fulfilled' ? results[2].value.trash_count : null
+    ];
+    badges.forEach((selector, index) => {
+      const badge = $(selector);
+      const count=Number(values[index]);
+      if (values[index] === null || !Number.isFinite(count) || count <= 0) {
         badge.hidden = true;
         badge.removeAttribute('title');
-      });
-    }
+        return;
+      }
+      badge.hidden = false;
+      badge.textContent = String(count);
+      badge.removeAttribute('title');
+    });
   }
   function updatePreviewFrameScale(frameId) {
     fitPreviewFrame(frameId);
@@ -2154,13 +2167,16 @@
     skeleton.hidden = loadedViews.has('dashboard');
     errorBox.hidden = true;
     try {
-      const [data, scheduled, draftsToday, terminalStatus, systemStatus] = await Promise.all([
+      const results = await Promise.allSettled([
         api('/api/admin/dashboard'),
         api('/api/admin/scheduled'),
         api(`/api/admin/drafts/${localDate()}`),
         api('/api/admin/display/status'),
         api('/api/admin/status')
       ]);
+      for (const result of results.slice(0, 4)) if (result.status === 'rejected') throw result.reason;
+      const [data, scheduled, draftsToday, terminalStatus] = results.slice(0, 4).map(result => result.value);
+      const systemStatus = results[4].status === 'fulfilled' ? results[4].value : null;
       loadedViews.add('dashboard');
       skeleton.hidden = true;
       renderDisplayStatus(terminalStatus);
@@ -2170,10 +2186,10 @@
       $('#collection-published-count').textContent = String(data.total ?? 0);
       $('#collection-drafts-count').textContent = String(data.drafts ?? 0);
       $('#collection-scheduled-count').textContent = String(scheduled.length);
-      $('#collection-trash-count').textContent = String(systemStatus.trash_count ?? 0);
+      $('#collection-trash-count').textContent = systemStatus ? String(systemStatus.trash_count ?? 0) : '—';
       $('#more-draft-count').textContent = String(data.drafts ?? 0);
       $('#more-scheduled-count').textContent = String(scheduled.length);
-      $('#more-trash-count').textContent = String(systemStatus.trash_count ?? 0);
+      $('#more-trash-count').textContent = systemStatus ? String(systemStatus.trash_count ?? 0) : '—';
       const today = data.today_entry;
       const empty = $('#today-empty');
       const details = $('#today-details');
@@ -2338,11 +2354,23 @@
     fillKnowledgeSelect($('#filter-tag'), knowledgeMetadata.tags, { emptyLabel: '全部标签' });
     fillKnowledgeSelect($('#editor-subject'), knowledgeMetadata.subjects, { emptyLabel: '未分类' });
     fillKnowledgeSelect($('#editor-tags'), knowledgeMetadata.tags, { multiple: true });
+    renderTaskSubjectOptions($('#task-form [name="subject_id"]')?.value || '');
   }
   async function loadKnowledgeMetadata({ force = false } = {}) {
-    if (knowledgeMetadataRequest && !force) return knowledgeMetadataRequest;
-    knowledgeMetadataRequest = api('/api/admin/knowledge/metadata').then(data => {
+    const classId = activeClassId;
+    if (knowledgeMetadataClassId !== classId) {
+      knowledgeMetadataClassId = classId;
+      knowledgeMetadataLoaded = false;
+      knowledgeMetadata = { subjects: [], tags: [] };
+      renderKnowledgeMetadataControls();
+    }
+    if (!force && knowledgeMetadataLoaded) return knowledgeMetadata;
+    if (knowledgeMetadataRequest?.classId === classId) return knowledgeMetadataRequest.promise;
+    const request = { classId, promise: null };
+    request.promise = api('/api/admin/knowledge/metadata').then(data => {
+      if (activeClassId !== classId || knowledgeMetadataClassId !== classId) return knowledgeMetadata;
       knowledgeMetadata = { subjects: Array.isArray(data.subjects) ? data.subjects : [], tags: Array.isArray(data.tags) ? data.tags : [] };
+      knowledgeMetadataLoaded = true;
       renderKnowledgeMetadataControls();
       return knowledgeMetadata;
     }).catch(error => {
@@ -2350,8 +2378,9 @@
       // state when a low-bandwidth request fails. The next page entry retries.
       console.warn('ClassNote knowledge metadata unavailable', error);
       return knowledgeMetadata;
-    }).finally(() => { knowledgeMetadataRequest = null; });
-    return knowledgeMetadataRequest;
+    }).finally(() => { if (knowledgeMetadataRequest === request) knowledgeMetadataRequest = null; });
+    knowledgeMetadataRequest = request;
+    return request.promise;
   }
 
   function renderKnowledgeMetadataManager() {
@@ -3571,59 +3600,190 @@
     try{courseTemplates=await api('/api/admin/course-templates');const select=$('#course-template-select');if(!select)return;select.replaceChildren(new Option('选择模板',''),...courseTemplates.map(item=>new Option(`${item.name} · ${item.courses.length} 节`,item.id)));}
     catch(error){toast(error.message,'error');}
   }
+  function renderTaskSubjectOptions(selectedId = '') {
+    const select = $('#task-form [name="subject_id"]');
+    if (!select) return;
+    select.replaceChildren(new Option('未分类',''), ...knowledgeMetadata.subjects.map(subject => new Option(subject.name, subject.id)));
+    select.value = knowledgeMetadata.subjects.some(subject => subject.id === selectedId) ? selectedId : '';
+  }
+  async function openTaskEditor(task = null) {
+    await loadKnowledgeMetadata();
+    const form = $('#task-form');
+    form.reset();
+    form.elements.id.value = task ? String(task.id) : '';
+    form.elements.status.value = task?.status || 'open';
+    form.elements.title.value = task?.title || '';
+    form.elements.content.value = task?.content || '';
+    renderTaskSubjectOptions(task?.subject_id || '');
+    form.elements.due_date.value = task?.due_date ? String(task.due_date).slice(0, 10) : '';
+    form.elements.repeat_rule.value = ['daily','weekdays','weekly'].includes(task?.repeat_rule) ? task.repeat_rule : 'none';
+    form.elements.priority.value = ['normal','high','urgent'].includes(task?.priority) ? task.priority : 'normal';
+    form.elements.pinned.checked = Boolean(task?.pinned);
+    form.elements.show_on_display.checked = Boolean(task?.show_on_display);
+    $('#task-save-label').textContent = task ? '保存修改' : '保存任务';
+    syncTaskRepeatRule(form);
+    form.hidden = false;
+    form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    form.elements.title.focus({ preventScroll: true });
+  }
+  function syncTaskRepeatRule(form) {
+    if (!form?.elements.repeat_rule) return;
+    const rule = form.elements.repeat_rule.value || 'none';
+    const completed = form.elements.status.value === 'done';
+    form.elements.repeat_rule.disabled = completed;
+    form.elements.due_date.required = rule !== 'none' && !completed;
+    const help = $('#task-repeat-help');
+    if (help) help.textContent = completed
+      ? '本期已完成，下一周期是独立任务；请编辑当前未完成的周期来调整或停止重复。'
+      : rule === 'none'
+        ? '此任务完成后不会自动生成下一期。'
+        : '完成本期后自动生成下一期，日期按此周期顺延；编辑下一期可继续调整或停止重复。';
+  }
+  function syncTaskBatchToolbar() {
+    const scope = $('#task-scope')?.value || 'active';
+    const toolbar = $('#task-batch-toolbar');
+    const action = $('#task-batch-action');
+    const options = scope === 'trash'
+      ? [['restore','恢复所选'],['permanent','永久删除所选']]
+      : scope === 'archived'
+        ? [['unarchive','移回当前任务'],['trash','移入回收站']]
+        : [['complete','标为完成'],['archive','归档'],['trash','移入回收站']];
+    if (action) {
+      const selected = action.value;
+      action.replaceChildren(...options.map(([value,label]) => new Option(label,value)));
+      if (options.some(([value]) => value === selected)) action.value = selected;
+    }
+    if (toolbar) toolbar.hidden = !taskBatchMode;
+    const toggle = $('#task-batch-toggle');
+    if (toggle) toggle.textContent = taskBatchMode ? '退出多选' : '批量操作';
+    const count = $('#task-selected-count');
+    if (count) count.textContent = taskSelectedIds.size ? `已选 ${taskSelectedIds.size} 项` : '未选择任务';
+    const apply = $('#task-batch-apply');
+    if (apply) apply.disabled = !taskSelectedIds.size;
+    const selectAll = $('#task-select-all');
+    const visible = [...($('#task-list')?.querySelectorAll('[data-task-select]') || [])];
+    if (selectAll) selectAll.checked = visible.length > 0 && visible.every(input => taskSelectedIds.has(Number(input.value)));
+    const filter = $('#task-filter');
+    if (filter) filter.disabled = scope !== 'active';
+  }
+  async function performTaskTransition(task, action) {
+    const routes = {
+      archive: { path: `/api/admin/tasks/${task.id}/archive`, method: 'POST', label: '归档' },
+      unarchive: { path: `/api/admin/tasks/${task.id}/unarchive`, method: 'POST', label: '移回当前任务' },
+      trash: { path: `/api/admin/tasks/${task.id}`, method: 'DELETE', label: '移入回收站' },
+      restore: { path: `/api/admin/tasks/${task.id}/restore`, method: 'POST', label: '恢复' },
+      permanent: { path: `/api/admin/tasks/${task.id}/permanent`, method: 'DELETE', label: '永久删除' }
+    };
+    const route = routes[action];
+    if (!route) return;
+    if (['trash','permanent'].includes(action) && !await window.ClassNoteUI.confirm(action === 'permanent' ? `永久删除“${task.title}”？此操作无法撤销。` : `将“${task.title}”移入回收站？`, { confirmText: action === 'permanent' ? '永久删除' : '移入回收站', danger: true })) return;
+    try {
+      await api(route.path, { method: route.method });
+      loadedViews.delete('tasks');
+      await loadTasks();
+      toast(`任务已${route.label}。`, 'success');
+    } catch (error) { toast(error.message, 'error'); }
+  }
   function renderTasks() {
     const list = $('#task-list');
     if (!list) return;
     list.replaceChildren();
+    const scope = $('#task-scope')?.value || 'active';
     const today = localDate();
+    const nextWeek = localDateAfter(7);
     const rows = taskRowsCache.map(task => ({ task, overdue: task.status !== 'done' && Boolean(task.due_date) && String(task.due_date).slice(0, 10) < today }));
     const openCount = rows.filter(item => item.task.status !== 'done').length;
     const overdueCount = rows.filter(item => item.overdue).length;
-    const filter = $('#task-filter')?.value || 'all';
-    const visible = rows.filter(({ task, overdue }) => filter === 'all' || filter === 'done' && task.status === 'done' || filter === 'open' && task.status !== 'done' || filter === 'overdue' && overdue);
+    const filter = scope === 'active' ? ($('#task-filter')?.value || 'all') : 'all';
+    const visible = rows.filter(({ task, overdue }) => {
+      const due = String(task.due_date || '').slice(0, 10);
+      return filter === 'all' || filter === 'done' && task.status === 'done' || filter === 'open' && task.status !== 'done' ||
+        filter === 'overdue' && overdue || filter === 'today' && task.status !== 'done' && due === today ||
+        filter === 'upcoming' && task.status !== 'done' && due > today && due <= nextWeek;
+    });
+    const priorityRank = { urgent: 0, high: 1, normal: 2 };
+    const sort = $('#task-sort')?.value || 'priority';
+    visible.sort((a, b) => {
+      const left = a.task, right = b.task;
+      const statusOrder = Number(left.status === 'done') - Number(right.status === 'done');
+      if (statusOrder) return statusOrder;
+      if (sort === 'title') return String(left.title || '').localeCompare(String(right.title || ''), 'zh-CN');
+      if (sort === 'updated') return String(right.updated_at || '').localeCompare(String(left.updated_at || '')) || Number(right.id) - Number(left.id);
+      if (sort === 'due') return (left.due_date ? String(left.due_date).slice(0, 10) : '9999-12-31').localeCompare(right.due_date ? String(right.due_date).slice(0, 10) : '9999-12-31') || (priorityRank[left.priority] ?? 2) - (priorityRank[right.priority] ?? 2);
+      return Number(Boolean(right.pinned)) - Number(Boolean(left.pinned)) || (priorityRank[left.priority] ?? 2) - (priorityRank[right.priority] ?? 2) ||
+        (left.due_date ? String(left.due_date).slice(0, 10) : '9999-12-31').localeCompare(right.due_date ? String(right.due_date).slice(0, 10) : '9999-12-31') ||
+        String(right.updated_at || '').localeCompare(String(left.updated_at || ''));
+    });
     const summary = $('#task-summary');
-    if (summary) summary.textContent = `${taskRowsCache.length} 项 · ${openCount} 项未完成${overdueCount ? ` · ${overdueCount} 项逾期` : ''}`;
+    if (summary) summary.textContent = scope === 'active' ? `${taskRowsCache.length} 项 · ${openCount} 项未完成${overdueCount ? ` · ${overdueCount} 项逾期` : ''}` : `${taskRowsCache.length} 项${scope === 'archived' ? '已归档' : '在回收站'}`;
     const empty = $('#task-empty');
     if (empty) {
       empty.hidden = visible.length > 0;
-      empty.textContent = taskRowsCache.length ? '当前筛选条件下没有任务。' : '还没有学习任务。';
+      empty.textContent = taskRowsCache.length ? '当前筛选条件下没有任务。' : scope === 'trash' ? '回收站是空的。' : scope === 'archived' ? '还没有归档任务。' : '还没有学习任务。';
     }
     for (const { task, overdue } of visible) {
-      const detail = [task.due_date ? `截止 ${String(task.due_date).slice(0, 10)}` : '', overdue ? '已逾期' : '', task.show_on_display ? '显示在大屏' : '', task.content].filter(Boolean).join(' · ') || '无补充内容';
-      const row = teachingRow({
-        title: task.title,
-        detail,
-        status: { text: task.status === 'done' ? '已完成' : overdue ? '已逾期' : '进行中', live: task.status === 'done' },
-        actions: [
-          teachingAction(task.status === 'done' ? '标为进行中' : '完成', async () => {
-            try { await api(`/api/admin/tasks/${task.id}`, { method: 'PUT', body: { ...task, show_on_display: Boolean(task.show_on_display), status: task.status === 'done' ? 'open' : 'done' } }); loadedViews.delete('tasks'); await loadTasks(); toast('任务状态已更新。'); }
-            catch (error) { toast(error.message, 'error'); }
-          }, task.status === 'done' ? 'rotate-ccw' : 'check'),
-          teachingAction('删除', async () => {
-            if (!await window.ClassNoteUI.confirm(`删除“${task.title}”任务？`)) return;
-            try { await api(`/api/admin/tasks/${task.id}`, { method: 'DELETE' }); loadedViews.delete('tasks'); await loadTasks(); toast('任务已删除。'); }
-            catch (error) { toast(error.message, 'error'); }
-          }, 'trash-2')
-        ]
-      });
+      const priorityText = ({ urgent: '紧急', high: '重要' })[task.priority] || '';
+      const repeatText = ({ daily: '每天重复', weekdays: '工作日重复', weekly: '每周重复' })[task.repeat_rule] || '';
+      const subjectName = knowledgeMetadata.subjects.find(subject => subject.id === task.subject_id)?.name || '';
+      const detail = [subjectName, task.pinned ? '置顶' : '', priorityText, repeatText, task.due_date ? `截止 ${String(task.due_date).slice(0, 10)}` : '', overdue ? '已逾期' : '', task.show_on_display && scope === 'active' ? '显示在大屏' : '', scope === 'archived' && task.archived_at ? `归档于 ${formatTime(task.archived_at)}` : '', scope === 'trash' && task.deleted_at ? `删除于 ${formatTime(task.deleted_at)}` : '', task.content].filter(Boolean).join(' · ') || '无补充内容';
+      let actions = [];
+      if (scope === 'active') actions = [
+        teachingAction('编辑', () => openTaskEditor(task), 'pencil'),
+        teachingAction(task.pinned ? '取消置顶' : '置顶', async () => {
+          try { await api(`/api/admin/tasks/${task.id}`, { method: 'PUT', body: { ...task, show_on_display: Boolean(task.show_on_display), pinned: !Boolean(task.pinned), priority: task.priority || 'normal' } }); loadedViews.delete('tasks'); await loadTasks(); toast(task.pinned ? '已取消置顶。' : '任务已置顶。'); }
+          catch (error) { toast(error.message, 'error'); }
+        }, task.pinned ? 'pin-off' : 'pin'),
+        teachingAction(task.status === 'done' ? '标为进行中' : '完成', async () => {
+          try { await api(`/api/admin/tasks/${task.id}`, { method: 'PUT', body: { ...task, show_on_display: Boolean(task.show_on_display), pinned: Boolean(task.pinned), priority: task.priority || 'normal', status: task.status === 'done' ? 'open' : 'done' } }); loadedViews.delete('tasks'); await loadTasks(); toast('任务状态已更新。'); }
+          catch (error) { toast(error.message, 'error'); }
+        }, task.status === 'done' ? 'rotate-ccw' : 'check'),
+        teachingAction('归档', () => performTaskTransition(task, 'archive'), 'archive'),
+        teachingAction('移入回收站', () => performTaskTransition(task, 'trash'), 'trash-2')
+      ];
+      else if (scope === 'archived') actions = [
+        teachingAction('移回当前任务', () => performTaskTransition(task, 'unarchive'), 'archive-restore'),
+        teachingAction('移入回收站', () => performTaskTransition(task, 'trash'), 'trash-2')
+      ];
+      else actions = [
+        teachingAction('恢复', () => performTaskTransition(task, 'restore'), 'rotate-ccw'),
+        teachingAction('永久删除', () => performTaskTransition(task, 'permanent'), 'trash-2')
+      ];
+      const statusText = scope === 'trash' ? '回收站' : scope === 'archived' ? '已归档' : task.status === 'done' ? '已完成' : overdue ? '已逾期' : '进行中';
+      const row = teachingRow({ title: task.title, detail, status: { text: statusText, live: task.status === 'done' } , actions });
       row.dataset.overdue = String(overdue);
+      row.dataset.priority = ['normal','high','urgent'].includes(task.priority) ? task.priority : 'normal';
+      row.dataset.pinned = String(Boolean(task.pinned));
+      row.classList.toggle('is-batch-mode', taskBatchMode);
+      const selection = element('label','task-selection');
+      selection.hidden = !taskBatchMode;
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox'; checkbox.value = String(task.id); checkbox.dataset.taskSelect = String(task.id); checkbox.checked = taskSelectedIds.has(Number(task.id));
+      checkbox.setAttribute('aria-label',`选择任务：${task.title}`);
+      selection.append(checkbox); row.prepend(selection);
+      row.classList.toggle('is-selected',checkbox.checked);
+      row.querySelector('.teaching-row-actions').hidden = taskBatchMode;
       list.append(row);
     }
+    syncTaskBatchToolbar();
   }
   async function loadTasks() {
     const list = $('#task-list'); list.replaceChildren();
     try {
-      taskRowsCache = await api('/api/admin/tasks');
+      const scope = $('#task-scope')?.value || 'active';
+      const [tasks] = await Promise.all([api(`/api/admin/tasks?view=${encodeURIComponent(scope)}`), loadKnowledgeMetadata()]);
+      taskRowsCache = tasks;
+      renderTaskSubjectOptions($('#task-form [name="subject_id"]')?.value || '');
       renderTasks();
       loadedViews.add('tasks');
     } catch (error) { list.replaceChildren(errorRow(error.message, loadTasks)); toast(error.message, 'error'); }
   }
   function fromLocalDateTime(value) { return value ? new Date(value).toISOString() : ''; }
-  function announcementValues(form) {
+  function announcementValues(form, mode = form.elements.publish_mode?.value || 'immediate') {
+    const scheduledMode = mode === 'scheduled' || (mode === 'keep' && form.dataset.keepStoredStatus === 'scheduled');
     return {
       title: form.elements.title.value,
       content: form.elements.content.value,
-      scheduled_at: fromLocalDateTime(form.elements.scheduled_at.value),
+      scheduled_at: scheduledMode ? fromLocalDateTime(form.elements.scheduled_at.value) : '',
       expires_at: fromLocalDateTime(form.elements.expires_at.value),
       pinned: Boolean(form.elements.pinned?.checked),
       display_duration_seconds: Math.max(0,Math.min(86400,Number(form.elements.display_duration_seconds?.value)||0)),
@@ -3631,46 +3791,100 @@
       reminder_duration_seconds: Math.max(1,Math.min(15,Number(form.elements.reminder_duration_seconds?.value)||3))
     };
   }
+  function syncAnnouncementMode(form) {
+    const mode = form.elements.publish_mode?.value || 'immediate';
+    const scheduledField = $('#announcement-scheduled-field');
+    const scheduledInput = form.elements.scheduled_at;
+    if (scheduledField) scheduledField.hidden = mode !== 'scheduled';
+    if (scheduledInput) scheduledInput.required = mode === 'scheduled';
+    const keepOption = form.elements.publish_mode?.querySelector('option[value="keep"]');
+    if (keepOption) keepOption.hidden = !form.elements.id.value;
+    const label = $('#announcement-save-label');
+    if (label) label.textContent = ({ immediate: '立即展示', scheduled: '保存定时公告', draft: '保存草稿', keep: '保存修改' })[mode] || '保存公告';
+  }
+  function setAnnouncementMode(form, mode) {
+    form.elements.publish_mode.value = mode;
+    form.elements.publish_mode.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  let announcementLoadEpoch = 0;
   async function loadAnnouncements() {
+    const loadEpoch = ++announcementLoadEpoch;
     const list = $('#announcement-list'); list.replaceChildren();
+    const trashView = $('#announcement-list-view')?.value === 'trash';
     try {
-      const items = await api('/api/admin/announcements');
+      const items = await api(`/api/admin/announcements${trashView ? '?view=trash' : ''}`);
+      if (loadEpoch !== announcementLoadEpoch || currentView !== 'announcements') return;
       $('#announcement-empty').hidden = items.length > 0;
-      const labels = { draft: '草稿', scheduled: '待展示', published: '展示中', expired: '已结束' };
+      $('#announcement-empty').textContent = trashView ? '回收站中没有公告。' : '还没有公告。';
+      const labels = { draft: '草稿', scheduled: '待展示', published: '展示中', paused: '已暂停', expired: '已结束' };
       for (const item of items) {
-        const time = item.status === 'scheduled' ? formatTime(item.scheduled_at) : item.status === 'published' ? `开始于 ${formatTime(item.published_at)}` : item.status === 'expired' ? '已结束' : '未发布';
-        const actions = [teachingAction(item.pinned ? '取消置顶' : '置顶', async () => {
-          try { await api(`/api/admin/announcements/${item.id}`, { method:'PUT', body:{ title:item.title||'',content:item.content||'',scheduled_at:item.scheduled_at||'',expires_at:item.expires_at||'',pinned:!Boolean(Number(item.pinned)),display_duration_seconds:Number(item.display_duration_seconds)||0,reminder_enabled:item.reminder_enabled===undefined?true:Boolean(Number(item.reminder_enabled)),reminder_duration_seconds:Number(item.reminder_duration_seconds)||3 } }); await loadAnnouncements(); toast(item.pinned?'公告已取消置顶。':'公告已置顶。','success'); }
-          catch(error){toast(error.message,'error');}
-        }, item.pinned ? 'pin-off' : 'pin'),teachingAction('编辑', () => {
-          const form = $('#announcement-form');
-          form.elements.id.value = String(item.id); form.elements.title.value = item.title || '';
-          form.elements.content.value = item.content || ''; form.elements.scheduled_at.value = toLocalDateTime(item.scheduled_at);
-          form.elements.expires_at.value = toLocalDateTime(item.expires_at);
-          form.elements.pinned.checked = Boolean(Number(item.pinned));
-          form.elements.display_duration_seconds.value = String(Number(item.display_duration_seconds)||0);
-          form.elements.reminder_enabled.checked = item.reminder_enabled === undefined ? true : Boolean(Number(item.reminder_enabled));
-          form.elements.reminder_duration_seconds.value = String(Number(item.reminder_duration_seconds)||3);
-          form.scrollIntoView({ behavior: 'smooth', block: 'start' }); form.elements.content.focus({ preventScroll: true });
-        }, 'pencil')];
-        if (item.status !== 'published') actions.push(teachingAction('立即展示', async () => {
-          try { await api(`/api/admin/announcements/${item.id}/publish`, { method: 'POST', body: {} }); loadedViews.delete('announcements'); await loadAnnouncements(); toast('公告已发往大屏。'); }
-          catch (error) { toast(error.message, 'error'); }
-        }, 'monitor-play'));
-        else actions.push(teachingAction('结束展示', async () => {
-          try { await api(`/api/admin/announcements/${item.id}/stop`, { method: 'POST', body: {} }); loadedViews.delete('announcements'); await loadAnnouncements(); toast('公告展示已结束。'); }
-          catch (error) { toast(error.message, 'error'); }
-        }, 'circle-stop'));
-        actions.push(teachingAction('删除', async () => {
-          if (!await window.ClassNoteUI.confirm('删除这条班级公告？')) return;
-          try { await api(`/api/admin/announcements/${item.id}`, { method: 'DELETE' }); loadedViews.delete('announcements'); await loadAnnouncements(); toast('公告已删除。'); }
-          catch (error) { toast(error.message, 'error'); }
-        }, 'trash-2'));
+        const time = item.status === 'paused'
+          ? `已暂停 · ${item.stored_status === 'scheduled' ? `原计划 ${formatTime(item.scheduled_at)}` : `开始于 ${formatTime(item.published_at)}`}`
+          : item.status === 'scheduled' ? formatTime(item.scheduled_at)
+            : item.status === 'published' ? `开始于 ${formatTime(item.published_at)}`
+              : item.status === 'expired' ? '已结束' : '未发布';
+        const actions = [];
+        if (trashView) {
+          actions.push(teachingAction('恢复', async () => {
+            try { await api(`/api/admin/announcements/${item.id}/restore`, { method: 'POST', body: {} }); await loadAnnouncements(); toast('公告已恢复。', 'success'); }
+            catch (error) { toast(error.message, 'error'); }
+          }, 'rotate-ccw'));
+          actions.push(teachingAction('永久删除', async () => {
+            if (!await window.ClassNoteUI.confirm(`永久删除“${item.title || '班级公告'}”？此操作不可恢复。`, { confirmText: '永久删除', danger: true })) return;
+            try { await api(`/api/admin/announcements/${item.id}/permanent`, { method: 'DELETE' }); await loadAnnouncements(); toast('公告已永久删除。', 'success'); }
+            catch (error) { toast(error.message, 'error'); }
+          }, 'trash-2'));
+        } else {
+          actions.push(teachingAction(item.pinned ? '取消置顶' : '置顶', async () => {
+            try { await api(`/api/admin/announcements/${item.id}`, { method:'PUT', body:{ title:item.title||'',content:item.content||'',scheduled_at:item.scheduled_at||'',expires_at:item.expires_at||'',pinned:!Boolean(Number(item.pinned)),display_duration_seconds:Number(item.display_duration_seconds)||0,reminder_enabled:item.reminder_enabled===undefined?true:Boolean(Number(item.reminder_enabled)),reminder_duration_seconds:Number(item.reminder_duration_seconds)||3 } }); await loadAnnouncements(); toast(item.pinned?'公告已取消置顶。':'公告已置顶。','success'); }
+            catch(error){toast(error.message,'error');}
+          }, item.pinned ? 'pin-off' : 'pin'));
+          actions.push(teachingAction('编辑', () => {
+            const form = $('#announcement-form');
+            form.elements.id.value = String(item.id); form.elements.title.value = item.title || '';
+            form.elements.content.value = item.content || ''; form.elements.scheduled_at.value = toLocalDateTime(item.scheduled_at);
+            form.elements.expires_at.value = toLocalDateTime(item.expires_at);
+            form.elements.pinned.checked = Boolean(Number(item.pinned));
+            form.elements.display_duration_seconds.value = String(Number(item.display_duration_seconds)||0);
+            form.elements.reminder_enabled.checked = item.reminder_enabled === undefined ? true : Boolean(Number(item.reminder_enabled));
+            form.elements.reminder_duration_seconds.value = String(Number(item.reminder_duration_seconds)||3);
+            form.dataset.keepStoredStatus = item.stored_status || item.status;
+            const mode = item.status === 'scheduled' && item.stored_status === 'scheduled' ? 'scheduled' : item.status === 'draft' ? 'draft' : 'keep';
+            setAnnouncementMode(form, mode);
+            form.hidden = false;
+            form.scrollIntoView({ behavior: 'smooth', block: 'start' }); form.elements.content.focus({ preventScroll: true });
+          }, 'pencil'));
+          if (item.status === 'paused') actions.push(teachingAction('恢复展示', async () => {
+            try { await api(`/api/admin/announcements/${item.id}/resume`, { method: 'POST', body: {} }); await loadAnnouncements(); toast('公告已恢复。', 'success'); }
+            catch (error) { toast(error.message, 'error'); }
+          }, 'play'));
+          else if (item.status === 'published' || item.status === 'scheduled') actions.push(teachingAction('暂停', async () => {
+            try { await api(`/api/admin/announcements/${item.id}/pause`, { method: 'POST', body: {} }); await loadAnnouncements(); toast('公告已暂停，展示时长已冻结。', 'success'); }
+            catch (error) { toast(error.message, 'error'); }
+          }, 'pause'));
+          if (item.status !== 'published' && item.status !== 'paused') actions.push(teachingAction('立即展示', async () => {
+            try { await api(`/api/admin/announcements/${item.id}/publish`, { method: 'POST', body: {} }); await loadAnnouncements(); toast('公告已发往大屏。'); }
+            catch (error) { toast(error.message, 'error'); }
+          }, 'monitor-play'));
+          if (item.status === 'published') actions.push(teachingAction('结束展示', async () => {
+            try { await api(`/api/admin/announcements/${item.id}/stop`, { method: 'POST', body: {} }); await loadAnnouncements(); toast('公告展示已结束。'); }
+            catch (error) { toast(error.message, 'error'); }
+          }, 'circle-stop'));
+          actions.push(teachingAction('移入回收站', async () => {
+            if (!await window.ClassNoteUI.confirm('将这条公告移入回收站？恢复后仍可继续管理。')) return;
+            try { await api(`/api/admin/announcements/${item.id}`, { method: 'DELETE' }); await loadAnnouncements(); toast('公告已移入回收站。', 'success'); }
+            catch (error) { toast(error.message, 'error'); }
+          }, 'trash-2'));
+        }
         const durationLabel=Number(item.display_duration_seconds)>0?` · 展示 ${item.display_duration_seconds} 秒`:'';
-        list.append(teachingRow({ title: `${Number(item.pinned)?'置顶 · ':''}${item.title || '班级公告'}`, detail: `${time}${item.expires_at ? ` · 有效至 ${formatTime(item.expires_at)}` : ''}${durationLabel} · ${previewText(item.content).slice(0, 110)}`, status: { text: labels[item.status] || item.status, live: item.status === 'published' }, actions }));
+        const deletionLabel = trashView && item.deleted_at ? ` · 删除于 ${formatTime(item.deleted_at)}` : '';
+        list.append(teachingRow({ title: `${Number(item.pinned)?'置顶 · ':''}${item.title || '班级公告'}`, detail: `${time}${item.expires_at ? ` · 有效至 ${formatTime(item.expires_at)}` : ''}${durationLabel}${deletionLabel} · ${previewText(item.content).slice(0, 110)}`, status: { text: labels[item.status] || item.status, live: item.status === 'published' }, actions }));
       }
       loadedViews.add('announcements');
-    } catch (error) { list.replaceChildren(errorRow(error.message, loadAnnouncements)); toast(error.message, 'error'); }
+    } catch (error) {
+      if (loadEpoch !== announcementLoadEpoch || currentView !== 'announcements') return;
+      list.replaceChildren(errorRow(error.message, loadAnnouncements)); toast(error.message, 'error');
+    }
   }
   async function loadScheduleSpecials(){
     const list=$('#special-list');if(!list)return;list.replaceChildren();
@@ -4124,8 +4338,11 @@
     const list=$('#backup-list'); if(!list)return;
     list.replaceChildren(element('p','empty-inline','正在读取备份…'));
     try {
-      const [backups,status]=await Promise.all([api('/api/admin/backups'),api('/api/admin/status')]);
-      const retention=$('#backup-retention'); if(retention)retention.textContent=`保留最近 ${status.backup_retention} 份`;
+      const [backupsResult,statusResult]=await Promise.allSettled([api('/api/admin/backups'),api('/api/admin/status')]);
+      if (backupsResult.status === 'rejected') throw backupsResult.reason;
+      const backups = backupsResult.value;
+      const status = statusResult.status === 'fulfilled' ? statusResult.value : null;
+      const retention=$('#backup-retention'); if(retention)retention.textContent=status ? `保留最近 ${status.backup_retention} 份` : '保留策略暂不可用';
       const summary=$('#backup-summary');if(summary){const total=backups.reduce((sum,item)=>sum+Math.max(0,Number(item.size)||0),0);const size=total<1024**2?`${(total/1024).toFixed(1)} KB`:total<1024**3?`${(total/1024**2).toFixed(1)} MB`:`${(total/1024**3).toFixed(2)} GB`;summary.textContent=`当前 ${backups.length} 份 · ${size}`;}
       renderBackups(backups); loadedViews.add('backup');
     } catch(error) { list.replaceChildren(errorRow(error.message,loadBackups)); }
@@ -4140,7 +4357,7 @@
       $('#admin-security-password-state').textContent = adminSecuritySettings.has_password ? '管理员密码已设置' : '尚未设置管理员密码';
       $('#admin-password-edit-open').textContent = adminSecuritySettings.has_password ? '修改管理员密码' : '设置管理员密码';
       $('#admin-password-edit').hidden = true;
-      $('#admin-security-warning').hidden = enabled;
+      $('#admin-security-warning').hidden = false;
       $('#admin-current-password-field').hidden = true;
       $('#admin-current-password').value = '';
       $('#admin-new-password').value = '';
@@ -4184,6 +4401,10 @@
     const list = $('#system-stats'); list.replaceChildren();
     const bytes = Number(status.database_size_bytes);
     const size = Number.isFinite(bytes) ? bytes < 1024 ? `${bytes} B` : bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : bytes < 1024 ** 3 ? `${(bytes / 1024 ** 2).toFixed(1)} MB` : `${(bytes / 1024 ** 3).toFixed(2)} GB` : '暂不可用';
+    const databaseLabel = status.database?.dialect ? `${status.database.dialect} · ${size}` : size;
+    const backupStorage = status.backup_storage?.status === 'available'
+      ? `${status.backup_storage.count} 份 · ${formatBytes(status.backup_storage.size_bytes)}`
+      : '暂不可用';
     const seconds = Number(status.uptime_seconds);
     const uptime = Number.isFinite(seconds) ? (() => {
       let value = Math.max(0, Math.floor(seconds));
@@ -4194,9 +4415,9 @@
     })() : '由平台管理';
     const items = [
       ['运行环境', status.node], ['运行时间', uptime],
-      ['数据库大小', size],
+      ['数据库', databaseLabel], ['对象存储用量', status.object_storage?.status === 'available' ? formatBytes(status.object_storage.size_bytes) : '暂不可用'],
       ['正式记录', String(status.published_count)], ['草稿', String(status.draft_count)], ['回收站', String(status.trash_count)],
-      ['备份', `${status.backup_count} 份`], ['教室大屏', terminalStatus?.online ? '终端在线' : '终端离线']
+      ['备份占用', backupStorage], ['教室大屏', terminalStatus?.online ? '终端在线' : '终端离线']
     ];
     for (const [label, value] of items) { const row = element('div'); row.append(element('dt', '', label), element('dd', '', value)); list.append(row); }
     renderTerminalDiagnostics(terminalStatus);
@@ -4486,12 +4707,13 @@
     if (!action) return;
     setQuickCreateOpen(false);
     if (action === 'entry') { openEditor(); return; }
-    const targets = { task: 'tasks', course: 'courses', media: 'media', plan: 'plans', timer: 'timers' };
+    const targets = { task: 'tasks', announcement: 'announcements', course: 'courses', media: 'media', plan: 'plans', timer: 'timers' };
     const view = targets[action];
     if (!view) return;
     setView(view);
     requestAnimationFrame(() => {
-      if (action === 'task') $('#task-form input[name="title"]')?.focus({ preventScroll: true });
+      if (action === 'task') { $('#task-create')?.click(); $('#task-form input[name="title"]')?.focus({ preventScroll: true }); }
+      else if (action === 'announcement') $('#announcement-create')?.click();
       else if (action === 'course') $('#course-add')?.click();
       else if (action === 'media') $('#media-upload')?.click();
       else if (action === 'plan') $('#plan-form input[name="name"]')?.focus({ preventScroll: true });
@@ -5002,32 +5224,124 @@
   $('#task-form').addEventListener('submit', async event => {
     event.preventDefault();
     const form = event.currentTarget; const id = form.elements.id.value;
-    const body = { title: form.elements.title.value, content: form.elements.content.value, due_date: form.elements.due_date.value, status: 'open', show_on_display: form.elements.show_on_display.checked };
+    const body = { title: form.elements.title.value, content: form.elements.content.value, subject_id: form.elements.subject_id.value || '', due_date: form.elements.due_date.value, status: form.elements.status.value || 'open', repeat_rule: form.elements.repeat_rule.value || 'none', priority: form.elements.priority.value || 'normal', pinned: form.elements.pinned.checked, show_on_display: form.elements.show_on_display.checked };
     const submit = form.querySelector('[type="submit"]'); submit.disabled = true;
-    try { await api(id ? `/api/admin/tasks/${id}` : '/api/admin/tasks', { method: id ? 'PUT' : 'POST', body }); form.reset(); loadedViews.delete('tasks'); await loadTasks(); toast('学习任务已保存。'); }
+    try { await api(id ? `/api/admin/tasks/${id}` : '/api/admin/tasks', { method: id ? 'PUT' : 'POST', body }); form.reset(); form.hidden = true; loadedViews.delete('tasks'); await loadTasks(); toast(id ? '学习任务已更新。' : '学习任务已保存。', 'success'); }
     catch (error) { toast(error.message, 'error'); }
     finally { submit.disabled = false; }
   });
-  $('#task-filter')?.addEventListener('change', renderTasks);
+  $('#task-create')?.addEventListener('click', () => openTaskEditor());
+  $('#task-form [name="repeat_rule"]')?.addEventListener('change', () => syncTaskRepeatRule($('#task-form')));
+  $('#task-form')?.addEventListener('reset', () => requestAnimationFrame(() => syncTaskRepeatRule($('#task-form'))));
+  $('#task-editor-cancel')?.addEventListener('click', async () => {
+    const form = $('#task-form');
+    const changed = Boolean(form.elements.id.value || form.elements.title.value.trim() || form.elements.content.value.trim() || form.elements.subject_id.value || form.elements.due_date.value || form.elements.repeat_rule.value !== 'none' || form.elements.priority.value !== 'normal' || form.elements.pinned.checked || form.elements.show_on_display.checked);
+    if (changed && !await window.ClassNoteUI.confirm('放弃当前任务编辑内容？')) return;
+    form.reset(); form.hidden = true;
+  });
+  $('#task-filter')?.addEventListener('change', () => { taskSelectedIds.clear(); renderTasks(); });
+  $('#task-sort')?.addEventListener('change', renderTasks);
+  $('#task-scope')?.addEventListener('change', () => {
+    taskSelectedIds.clear();
+    $('#task-batch-result').hidden = true;
+    loadedViews.delete('tasks');
+    void loadTasks();
+  });
+  $('#task-batch-toggle')?.addEventListener('click', () => {
+    taskBatchMode = !taskBatchMode;
+    taskSelectedIds.clear();
+    renderTasks();
+  });
+  $('#task-batch-cancel')?.addEventListener('click', () => {
+    taskBatchMode = false;
+    taskSelectedIds.clear();
+    renderTasks();
+  });
+  $('#task-list')?.addEventListener('change', event => {
+    const input = event.target.closest('[data-task-select]');
+    if (!input) return;
+    const id = Number(input.dataset.taskSelect);
+    if (input.checked) taskSelectedIds.add(id); else taskSelectedIds.delete(id);
+    input.closest('.teaching-row')?.classList.toggle('is-selected',input.checked);
+    syncTaskBatchToolbar();
+  });
+  $('#task-select-all')?.addEventListener('change', event => {
+    for (const input of $('#task-list').querySelectorAll('[data-task-select]')) {
+      const id = Number(input.dataset.taskSelect);
+      if (event.currentTarget.checked) taskSelectedIds.add(id); else taskSelectedIds.delete(id);
+    }
+    renderTasks();
+  });
+  $('#task-batch-apply')?.addEventListener('click', async () => {
+    const ids = [...taskSelectedIds];
+    const action = $('#task-batch-action').value;
+    if (!ids.length) return;
+    if (['trash','permanent','archive'].includes(action) && !await window.ClassNoteUI.confirm(
+      `${action === 'permanent' ? '永久删除' : action === 'trash' ? '移入回收站' : '归档'}所选 ${ids.length} 项任务？${action === 'permanent' ? '此操作无法撤销。' : ''}`,
+      { confirmText: action === 'permanent' ? '永久删除' : action === 'trash' ? '移入回收站' : '归档', danger: action !== 'archive' }
+    )) return;
+    const button = $('#task-batch-apply');
+    button.disabled = true;
+    try {
+      const response = await api('/api/admin/tasks/batch',{method:'POST',body:{action,ids}});
+      const failed = response.results.filter(item => !item.success);
+      taskSelectedIds = new Set(failed.map(item => Number(item.id)));
+      if (!failed.length) taskBatchMode = false;
+      const box = $('#task-batch-result');
+      $('#task-batch-result-summary').textContent = failed.length ? `成功 ${response.succeeded} 项，失败 ${failed.length} 项。失败项已保留勾选，可修正后重试。` : `已完成 ${response.succeeded} 项任务。`;
+      const details = $('#task-batch-result-details');
+      details.replaceChildren();
+      for (const item of failed.slice(0,12)) {
+        const line = element('li','',`${item.title || `任务 ${item.id}`}：${item.error || '操作失败'}`);
+        line.dataset.success = 'false';
+        details.append(line);
+      }
+      if (failed.length > 12) details.append(element('li','',`另有 ${failed.length - 12} 项失败，已保留在所选任务中。`));
+      details.hidden = failed.length === 0;
+      box.hidden = false;
+      loadedViews.delete('tasks');
+      await loadTasks();
+      toast(failed.length ? `批量处理 ${response.succeeded}/${response.requested} 项，${failed.length} 项未完成。` : `已处理 ${response.succeeded} 项任务。`,failed.length?'error':'success');
+    } catch (error) { toast(error.message,'error'); }
+    finally { button.disabled = taskSelectedIds.size === 0; }
+  });
   $('#announcement-form').addEventListener('submit', async event => {
     event.preventDefault();
-    const form = event.currentTarget; const id = form.elements.id.value; const body = announcementValues(form);
+    const form = event.currentTarget; const id = form.elements.id.value; const mode = form.elements.publish_mode.value || 'immediate';
+    const scheduledValue = form.elements.scheduled_at.value;
+    form.elements.scheduled_at.setCustomValidity(mode === 'scheduled' && (!scheduledValue || new Date(scheduledValue).getTime() <= Date.now()) ? '请选择一个晚于当前时间的计划展示时间。' : '');
+    if (!form.reportValidity()) return;
+    const body = { ...announcementValues(form, mode), publish_now: mode === 'immediate', preserve_status: mode === 'keep' };
     const submit = form.querySelector('[type="submit"]'); submit.disabled = true;
-    try { await api(id ? `/api/admin/announcements/${id}` : '/api/admin/announcements', { method: id ? 'PUT' : 'POST', body }); form.reset(); loadedViews.delete('announcements'); await loadAnnouncements(); toast(body.scheduled_at ? '公告已保存，按计划展示。' : '公告已保存为草稿。'); }
+    try {
+      await api(id ? `/api/admin/announcements/${id}` : '/api/admin/announcements', { method: id ? 'PUT' : 'POST', body });
+      form.reset(); form.hidden = true; delete form.dataset.keepStoredStatus; setAnnouncementMode(form, 'immediate');
+      loadedViews.delete('announcements'); await loadAnnouncements();
+      toast(mode === 'immediate' ? '公告已发布，大屏会在下一次同步时显示。' : mode === 'scheduled' ? '公告已保存，按计划展示。' : mode === 'keep' ? '公告已更新并保持原状态。' : '公告已保存为草稿。', 'success');
+    }
     catch (error) { toast(error.message, 'error'); }
     finally { submit.disabled = false; }
   });
-  $('#announcement-publish-now').addEventListener('click', async () => {
+  $('#announcement-form').elements.publish_mode.addEventListener('change', () => syncAnnouncementMode($('#announcement-form')));
+  $('#announcement-form').addEventListener('reset', () => queueMicrotask(() => {
+    const form = $('#announcement-form'); delete form.dataset.keepStoredStatus; setAnnouncementMode(form, 'immediate');
+  }));
+  $('#announcement-create')?.addEventListener('click', () => {
     const form = $('#announcement-form');
-    if (!form.reportValidity()) return;
-    const id = form.elements.id.value; const body = announcementValues(form); const button = $('#announcement-publish-now'); button.disabled = true;
-    try {
-      const saved = await api(id ? `/api/admin/announcements/${id}` : '/api/admin/announcements', { method: id ? 'PUT' : 'POST', body });
-      await api(`/api/admin/announcements/${saved.id || id}/publish`, { method: 'POST', body: {} });
-      form.reset(); loadedViews.delete('announcements'); await loadAnnouncements(); toast('公告已发布，大屏会在下一次同步时显示。');
-    } catch (error) { toast(error.message, 'error'); }
-    finally { button.disabled = false; }
+    if ($('#announcement-list-view')) $('#announcement-list-view').value = 'active';
+    form.reset(); form.elements.id.value = ''; delete form.dataset.keepStoredStatus; setAnnouncementMode(form, 'immediate');
+    form.querySelector('.announcement-advanced').open = false;
+    form.hidden = false;
+    form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    form.elements.content.focus({ preventScroll: true });
   });
+  $('#announcement-editor-cancel')?.addEventListener('click', async () => {
+    const form = $('#announcement-form');
+    const hasDraft = Boolean(form.elements.id.value || form.elements.title.value.trim() || form.elements.content.value.trim() || form.elements.scheduled_at.value || form.elements.expires_at.value);
+    if (hasDraft && !await window.ClassNoteUI.confirm('放弃当前公告编辑内容？')) return;
+    form.reset(); form.hidden = true;
+  });
+  $('#announcement-list-view')?.addEventListener('change', () => void loadAnnouncements());
   const specialForm=$('#special-form');
   specialForm.elements.action.addEventListener('change',()=>{const cancel=specialForm.elements.action.value==='cancel';$('#special-add-fields').hidden=cancel;$('#special-cancel-field').hidden=!cancel;});
   specialForm.addEventListener('submit',async event=>{event.preventDefault();const form=event.currentTarget;const cancel=form.elements.action.value==='cancel';const body={schedule_date:form.elements.schedule_date.value,action:form.elements.action.value,...(cancel?{course_id:Number(form.elements.course_id.value)}:{title:form.elements.title.value,start_time:form.elements.start_time.value,end_time:form.elements.end_time.value,notes:form.elements.notes.value})};try{await api('/api/admin/schedule-specials',{method:'POST',body});await loadScheduleSpecials();form.reset();form.elements.schedule_date.value=localDate();toast('临时课程安排已保存。');}catch(error){if(error.status===409&&error.data?.confirmation_required&&await window.ClassNoteUI.confirm(`${error.message}\n仍要添加这条临时课程吗？`)){try{await api('/api/admin/schedule-specials',{method:'POST',body:{...body,allow_conflict:true}});await loadScheduleSpecials();toast('临时课程安排已保存。');}catch(retryError){toast(retryError.message,'error');}}else toast(error.message,'error');}});
@@ -5138,15 +5452,10 @@
   $('#shortcuts-reset').addEventListener('click',()=>{shortcutDraft=['courses','tasks','announcements','timers','library','display-control','whiteboard','media'];renderShortcutEditor();});
   $('#shortcuts-save').addEventListener('click',async event=>{const button=event.currentTarget;button.disabled=true;try{await saveWorkspacePreferences({quick_tools:shortcutDraft});toast('首页快捷操作已保存。');setView('dashboard');}catch(error){toast(error.message,'error');}finally{button.disabled=false;}});
   $$('[data-settings-category]').forEach(button => button.addEventListener('click', () => openSettingsCategory(button.dataset.settingsCategory)));
-  $('#admin-login-enabled').addEventListener('change', event => {
-    const turningOff = !event.currentTarget.checked;
-    $('#admin-security-warning').hidden = !turningOff;
-    $('#admin-security-state').textContent = turningOff ? '将关闭' : adminSecuritySettings.login_enabled ? '已开启' : '将开启';
-  });
   function openAdminPasswordEditor() {
     const editor = $('#admin-password-edit');
     editor.hidden = false;
-    $('#admin-current-password-field').hidden = !(adminSecuritySettings.login_enabled && adminSecuritySettings.has_password);
+    $('#admin-current-password-field').hidden = !adminSecuritySettings.has_password;
     $('#admin-new-password').value = '';
     $('#admin-confirm-password').value = '';
     $('#admin-security-feedback').textContent = '';
@@ -5162,10 +5471,9 @@
   }
   async function saveAdminSecuritySettings(event, includePassword = false) {
     const button = event.currentTarget;
-    const enabled = $('#admin-login-enabled').checked;
+    const enabled = true;
     const newPassword = includePassword ? $('#admin-new-password').value : '';
     const confirmPassword = includePassword ? $('#admin-confirm-password').value : '';
-    if (adminSecuritySettings.login_enabled && !enabled && !await window.ClassNoteUI.confirm('关闭管理员登录后，任何能访问此网址的人都可以管理 ClassNote 数据。仍要关闭吗？')) return;
     if (newPassword && newPassword !== confirmPassword) {
       $('#admin-security-feedback').textContent = '两次输入的管理员密码不一致。';
       $('#admin-security-feedback').dataset.error = 'true';
@@ -5182,18 +5490,17 @@
     delete $('#admin-security-feedback').dataset.error;
     try {
       const result = await api('/api/admin/security', { method: 'PUT', body: {
-        login_enabled: enabled,
         current_password: $('#admin-current-password').value,
         new_password: newPassword,
         confirm_password: confirmPassword
       } });
       adminSecuritySettings = result;
       if (result.session_revoked) {
-        showAuthGate('管理员登录已开启，请使用新密码登录。');
+        showAuthGate('管理员密码已更新，请使用新密码重新登录。');
         return;
       }
       await loadAdminSecuritySettings();
-      toast(newPassword ? '管理员密码已更新。' : enabled ? '管理员登录已开启。' : '管理员登录已关闭。', enabled ? 'success' : 'warning');
+      toast(newPassword ? '管理员密码已更新。' : '管理员密码登录由服务端持续强制启用。', 'success');
     } catch (error) {
       $('#admin-security-feedback').textContent = error.message || '保存失败，请重试。';
       $('#admin-security-feedback').dataset.error = 'true';
@@ -5205,7 +5512,6 @@
   $('#admin-password-edit-open').addEventListener('click', openAdminPasswordEditor);
   $('#admin-password-edit-cancel').addEventListener('click', closeAdminPasswordEditor);
   $('#admin-password-edit-save').addEventListener('click', event => void saveAdminSecuritySettings(event, true));
-  $('#admin-security-save').addEventListener('click', event => void saveAdminSecuritySettings(event, false));
   $('#reduce-motion').addEventListener('change', event => {
     document.body.classList.toggle('reduce-motion', event.target.checked);
     try { localStorage.setItem('classnote.admin.reduce-motion', event.target.checked ? 'true' : 'false'); } catch {}
@@ -5359,12 +5665,7 @@
     button.disabled = true;
     try {
       await api('/api/admin/logout', { method: 'POST', body: {} });
-      if (adminSecuritySettings.login_enabled) showAuthGate('已退出管理端。');
-      else {
-        const session = await api('/api/admin/session');
-        await initializeWorkspace(session);
-        toast('管理员登录已关闭，工作台保持可访问。', 'warning');
-      }
+      showAuthGate('已退出管理端。');
     } catch (error) {
       toast(error.message || '退出失败，请重试。', 'error');
     } finally {

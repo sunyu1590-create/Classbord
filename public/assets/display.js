@@ -767,7 +767,7 @@
       $('#information-course-count').textContent=dayCourses.length?`${dayCourses.length} 节`:'';
       for(const course of dayCourses){const row=document.createElement('div');row.className='information-course-row';row.dataset.state=current===course?'current':next===course?'next':course._end<=nowMinutes?'past':'upcoming';const time=document.createElement('time');time.textContent=`${course.start_time}–${course.end_time}`;const title=document.createElement('strong');title.textContent=course.title;row.append(time,title);courseList.append(row);}
       const taskList=$('#information-task-list');taskList.replaceChildren();const taskSection=$('#information-tasks');taskSection.hidden=settings.information_show_tasks===false||!tasks.length;$('#information-task-count').textContent=tasks.length?`${tasks.length} 项`:'';
-      for(const task of tasks.slice(0,4)){const row=document.createElement('div');row.className='information-task-row';const title=document.createElement('strong');title.textContent=task.title;row.append(title);if(task.content){const detail=document.createElement('p');detail.textContent=task.content;row.append(detail);}if(task.due_date){const due=document.createElement('time');due.textContent=`截止 ${formatDate(task.due_date)}`;row.append(due);}taskList.append(row);}
+      for(const task of tasks.slice(0,4)){const row=document.createElement('div');row.className='information-task-row';const title=document.createElement('strong');title.textContent=task.title;row.append(title);if(task.subject){const subject=document.createElement('small');subject.className='information-task-subject';subject.textContent=task.subject;row.append(subject);}if(task.content){const detail=document.createElement('p');detail.textContent=task.content;row.append(detail);}if(task.due_date){const due=document.createElement('time');due.textContent=`截止 ${formatDate(task.due_date)}`;row.append(due);}taskList.append(row);}
       const announcementSection=$('#information-announcement');announcementSection.hidden=settings.information_show_announcements===false||!announcementCache;
       $('#information-announcement-title').textContent=announcementCache?.title||'';$('#information-announcement-content').textContent=String(announcementCache?.content||'').replace(/[#*_`>]/g,'').slice(0,240);$('#information-announcement-date').textContent=announcementCache?.published_at?formatDate(announcementCache.published_at):'';
       const eventHost=$('#information-event-list');eventHost.replaceChildren();$('#information-events').hidden=!events.length;
@@ -1986,7 +1986,7 @@
     announcementCache=announcement;
     const section = $('#announcement-screen');
     const inlineMode = document.body.dataset.displayMode === 'information';
-    const publicationId = announcement ? `${announcement.id}:${announcement.published_at || ''}` : '';
+    const publicationId = announcement ? (announcement.publication_id || `${announcement.id}:${announcement.published_at || ''}`) : '';
     const fingerprint = announcement ? `${publicationId}:${announcement.title || ''}:${announcement.content || ''}:${announcement.display_duration_seconds || 0}:${announcement.reminder_enabled ?? 1}:${announcement.reminder_duration_seconds || 3}:${inlineMode?'inline':'overlay'}` : `empty:${inlineMode?'inline':'overlay'}`;
     if (fingerprint === activeAnnouncementFingerprint) return;
     activeAnnouncementFingerprint = fingerprint;

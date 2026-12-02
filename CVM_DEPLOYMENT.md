@@ -4,7 +4,7 @@ This deployment runs the current Worker bundle on a Tencent CVM with persistent 
 
 ## Files and secrets
 
-- Keep `.env` outside source control. It must contain `SESSION_SECRET`, `ADMIN_PASSWORD_HASH`, `CLASSNOTE_SITE_HOST`, and `CLASSNOTE_PUBLIC_BASE_URL`.
+- Keep `.env` outside source control. It must contain `SESSION_SECRET`, `ADMIN_PASSWORD_HASH`, and `CLASSNOTE_SITE_HOST`. `CLASSNOTE_PUBLIC_BASE_URL` is optional; when omitted, generated links use the forwarded request origin.
 - Put the database snapshot at the project root as `classnote-db-predeploy-20261128.json.gz` before the first migration.
 - Persistent database, uploaded media, and generated backups are stored in the Docker volume `classnote-data`.
 - The database snapshot includes the database rows, but not the original private media object bytes. Those files must be restored separately if they are available.
@@ -22,9 +22,11 @@ docker compose -f docker-compose.cvm.yml ps
 curl --fail http://127.0.0.1/healthz
 ```
 
-The import is idempotent by snapshot hash. Before running the import against a non-empty volume, take a separate database copy and inspect it; rerunning the same snapshot is a no-op, and a successful import preserves foreign-key integrity.
+The snapshot importer is for first-time restore only. It is idempotent when the exact snapshot hash was already imported; a different snapshot replaces rows in matching tables and can overwrite current records. Do not run the migration-profile importer to update an already-active installation. Preserve its existing Compose project and `classnote-data` volume, and let the app apply pending SQL migrations at startup.
 
-`CLASSNOTE_PUBLIC_BASE_URL` is the externally verified browser address (for example `https://classnote.example.com`). It is used for generated pairing and help links; ordinary browser API calls remain same-origin. Do not set it to an address with an invalid TLS certificate. A bare IP normally cannot obtain a public HTTPS certificate: use a real domain before advertising HTTPS/WSS, or intentionally serve HTTP only on a trusted private network.
+For an existing CVM installation, first verify which Compose project and named volume the running container actually uses. Keep the project name unchanged so Compose attaches the same `/data` volume. Confirm a current database/media backup and keep the previous app image available before rebuilding. Do not use `docker compose down -v` during an application update.
+
+`CLASSNOTE_PUBLIC_BASE_URL`, if set, must be the externally verified browser origin (for example `https://classnote.example.com`). It is used for generated pairing and help links; ordinary browser API calls remain same-origin. Do not set it to an address with an invalid TLS certificate. Verify the certificate independently before claiming HTTPS/WSS is trusted; if the server is accessed by IP, confirm the certificate actually covers that IP or use a domain with a valid certificate.
 
 ## Migration behavior
 

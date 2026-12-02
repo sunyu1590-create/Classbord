@@ -8,7 +8,6 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const config = JSON.parse(await readFile(path.join(root, 'cloudbaserc.json'), 'utf8'));
 const execFileAsync = promisify(execFile);
 const cli = process.env.TCB_BIN || '/home/agent/.local/bin/tcb';
-const disableLoginForRecovery = process.argv.includes('--disable-login');
 
 async function execute(sql) {
   try {
@@ -36,12 +35,8 @@ BEGIN
   END LOOP;
 END;
 $$`);
-if (disableLoginForRecovery) {
-  await execute(`UPDATE public.admin_security_settings SET login_enabled=0,
-    updated_at=to_char(NOW() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') WHERE id=1`);
-}
 const rows = await execute('SELECT login_enabled, (password_hash <> \'\') AS has_password FROM public.admin_security_settings WHERE id=1');
 const columns = rows.Columns || [];
 const values = JSON.parse(rows.Rows?.[0] || '[]');
 const current = Object.fromEntries(columns.map((column, index) => [column, values[index]]));
-console.log(JSON.stringify({ migration: '20261128003200_admin_security_settings', login_enabled: Number(current.login_enabled) !== 0, has_password: Boolean(current.has_password), recovery_disabled: disableLoginForRecovery }));
+console.log(JSON.stringify({ migration: '20261128003200_admin_security_settings', login_enforced: true, configured_flag: Number(current.login_enabled) !== 0, has_password: Boolean(current.has_password) }));

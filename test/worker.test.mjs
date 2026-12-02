@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { pbkdf2Sync } from 'node:crypto';
+import { createHmac, pbkdf2Sync } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -176,6 +176,7 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.match(result.text, /markdown-renderer\.js/);
     assert.match(result.text, /katex\.min\.css/);
     assert.match(result.text, /assets\/industrial\.css/);
+    assert.match(result.text, /assets\/design-tokens\.css/);
     assert.match(result.text, /帮助中心/);
     assert.match(result.text, /id="task-filter"/);
     assert.match(result.text, /id="media-upload-progress"/);
@@ -213,18 +214,22 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     result = await call('/assets/industrial.css');
     assert.equal(result.response.status, 200);
     assert.match(result.text, /font-family:\s*"OPPO Sans 4\.0"/);
-    assert.match(result.text, /--cn-font-sans:\s*"OPPO Sans 4\.0"/);
+    assert.match(result.text, /grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/);
+    result = await call('/assets/design-tokens.css');
+    assert.equal(result.response.status, 200);
     assert.match(result.text, /--cn-dark-bg:\s*#101113/);
     assert.match(result.text, /--cn-dark-action:\s*#91a9cb/);
     assert.match(result.text, /--cn-light-action:\s*#687f9f/);
-    assert.match(result.text, /grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/);
     assert.match(result.text, /--cn-radius-button:\s*9px/);
+    assert.match(result.text, /--cn-motion-page:\s*300ms/);
+    assert.match(result.text, /--cn-glass-blur:\s*10px/);
+    assert.match(result.text, /--cn-font-sans:\s*"OPPO Sans 4\.0"/);
+    assert.match(result.text, /--surface-soft:\s*var\(--panel-soft\)/);
     result = await call('/assets/display.css');
     assert.match(result.text, /desktop-clock-group\[data-clock-style="flip"\]/);
     assert.match(result.text, /desktop-clock-wallpaper-image/);
     assert.match(result.text, /whiteboard-screen\[data-background-tone="dark"\] \.display-whiteboard-header/);
     assert.doesNotMatch(result.text, /whiteboard-screen\[data-background="(?:green|graphite|blue)"\] \{ background:[^}]*color:/);
-    assert.match(result.text, /--surface-soft: var\(--panel-soft\)/);
     result = await call('/assets/classnote-interactions.js');
     assert.match(result.text, /nativeControlSelector='\[data-native-control\],\.sr-only'/);
     assert.match(result.text, /controlsWithin\(root,'select'\)/);
@@ -265,11 +270,27 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(fontResponse.headers.get('Content-Type'), 'font/woff2');
     assert.deepEqual([...new Uint8Array(await fontResponse.arrayBuffer()).slice(0, 4)], [119, 79, 70, 50]);
 
+    sqlite.prepare('UPDATE admin_security_settings SET login_enabled=0,password_hash=? WHERE id=1').run(env.ADMIN_PASSWORD_HASH);
+    env.RUNTIME_PLATFORM = '腾讯云 CVM / SQLite / 本地对象存储';
     result = await call('/api/admin/session');
     assert.equal(result.response.status, 401);
     assert.equal((await call('/api/admin/classes')).response.status, 401);
+    const legacySid = 'admin_legacy-session-issued-with-login-disabled';
+    const legacySignature = createHmac('sha256', env.SESSION_SECRET).update(legacySid).digest('base64url');
+    const legacyExpiry = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    sqlite.prepare('INSERT INTO admin_sessions(sid,csrf_token,expires_at,created_at,active_class_id) VALUES(?,?,?,?,?)')
+      .run(legacySid, 'legacy-csrf-token', legacyExpiry, new Date().toISOString(), 'default');
+    assert.equal((await call('/api/admin/session', { cookie: `classnote.sid=${legacySid}.${legacySignature}`, anonymous: true })).response.status, 401,
+      'sessions issued by legacy anonymous login must fail closed after migration');
     assert.equal((await call('/api/admin/login', { method: 'POST', body: { password: adminPassword } })).response.status, 403);
     assert.equal((await call('/api/admin/login', { method: 'POST', body: { password: 'wrong-password-2026' }, origin: base })).response.status, 401);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      assert.equal((await call('/api/admin/login', { method: 'POST', body: { password: 'wrong-password-2026' }, origin: base })).response.status, 401);
+    }
+    const limitedLogin = await call('/api/admin/login', { method: 'POST', body: { password: adminPassword }, origin: base });
+    assert.equal(limitedLogin.response.status, 429);
+    assert.ok(Number(limitedLogin.response.headers.get('Retry-After')) > 0);
+    sqlite.prepare('DELETE FROM admin_login_attempt_limits').run();
     result = await call('/api/admin/login', { method: 'POST', body: { password: adminPassword }, origin: base });
     assert.equal(result.response.status, 200, result.text);
     const csrf = result.result.data.csrf_token;
@@ -278,6 +299,20 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     defaultCsrf = csrf;
     assert.match(result.response.headers.get('Set-Cookie'), /HttpOnly; SameSite=Strict; Secure/);
     assert.equal((await call('/api/admin/session', { cookie })).result.data.authenticated, true);
+    assert.equal((await call('/api/admin/security', { cookie })).result.data.login_enabled, true);
+    const disabledSecurity = await call('/api/admin/security', { method: 'PUT', body: { login_enabled: false }, cookie, csrf });
+    assert.equal(disabledSecurity.response.status, 409);
+    let systemStatus = await call('/api/admin/status', { cookie });
+    assert.equal(systemStatus.response.status, 200, systemStatus.text);
+    assert.equal(systemStatus.result.data.node, env.RUNTIME_PLATFORM);
+    assert.equal(systemStatus.result.data.database.status, 'unavailable');
+    assert.equal(systemStatus.result.data.database_size_bytes, null);
+    assert.equal(systemStatus.result.data.backup_storage.status, 'available');
+    env.DATABASE_CAPABILITIES = { dialect: 'sqlite', label: 'test SQLite adapter', async getMetrics() { return { size_bytes: 4096 }; } };
+    systemStatus = await call('/api/admin/status', { cookie });
+    assert.equal(systemStatus.result.data.database.dialect, 'sqlite');
+    assert.equal(systemStatus.result.data.database_size_bytes, 4096);
+    assert.equal(systemStatus.result.data.node, 'test SQLite adapter');
     result = await call('/api/display/state');
     assert.equal(result.result.data.settings.mode, 'standard');
     assert.equal(result.result.data.settings.desktop_clock_style, 'digital');
@@ -314,6 +349,63 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(result.response.status, 201);
     const taskId = result.result.data.id;
     assert.ok(Number.isSafeInteger(taskId) && taskId > 0);
+    assert.equal(result.result.data.priority, 'normal', 'legacy task creation defaults to normal priority');
+    assert.equal(result.result.data.pinned, 0, 'legacy task creation defaults to unpinned');
+    result = await call(`/api/admin/tasks/${taskId}`, { method: 'PUT', body: { title: '完成练习', content: '第 3 页 1—5 题', due_date: '2026-10-01', status: 'open', show_on_display: true, priority: 'urgent', pinned: true }, cookie, csrf });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.result.data.priority, 'urgent');
+    assert.equal(result.result.data.pinned, 1);
+    result = await call(`/api/admin/tasks/${taskId}`, { method: 'PUT', body: { title: '完成练习', content: '旧客户端编辑', due_date: '2026-10-01', status: 'open', show_on_display: true }, cookie, csrf });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.result.data.priority, 'urgent', 'older clients that omit task metadata preserve it');
+    assert.equal(result.result.data.pinned, 1, 'older clients that omit task metadata preserve pin state');
+    result = await call(`/api/admin/tasks/${taskId}`, { method: 'PUT', body: { title: '完成练习', content: '', due_date: '', status: 'open', show_on_display: true, priority: 'critical', pinned: false }, cookie, csrf });
+    assert.equal(result.response.status, 400, 'unsupported task priorities are rejected');
+    result = await call('/api/admin/tasks');
+    assert.equal(result.result.data[0].id, taskId, 'urgent pinned open tasks are ordered before regular tasks');
+    const taskSubjectResult=await call('/api/admin/knowledge/subjects',{method:'POST',body:{name:'任务数学'},cookie,csrf});
+    assert.equal(taskSubjectResult.response.status,201);const taskSubjectId=taskSubjectResult.result.data.id;
+    assert.equal((await call('/api/admin/tasks',{method:'POST',body:{title:'不存在学科',subject_id:'sub_missing_subject'},cookie,csrf})).response.status,400,'task subject IDs must belong to the active class');
+    const invalidRepeat = await call('/api/admin/tasks', { method:'POST', body:{title:'缺少截止时间的重复任务',repeat_rule:'weekly'}, cookie, csrf });
+    assert.equal(invalidRepeat.response.status,400,'recurring tasks require a due date');
+    result = await call('/api/admin/tasks', { method:'POST', body:{title:'每周练习',content:'完成本周练习',due_date:'2026-12-04',status:'open',repeat_rule:'weekly',subject_id:taskSubjectId,show_on_display:true,priority:'high',pinned:true}, cookie, csrf });
+    assert.equal(result.response.status,201);assert.equal(result.result.data.repeat_rule,'weekly');assert.equal(result.result.data.subject_id,taskSubjectId);
+    const recurringTaskId=result.result.data.id;
+    const recurringSeries=sqlite.prepare('SELECT recurrence_series_id FROM learning_tasks WHERE id=?').get(recurringTaskId).recurrence_series_id;
+    assert.match(recurringSeries,/^[A-F0-9]{32}$/);
+    const completeRecurring=()=>call(`/api/admin/tasks/${recurringTaskId}`,{method:'PUT',body:{title:'每周练习',content:'完成本周练习',due_date:'2026-12-04',status:'done',repeat_rule:'weekly',show_on_display:true,priority:'high',pinned:true},cookie,csrf});
+    result=await completeRecurring();assert.equal(result.response.status,200);
+    let occurrences=sqlite.prepare('SELECT id,due_date,status,show_on_display,priority,pinned FROM learning_tasks WHERE recurrence_series_id=? ORDER BY due_date').all(recurringSeries);
+    assert.equal(occurrences.length,2,'completion creates exactly one next occurrence');
+    assert.deepEqual(occurrences.map(item=>[item.due_date,item.status]),[['2026-12-04','done'],['2026-12-11','open']]);
+    assert.deepEqual([occurrences[1].show_on_display,occurrences[1].priority,occurrences[1].pinned,sqlite.prepare('SELECT subject_id FROM learning_tasks WHERE id=?').get(occurrences[1].id).subject_id],[1,'high',1,taskSubjectId],'the next occurrence preserves classroom metadata');
+    result=await completeRecurring();assert.equal(result.response.status,200);
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM learning_tasks WHERE recurrence_series_id=?').get(recurringSeries).count,2,'repeating completion of an already completed task does not duplicate the next occurrence');
+    result=await call(`/api/admin/tasks/${recurringTaskId}`,{method:'PUT',body:{title:'每周练习',content:'完成本周练习',due_date:'2026-12-04',status:'open',repeat_rule:'weekly',show_on_display:true,priority:'high',pinned:true},cookie,csrf});
+    assert.equal(result.response.status,200);result=await completeRecurring();assert.equal(result.response.status,200);
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM learning_tasks WHERE recurrence_series_id=?').get(recurringSeries).count,2,'reopening and re-completing the same period remains idempotent');
+    const nextOccurrence=occurrences[1];
+    result=await call('/api/admin/tasks/batch',{method:'POST',body:{action:'complete',ids:[nextOccurrence.id]},cookie,csrf});
+    assert.equal(result.result.data.succeeded,1);
+    assert.equal(sqlite.prepare('SELECT due_date FROM learning_tasks WHERE recurrence_series_id=? AND status=\'open\'').get(recurringSeries).due_date,'2026-12-18','batch completion advances the next occurrence');
+    assert.equal((await call('/api/display/state')).result.data.tasks.some(item=>item.title==='每周练习'&&item.subject==='任务数学'),true,'the display task feed resolves the class subject name');
+    const dailyTask=await call('/api/admin/tasks',{method:'POST',body:{title:'每日练习',due_date:'2026-12-02',repeat_rule:'daily'},cookie,csrf});
+    assert.equal(dailyTask.response.status,201);
+    assert.equal((await call(`/api/admin/tasks/${dailyTask.result.data.id}`,{method:'PUT',body:{title:'每日练习',due_date:'2026-12-02',status:'done',repeat_rule:'daily',show_on_display:false},cookie,csrf})).response.status,200);
+    assert.equal(sqlite.prepare('SELECT due_date FROM learning_tasks WHERE recurrence_series_id=(SELECT recurrence_series_id FROM learning_tasks WHERE id=?) ORDER BY due_date DESC LIMIT 1').get(dailyTask.result.data.id).due_date,'2026-12-03');
+    const weekdayTask=await call('/api/admin/tasks',{method:'POST',body:{title:'工作日练习',due_date:'2026-12-04',repeat_rule:'weekdays'},cookie,csrf});
+    assert.equal(weekdayTask.response.status,201);
+    assert.equal((await call(`/api/admin/tasks/${weekdayTask.result.data.id}`,{method:'PUT',body:{title:'工作日练习',due_date:'2026-12-04',status:'done',repeat_rule:'weekdays'},cookie,csrf})).response.status,200);
+    assert.equal(sqlite.prepare('SELECT due_date FROM learning_tasks WHERE recurrence_series_id=(SELECT recurrence_series_id FROM learning_tasks WHERE id=?) ORDER BY due_date DESC LIMIT 1').get(weekdayTask.result.data.id).due_date,'2026-12-07','weekday recurrence skips Saturday and Sunday');
+    const stoppedOccurrence=sqlite.prepare('SELECT id,due_date FROM learning_tasks WHERE recurrence_series_id=? AND status=\'open\'').get(recurringSeries);
+    result=await call(`/api/admin/tasks/${stoppedOccurrence.id}`,{method:'PUT',body:{title:'每周练习',content:'停止重复',due_date:stoppedOccurrence.due_date,status:'open',repeat_rule:'none',show_on_display:true,priority:'high',pinned:true},cookie,csrf});
+    assert.equal(result.response.status,200);assert.equal(result.result.data.recurrence_series_id,null,'stopping a task series clears its recurrence link');
+    result=await call(`/api/admin/tasks/${stoppedOccurrence.id}`,{method:'PUT',body:{title:'每周练习',content:'停止重复',due_date:stoppedOccurrence.due_date,status:'done',repeat_rule:'none',show_on_display:true,priority:'high',pinned:true},cookie,csrf});
+    assert.equal(result.response.status,200);assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM learning_tasks WHERE recurrence_series_id=?').get(recurringSeries).count,2,'a stopped next occurrence is detached from the series and does not generate another period');
+    assert.equal((await call(`/api/admin/tasks/${recurringTaskId}`,{method:'PUT',body:{title:'已完成周期',content:'',due_date:'2026-12-04',status:'done',repeat_rule:'weekly',show_on_display:true,priority:'high',pinned:true},cookie,csrf})).response.status,200);
+    assert.equal((await call(`/api/admin/tasks/${recurringTaskId}`,{method:'PUT',body:{title:'已完成周期',content:'',due_date:'2026-12-04',status:'done',repeat_rule:'daily',show_on_display:true,priority:'high',pinned:true},cookie,csrf})).response.status,409,'editing a completed recurrence cannot silently rewrite an already-created next period');
+    assert.equal((await call(`/api/admin/knowledge/subjects/${encodeURIComponent(taskSubjectId)}`,{method:'DELETE',cookie,csrf})).response.status,200);
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM learning_tasks WHERE subject_id=?').get(taskSubjectId).count,0,'deleting a class subject moves linked tasks to uncategorized');
     result = await call('/api/admin/announcements', { method: 'POST', body: { title: '课间通知', content: '请整理实验器材。', pinned: true, display_duration_seconds: 120, reminder_enabled: true, reminder_duration_seconds: 3 }, cookie, csrf });
     assert.equal(result.response.status, 201);
     const announcementId = result.result.data.id;
@@ -321,15 +413,122 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(result.result.data.display_duration_seconds, 120);
     assert.equal(result.result.data.reminder_duration_seconds, 3);
     assert.ok(Number.isSafeInteger(announcementId) && announcementId > 0);
-    assert.equal((await call(`/api/admin/announcements/${announcementId}/publish`, { method: 'POST', body: {}, cookie, csrf })).response.status, 200);
+    result = await call(`/api/admin/announcements/${announcementId}/publish`, { method: 'POST', body: {}, cookie, csrf });
+    assert.equal(result.response.status, 200);
+    const initialAnnouncementPublicationId = result.result.data.publication_id;
+    assert.ok(initialAnnouncementPublicationId);
     result = await call('/api/display/state');
     assert.equal(result.result.data.announcement.id, announcementId);
     assert.equal(result.result.data.announcement.reminder_enabled, 1);
     assert.equal(result.result.data.announcement.reminder_duration_seconds, 3);
     assert.equal(result.result.data.tasks.some(task => task.id === taskId), true);
+    result = await call(`/api/admin/announcements/${announcementId}/pause`, { method: 'POST', body: {}, cookie, csrf });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.result.data.status, 'paused');
+    assert.ok(result.result.data.paused_remaining_seconds > 0);
+    const announcementPausedAt = result.result.data.paused_at;
+    result = await call(`/api/admin/announcements/${announcementId}`, { method: 'PUT', body: {
+      title: '课间通知已修改', content: '编辑公告时保持暂停状态。', preserve_status: true,
+      pinned: true, display_duration_seconds: 120, reminder_enabled: true, reminder_duration_seconds: 3
+    }, cookie, csrf });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.result.data.status, 'paused', 'editing a paused announcement in preserve mode must not resume it');
+    assert.equal(result.result.data.paused_at, announcementPausedAt);
+    assert.equal(result.result.data.publication_id, initialAnnouncementPublicationId, 'editing without republishing must retain the publication identity');
+    assert.equal((await call('/api/display/state')).result.data.announcement, null, 'a paused announcement must stop displaying immediately');
+    assert.equal((await call('/api/admin/announcements')).result.data.find(item => item.id === announcementId).status, 'paused');
+    result = await call(`/api/admin/announcements/${announcementId}/resume`, { method: 'POST', body: {}, cookie, csrf });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.result.data.status, 'published');
+    assert.equal(result.result.data.publication_id, initialAnnouncementPublicationId, 'resuming must retain the publication identity so the first reminder is not repeated');
+    assert.equal((await call('/api/display/state')).result.data.announcement.id, announcementId, 'resume restores the active announcement');
     assert.equal((await call(`/api/admin/announcements/${announcementId}/stop`, { method: 'POST', body: {}, cookie, csrf })).response.status, 200);
     result = await call('/api/display/state');
     assert.equal(result.result.data.announcement, null);
+    result = await call(`/api/admin/announcements/${announcementId}/publish`, { method: 'POST', body: {}, cookie, csrf });
+    assert.equal(result.response.status, 200);
+    assert.notEqual(result.result.data.publication_id, initialAnnouncementPublicationId, 'a deliberate republish creates a new reminder identity');
+    await call(`/api/admin/announcements/${announcementId}/stop`, { method: 'POST', body: {}, cookie, csrf });
+
+    result = await call('/api/admin/announcements', { method: 'POST', body: {
+      title: '原子发布回归', content: '保存与立即展示由单次请求完成。', publish_now: true,
+      pinned: false, display_duration_seconds: 0, reminder_enabled: false, reminder_duration_seconds: 3
+    }, cookie, csrf });
+    assert.equal(result.response.status, 201);
+    const lifecycleAnnouncementId = result.result.data.id;
+    assert.equal(result.result.data.status, 'published');
+    assert.equal((await call('/api/display/state')).result.data.announcement.id, lifecycleAnnouncementId);
+    sqlite.exec("CREATE TRIGGER fail_announcement_publish_log BEFORE INSERT ON system_logs WHEN NEW.action='announcement.update_publish' BEGIN SELECT RAISE(ABORT,'forced audit failure'); END");
+    result = await call(`/api/admin/announcements/${lifecycleAnnouncementId}`, { method: 'PUT', body: {
+      title: '不应保存的修改', content: '事务失败时内容和发布状态都应回滚。', publish_now: true,
+      pinned: false, display_duration_seconds: 0, reminder_enabled: false, reminder_duration_seconds: 3
+    }, cookie, csrf });
+    assert.equal(result.response.status, 500, 'a failed atomic audit batch must be reported as an error');
+    const unchangedAnnouncement = sqlite.prepare('SELECT title,content,status FROM classroom_announcements WHERE id=?').get(lifecycleAnnouncementId);
+    assert.equal(unchangedAnnouncement.title, '原子发布回归');
+    assert.equal(unchangedAnnouncement.content, '保存与立即展示由单次请求完成。');
+    assert.equal(unchangedAnnouncement.status, 'published', 'the published record must remain unchanged when the atomic batch fails');
+    sqlite.exec('DROP TRIGGER fail_announcement_publish_log');
+    assert.equal((await call(`/api/admin/announcements/${lifecycleAnnouncementId}/pause`, { method: 'POST', body: {}, cookie, csrf })).response.status, 200);
+    result = await call(`/api/admin/announcements/${lifecycleAnnouncementId}`, { method: 'DELETE', body: {}, cookie, csrf });
+    assert.equal(result.response.status, 200);
+    assert.equal((await call('/api/admin/announcements')).result.data.some(item => item.id === lifecycleAnnouncementId), false);
+    result = await call('/api/admin/announcements?view=trash');
+    const trashedAnnouncement = result.result.data.find(item => item.id === lifecycleAnnouncementId);
+    assert.ok(trashedAnnouncement);
+    assert.equal(trashedAnnouncement.status, 'paused', 'moving a paused announcement to trash preserves its lifecycle state');
+    assert.equal((await call(`/api/admin/announcements/${lifecycleAnnouncementId}/restore`, { method: 'POST', body: {}, cookie, csrf })).result.data.status, 'paused');
+    assert.equal((await call('/api/display/state')).result.data.announcement, null, 'restoring a paused announcement must not publish it');
+    assert.equal((await call(`/api/admin/announcements/${lifecycleAnnouncementId}/resume`, { method: 'POST', body: {}, cookie, csrf })).response.status, 200);
+    assert.equal((await call('/api/display/state')).result.data.announcement.id, lifecycleAnnouncementId);
+    await call(`/api/admin/announcements/${lifecycleAnnouncementId}`, { method: 'DELETE', body: {}, cookie, csrf });
+    assert.equal((await call(`/api/admin/announcements/${lifecycleAnnouncementId}/permanent`, { method: 'DELETE', cookie, csrf })).response.status, 200);
+    assert.equal(sqlite.prepare('SELECT id FROM classroom_announcements WHERE id=?').get(lifecycleAnnouncementId), undefined);
+
+    result = await call('/api/admin/announcements', { method: 'POST', body: {
+      title: '暂停期间过期回归', content: '绝对有效期不随暂停冻结。', publish_now: true,
+      expires_at: new Date(Date.now() + 60_000).toISOString(), display_duration_seconds: 0,
+      reminder_enabled: false, reminder_duration_seconds: 3
+    }, cookie, csrf });
+    assert.equal(result.response.status, 201);
+    const expiryWhilePausedId = result.result.data.id;
+    assert.equal((await call(`/api/admin/announcements/${expiryWhilePausedId}/pause`, { method: 'POST', body: {}, cookie, csrf })).response.status, 200);
+    sqlite.prepare('UPDATE classroom_announcements SET expires_at=? WHERE id=?').run(new Date(Date.now() - 1000).toISOString(), expiryWhilePausedId);
+    assert.equal((await call('/api/admin/announcements')).result.data.find(item => item.id === expiryWhilePausedId).status, 'expired', 'a paused item whose absolute expiry passed must be projected as expired');
+    result = await call(`/api/admin/announcements/${expiryWhilePausedId}/resume`, { method: 'POST', body: {}, cookie, csrf });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.result.data.status, 'expired');
+
+    result = await call('/api/admin/announcements', { method: 'POST', body: {
+      title: '暂停中的计划公告', content: '暂停时刻已过但不提前展示。', scheduled_at: new Date(Date.now() + 60_000).toISOString(),
+      expires_at: '', display_duration_seconds: 0, reminder_enabled: false, reminder_duration_seconds: 3
+    }, cookie, csrf });
+    assert.equal(result.response.status, 201);
+    const pausedScheduleId = result.result.data.id;
+    assert.equal((await call(`/api/admin/announcements/${pausedScheduleId}/pause`, { method: 'POST', body: {}, cookie, csrf })).response.status, 200);
+    sqlite.prepare('UPDATE classroom_announcements SET scheduled_at=? WHERE id=?').run(new Date(Date.now() - 1000).toISOString(), pausedScheduleId);
+    assert.equal(await worker.scheduled({ cron: '' }, env), true);
+    assert.equal(sqlite.prepare('SELECT status FROM classroom_announcements WHERE id=?').get(pausedScheduleId).status, 'scheduled', 'scheduler must not publish a paused scheduled announcement');
+    assert.equal((await call('/api/display/state')).result.data.announcement, null);
+    result = await call(`/api/admin/announcements/${pausedScheduleId}/resume`, { method: 'POST', body: {}, cookie, csrf });
+    assert.equal(result.result.data.status, 'published', 'a due scheduled announcement starts when resumed');
+    assert.equal((await call('/api/display/state')).result.data.announcement.id, pausedScheduleId);
+    await call(`/api/admin/announcements/${pausedScheduleId}/stop`, { method: 'POST', body: {}, cookie, csrf });
+
+    const futureAnnouncement = await call('/api/admin/announcements', { method: 'POST', body: {
+      title: '调度只读回归', content: 'GET 不推进状态', scheduled_at: new Date(Date.now() + 60_000).toISOString(),
+      expires_at: '', pinned: false, display_duration_seconds: 0, reminder_enabled: false, reminder_duration_seconds: 3
+    }, cookie, csrf });
+    assert.equal(futureAnnouncement.response.status, 201);
+    sqlite.prepare("UPDATE classroom_announcements SET scheduled_at=?,status='scheduled' WHERE id=?")
+      .run(new Date(Date.now() - 1000).toISOString(), futureAnnouncement.result.data.id);
+    const displayRead = await call('/api/display/state');
+    assert.equal(displayRead.result.data.announcement.id, futureAnnouncement.result.data.id);
+    await call('/api/admin/announcements');
+    assert.equal(sqlite.prepare('SELECT status FROM classroom_announcements WHERE id=?').get(futureAnnouncement.result.data.id).status, 'scheduled', 'GET must not write announcement schedule transitions');
+    assert.equal(await worker.scheduled({ cron: '' }, env), true);
+    assert.equal(sqlite.prepare('SELECT status FROM classroom_announcements WHERE id=?').get(futureAnnouncement.result.data.id).status, 'published', 'the scheduler owns announcement transitions');
+    await call(`/api/admin/announcements/${futureAnnouncement.result.data.id}`, { method: 'DELETE', body: {}, cookie, csrf });
     assert.equal((await call('/api/admin/workspace/preferences', { method: 'PUT', body: { quick_tools: ['random-draw'] }, cookie, csrf })).response.status, 400);
     result = await call('/api/admin/workspace/preferences', { method: 'PUT', body: { quick_tools: ['courses','whiteboard','media'], search_history: ['课间通知'] }, cookie, csrf });
     assert.equal(result.response.status, 200);
@@ -461,9 +660,16 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     result=await call('/api/display/state');assert.equal(result.result.data.settings.mode,'information');assert.ok([layoutId,`layout_${layoutId}`].includes(result.result.data.information_layout.id));
     result=await call('/api/admin/display-plans',{method:'POST',body:{name:'当天演示计划',plan_date:scheduleDate,start_time:'00:00',end_time:'23:59',priority:100,enabled:true,settings:{mode:'desktop_clock'}},cookie,csrf});
     assert.equal(result.response.status,201);const planId=result.result.data.id;
+    const revisionBeforePlanRead=sqlite.prepare('SELECT config_revision FROM display_state WHERE id=1').get().config_revision;
+    const commandsBeforePlanRead=sqlite.prepare('SELECT COUNT(*) AS count FROM display_commands').get().count;
     result=await call('/api/display/state');assert.equal(result.result.data.active_plan.id,planId);assert.equal(result.result.data.settings.mode,'desktop_clock');
+    assert.equal(sqlite.prepare('SELECT config_revision FROM display_state WHERE id=1').get().config_revision,revisionBeforePlanRead,'display state GET must not persist plan commands');
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM display_commands').get().count,commandsBeforePlanRead,'display state GET must not create commands');
+    assert.equal(await worker.scheduled({ cron: '' }, env), true);
+    assert.ok(sqlite.prepare('SELECT config_revision FROM display_state WHERE id=1').get().config_revision>revisionBeforePlanRead,'scheduled processing must persist the matching plan');
     await call(`/api/admin/display-plans/${planId}`,{method:'DELETE',cookie,csrf});
     result=await call('/api/display/state');assert.equal(result.result.data.settings.mode,'information');
+    assert.equal(await worker.scheduled({ cron: '' }, env), true);
     result=await call('/api/admin/display-scenarios');assert.ok(result.result.data.some(item=>item.name==='开始上课'));
     result=await call('/api/admin/display-scenarios',{method:'POST',body:{name:'自定义沉浸场景',icon:'monitor-play',settings:{mode:'immersive',theme:'dark'}},cookie,csrf});
     assert.equal(result.response.status,201);const scenarioId=result.result.data.id;
@@ -500,6 +706,33 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal((await call(`/api/admin/display-config/presets/${displayPresetId}`,{method:'DELETE',cookie,csrf})).response.status,200);
 
     assert.equal((await call(`/api/admin/tasks/${taskId}`, { method: 'DELETE', cookie, csrf })).response.status, 200);
+    assert.equal((await call('/api/admin/tasks')).result.data.some(item => item.id === taskId), false, 'trashed tasks leave the active list');
+    assert.equal((await call('/api/admin/tasks?view=trash')).result.data.some(item => item.id === taskId && item.deleted_at), true);
+    assert.equal((await call(`/api/admin/tasks/${taskId}/restore`, { method: 'POST', body: {}, cookie, csrf })).response.status, 200);
+    assert.equal((await call('/api/admin/tasks')).result.data.some(item => item.id === taskId), true, 'restored task returns to the active list');
+    assert.equal((await call(`/api/admin/tasks/${taskId}/archive`, { method: 'POST', body: {}, cookie, csrf })).response.status, 200);
+    assert.equal((await call('/api/admin/tasks?view=archived')).result.data.some(item => item.id === taskId && item.archived_at), true);
+    assert.equal((await call(`/api/admin/tasks/${taskId}/unarchive`, { method: 'POST', body: {}, cookie, csrf })).response.status, 200);
+    const batchTasks = await Promise.all(['批量任务甲','批量任务乙'].map(title => call('/api/admin/tasks', { method:'POST', body:{title,content:'batch test'}, cookie, csrf })));
+    const batchTaskIds = batchTasks.map(item => item.result.data.id);
+    result = await call('/api/admin/tasks/batch', { method:'POST', body:{action:'complete',ids:batchTaskIds}, cookie, csrf });
+    assert.equal(result.response.status,200); assert.equal(result.result.data.succeeded,2); assert.equal(result.result.data.failed,0);
+    assert.equal((await call('/api/admin/tasks')).result.data.filter(item => batchTaskIds.includes(item.id) && item.status === 'done').length,2);
+    result = await call('/api/admin/tasks/batch', { method:'POST', body:{action:'trash',ids:batchTaskIds}, cookie, csrf });
+    assert.equal(result.result.data.succeeded,2);
+    result = await call('/api/admin/tasks/batch', { method:'POST', body:{action:'restore',ids:batchTaskIds}, cookie, csrf });
+    assert.equal(result.result.data.succeeded,2);
+    result = await call('/api/admin/tasks/batch', { method:'POST', body:{action:'archive',ids:batchTaskIds}, cookie, csrf });
+    assert.equal(result.result.data.succeeded,2);
+    result = await call('/api/admin/tasks/batch', { method:'POST', body:{action:'unarchive',ids:batchTaskIds}, cookie, csrf });
+    assert.equal(result.result.data.succeeded,2);
+    result = await call('/api/admin/tasks/batch', { method:'POST', body:{action:'trash',ids:batchTaskIds}, cookie, csrf });
+    assert.equal(result.result.data.succeeded,2);
+    assert.equal((await call(`/api/admin/tasks/${batchTaskIds[0]}/permanent`, { method:'DELETE', cookie, csrf })).response.status,200);
+    result = await call('/api/admin/tasks?view=trash');
+    assert.equal(result.result.data.some(item => item.id === batchTaskIds[0]),false);
+    assert.equal(result.result.data.some(item => item.id === batchTaskIds[1]),true);
+    assert.equal((await call('/api/admin/tasks/batch', { method:'POST', body:{action:'archive',ids:[]}, cookie, csrf })).response.status,400);
     assert.equal((await call(`/api/admin/courses/${courseId}`, { method: 'DELETE', cookie, csrf })).response.status, 200);
     assert.equal((await call('/api/admin/display/settings', { method: 'PUT', body: { settings: { mode: 'immersive' } }, anonymous: true })).response.status, 401);
     result = await call('/api/admin/display/settings', {
@@ -555,6 +788,11 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     const expiredCountdown = JSON.parse(countdownRow.settings);
     expiredCountdown.countdown_end_at = new Date(Date.now() - 1000).toISOString();
     sqlite.prepare('UPDATE display_device_states SET settings_json=? WHERE terminal_id=?').run(JSON.stringify(expiredCountdown), selectedDisplayTerminalId);
+    result = await call('/api/admin/display/settings', { extraHeaders: { 'X-ClassNote-Target-Terminal': selectedDisplayTerminalId } });
+    assert.equal(result.result.data.settings.countdown_status, 'finished', 'read-side projection must reflect an expired timer before the scheduler tick');
+    assert.equal(JSON.parse(sqlite.prepare('SELECT settings_json AS settings FROM display_device_states WHERE terminal_id=?').get(selectedDisplayTerminalId).settings).countdown_status, 'running', 'a GET must not persist the projected timer state');
+    assert.equal(await worker.scheduled({ cron: '' }, env), true);
+    assert.equal(JSON.parse(sqlite.prepare('SELECT settings_json AS settings FROM display_device_states WHERE terminal_id=?').get(selectedDisplayTerminalId).settings).countdown_status, 'finished', 'the scheduler persists the timer transition');
     result = await call('/api/display/state');
     assert.equal(result.result.data.settings.countdown_status, 'finished');
     assert.equal(result.result.data.settings.mode, 'desktop_clock');
@@ -576,11 +814,13 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     let focusSettings = JSON.parse(sqlite.prepare('SELECT settings_json AS settings FROM display_device_states WHERE terminal_id=?').get(selectedDisplayTerminalId).settings);
     focusSettings.countdown_end_at = new Date(Date.now() - 1000).toISOString();
     sqlite.prepare('UPDATE display_device_states SET settings_json=? WHERE terminal_id=?').run(JSON.stringify(focusSettings), selectedDisplayTerminalId);
+    assert.equal(await worker.scheduled({ cron: '' }, env), true);
     result = await call('/api/display/state');
     assert.equal(result.result.data.settings.timer_phase, 'break');
     focusSettings = JSON.parse(sqlite.prepare('SELECT settings_json AS settings FROM display_device_states WHERE terminal_id=?').get(selectedDisplayTerminalId).settings);
     focusSettings.countdown_end_at = new Date(Date.now() - 1000).toISOString();
     sqlite.prepare('UPDATE display_device_states SET settings_json=? WHERE terminal_id=?').run(JSON.stringify(focusSettings), selectedDisplayTerminalId);
+    assert.equal(await worker.scheduled({ cron: '' }, env), true);
     result = await call('/api/display/state');
     assert.equal(result.result.data.settings.timer_phase, 'focus');
     assert.equal(result.result.data.settings.timer_cycle_index, 2);
@@ -967,6 +1207,7 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal((await call('/api/knowledge')).result.data.some(entry => entry.date === '2026-11-15'), false);
     assert.equal((await call('/api/admin/scheduled', { method: 'POST', body: { date: '2026-11-15', title: '', content: 'Duplicate', publish_at: publishAt }, cookie, csrf })).response.status, 409);
     sqlite.prepare('UPDATE scheduled_entries SET publish_at=? WHERE id=?').run('2020-01-01T00:00:00.000Z', scheduleId);
+    assert.equal(await worker.scheduled({ cron: '' }, env), true);
     result = await call('/api/knowledge');
     assert.equal(result.result.data.some(entry => entry.date === '2026-11-15'), true);
     assert.equal((await call('/api/admin/scheduled')).result.data.some(entry => entry.id === scheduleId), false);
@@ -1016,7 +1257,7 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(result.result.data.conflicts.length, 1);
 
     await call('/api/admin/courses', { method: 'POST', body: { weekday: 2, title: '快照课程', start_time: '09:00', end_time: '09:40' }, cookie, csrf });
-    await call('/api/admin/tasks', { method: 'POST', body: { title: '快照任务', content: '保留任务', show_on_display: true }, cookie, csrf });
+    await call('/api/admin/tasks', { method: 'POST', body: { title: '快照任务', content: '保留任务', due_date:'2026-10-06', subject_id:subjectId, show_on_display: true, priority: 'high', pinned: true, repeat_rule:'weekly' }, cookie, csrf });
 
     result = await call('/api/admin/backups', { method: 'POST', body: {}, cookie, csrf });
     assert.equal(result.response.status, 201);
@@ -1028,7 +1269,7 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(snapshot.result.knowledge_entry_user_state.some(item => item.entry_id === entryId && item.favorite === 1), true);
     assert.equal(snapshot.result.whiteboard_snapshots.some(item=>item.title==='几何复习板书'),true);
     assert.equal(snapshot.result.class_schedule.some(item => item.title === '快照课程'), true);
-    assert.equal(snapshot.result.learning_tasks.some(item => item.title === '快照任务'), true);
+    assert.equal(snapshot.result.learning_tasks.some(item => item.title === '快照任务' && item.priority === 'high' && item.pinned === 1 && item.repeat_rule==='weekly' && /^[A-F0-9]{32}$/.test(item.recurrence_series_id) && item.subject_id===subjectId), true);
     assert.equal(snapshot.result.class_students.length, 3);
     assert.equal(snapshot.result.classroom_roll_call_draws.length, 3);
     assert.equal(typeof snapshot.result.display_state.settings, 'string');
@@ -1043,7 +1284,7 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     result = await call('/api/knowledge');
     assert.equal(result.result.data.some(entry => entry.date === '2026-10-05'), false);
     assert.equal((await call('/api/admin/courses')).result.data.some(item => item.title === '快照课程'), true);
-    assert.equal((await call('/api/admin/tasks')).result.data.some(item => item.title === '快照任务'), true);
+    assert.equal((await call('/api/admin/tasks')).result.data.some(item => item.title === '快照任务' && item.priority === 'high' && item.pinned === 1 && item.repeat_rule==='weekly' && item.recurrence_series_id && item.subject_id===subjectId), true, 'backup restore preserves task priority, pin, recurrence and subject metadata');
     result = await call(`/api/admin/knowledge/entries?q=${encodeURIComponent('回归导数')}&limit=20&offset=0`);
     assert.equal(result.result.data.items.some(item => item.id === entryId && item.favorite && item.subject?.id === subjectId && item.tags.some(tag => tag.id === tagId)), true, 'backup restore preserves knowledge metadata and personal state');
     assert.equal((await call('/api/admin/students')).response.status, 404,'student roster endpoints stay unavailable after restore');
@@ -1069,6 +1310,13 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(result.response.status, 200);
     result = await call('/api/admin/session', { cookie });
     assert.equal(result.result.data.active_class_id, classId);
+    result = await call('/api/admin/knowledge/metadata', { cookie });
+    assert.equal(result.result.data.subjects.some(item => item.id === taskSubjectId), false, 'knowledge subjects from the default class are not exposed in another class');
+    assert.equal((await call('/api/admin/tasks', { method:'POST', body:{title:'跨班级学科任务',subject_id:taskSubjectId}, cookie, csrf })).response.status, 400, 'a task cannot reference a subject owned by another class');
+    const isolatedTaskSubject = await call('/api/admin/knowledge/subjects', { method:'POST', body:{name:'隔离班级任务学科'}, cookie, csrf });
+    assert.equal(isolatedTaskSubject.response.status, 201);
+    const isolatedTask = await call('/api/admin/tasks', { method:'POST', body:{title:'隔离班级任务',subject_id:isolatedTaskSubject.result.data.id}, cookie, csrf });
+    assert.equal(isolatedTask.response.status, 201);
     result = await call('/api/admin/entries', {
       method: 'POST', body: { date: '2026-12-01', title: '隔离内容', content: '只属于测试班级。' }, cookie, csrf
     });
@@ -1082,6 +1330,7 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(result.result.data.title, '隔离内容');
     result = await call('/api/admin/classes/active', { method: 'PUT', body: { class_id: 'default' }, cookie, csrf });
     assert.equal(result.response.status, 200);
+    assert.equal((await call('/api/admin/tasks', { cookie })).result.data.some(item => item.title === '隔离班级任务'), false, 'tasks remain isolated when switching back to the default class');
     result=await call(`/api/admin/devices/${deviceC}/move`,{method:'POST',body:{target_class_id:classId},cookie,csrf});
     assert.equal(result.response.status,200,result.text);
     assert.equal((await call('/api/admin/devices',{cookie})).result.data.some(item=>item.terminal_id===deviceC),false,'moved terminal is no longer listed in its source class');

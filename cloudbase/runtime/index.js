@@ -194,13 +194,21 @@ class CloudBaseStorageAdapter {
 }
 
 
-const integerColumns = new Set(['id', 'entry_id', 'version_number', 'position', 'count', 'imported_count', 'skipped_count', 'size', 'priority', 'revision', 'bytes', 'duration_seconds', 'course_id', 'weekday', 'active', 'enabled']);
+const integerColumns = new Set(['id', 'entry_id', 'version_number', 'position', 'count', 'imported_count', 'skipped_count', 'size', 'priority', 'pinned', 'revision', 'bytes', 'duration_seconds', 'course_id', 'weekday', 'active', 'enabled']);
 
 const apiBase = `https://${envId}.api.tcloudbasegateway.com`;
 const db = new PostgresD1Adapter({ apiBase, envId, accessToken: storageKey });
 const bucket = new CloudBaseStorageAdapter({ apiBase, envId, bucketId, accessToken: storageKey });
 const env = {
   DB: db,
+  DATABASE_CAPABILITIES: {
+    dialect: 'postgresql',
+    label: '腾讯云 CloudBase · PostgreSQL · 私有对象存储',
+    async getMetrics(database) {
+      const row = await database.prepare('SELECT pg_database_size(current_database()) AS size_bytes').first();
+      return { size_bytes: Number(row?.size_bytes) };
+    }
+  },
   BUCKET: bucket,
   SESSION_SECRET: sessionSecret,
   ADMIN_PASSWORD_HASH: process.env.ADMIN_PASSWORD_HASH || '',
@@ -254,7 +262,6 @@ const server = createServer(async (incoming, outgoing) => {
   }
 
   try {
-    await runScheduleTick();
     const headers = new Headers();
     for (const [name, value] of Object.entries(incoming.headers)) {
       if (Array.isArray(value)) for (const item of value) headers.append(name, item);

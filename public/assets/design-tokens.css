@@ -1,0 +1,262 @@
+/* ClassNote shared design tokens. Keep visual primitives here so admin and
+   classroom display use the same palette, geometry, material, and motion. */
+:root {
+  color-scheme: dark;
+
+  /* Spacing and shape */
+  --cn-grid: 4px;
+  --cn-space-1: 4px;
+  --cn-space-2: 8px;
+  --cn-space-3: 12px;
+  --cn-space-4: 16px;
+  --cn-space-5: 24px;
+  --cn-space-6: 32px;
+  --cn-radius-input: 9px;
+  --cn-radius-button: 9px;
+  --cn-radius-tool: 10px;
+  --cn-radius-panel: 12px;
+  --cn-radius-float: 14px;
+  --cn-radius-pill: 999px;
+
+  /* Typography */
+  --cn-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  --cn-font-mono: ui-monospace, "SFMono-Regular", "Cascadia Code", "Roboto Mono", Consolas, monospace;
+
+  /* Neutral graphite palette and semantic state colors */
+  --cn-dark-bg: #101113;
+  --cn-dark-surface: #1c1d20;
+  --cn-dark-raised: #24262a;
+  --cn-dark-control: #292b2f;
+  --cn-dark-hover: #2d2f34;
+  --cn-dark-pressed: #34363b;
+  --cn-dark-line: #303236;
+  --cn-dark-line-strong: #494b50;
+  --cn-dark-text: #e9eaec;
+  --cn-dark-text-2: #c4c6ca;
+  --cn-dark-muted: #9699a1;
+  --cn-dark-disabled: #6f727a;
+  --cn-dark-action: #91a9cb;
+  --cn-dark-action-ink: #15171b;
+  --cn-dark-accent: #a2b5d1;
+  --cn-light-bg: #f2f2f5;
+  --cn-light-surface: #fff;
+  --cn-light-raised: #e8e9ed;
+  --cn-light-control: #e4e6ea;
+  --cn-light-hover: #dedfe2;
+  --cn-light-pressed: #d5d7da;
+  --cn-light-line: #dde0e5;
+  --cn-light-line-strong: #bfc4cc;
+  --cn-light-text: #24262b;
+  --cn-light-text-2: #454a53;
+  --cn-light-muted: #777c85;
+  --cn-light-disabled: #a0a2a8;
+  --cn-light-action: #687f9f;
+  --cn-light-action-ink: #fff;
+  --cn-light-accent: #758ba8;
+  --cn-state-ok: #81b9a3;
+  --cn-state-warn: #c4a878;
+  --cn-state-error: #d19a9e;
+  --cn-control-blue: #91aed2;
+  --cn-control-green: #8cbca9;
+  --cn-control-purple: #b3a5d3;
+  --cn-control-amber: #c5ad86;
+  --cn-control-red: #d19a9e;
+  --cn-control-cyan: #8bb9c3;
+
+  /* Solid Glass: reserved for controls and floating layers, never body copy. */
+  --cn-glass-blur: 10px;
+  --cn-glass-light: rgba(252, 252, 253, .96);
+  --cn-glass-dark: rgba(29, 30, 33, .96);
+  --cn-glass-line-light: rgba(34, 38, 46, .12);
+  --cn-glass-line-dark: rgba(255, 255, 255, .13);
+  --cn-glass-shadow: 0 8px 26px rgba(12, 15, 22, .16);
+  --cn-glass-surface: var(--cn-glass-dark);
+  --cn-glass-line: var(--cn-glass-line-dark);
+  --cn-glass-solid-light: #fcfcfd;
+  --cn-glass-solid-dark: #1d1e21;
+
+  /* One motion scale for both web applications. */
+  --cn-ease: cubic-bezier(.2, .7, .2, 1);
+  --cn-time-fast: 120ms;
+  --cn-time-state: 180ms;
+  --cn-time-page: 240ms;
+  --cn-motion-ease-in: cubic-bezier(.22, 1, .36, 1);
+  --cn-motion-ease-out: cubic-bezier(.4, 0, 1, 1);
+  --cn-motion-ease-state: cubic-bezier(.4, 0, .2, 1);
+  --cn-motion-micro: 120ms;
+  --cn-motion-state: 160ms;
+  --cn-motion-control: 210ms;
+  --cn-motion-panel: 260ms;
+  --cn-motion-page: 300ms;
+  --cn-motion-display: 360ms;
+  --cn-motion-media: 420ms;
+}
+
+.admin-page[data-theme="light"],
+.display-page[data-theme="light"] {
+  --cn-glass-surface: var(--cn-glass-light);
+  --cn-glass-line: var(--cn-glass-line-light);
+}
+.admin-page[data-theme="dark"],
+.display-page[data-theme="dark"] {
+  --cn-glass-surface: var(--cn-glass-dark);
+  --cn-glass-line: var(--cn-glass-line-dark);
+}
+
+/* Semantic admin surfaces. This is the only source for the live theme map. */
+.admin-page {
+  --bg: var(--cn-dark-bg);
+  --surface: var(--cn-dark-surface);
+  --surface-raised: var(--cn-dark-raised);
+  --surface-soft: var(--cn-dark-control);
+  --line: var(--cn-dark-line);
+  --line-strong: var(--cn-dark-line-strong);
+  --text: var(--cn-dark-text);
+  --text-2: var(--cn-dark-text-2);
+  --muted: var(--cn-dark-muted);
+  --disabled: var(--cn-dark-disabled);
+  --action: var(--cn-dark-action);
+  --action-bright: var(--cn-dark-accent);
+  --action-soft: rgba(145, 169, 203, .12);
+  --accent: var(--cn-dark-accent);
+  --primary-ink: var(--cn-dark-action-ink);
+  --primary-fill: #e4e6e9;
+  --primary-text: #17191c;
+  --red: var(--cn-control-red);
+  --green: var(--cn-control-green);
+  --amber: var(--cn-control-amber);
+  --control-blue: var(--cn-control-blue);
+  --control-green: var(--cn-control-green);
+  --control-purple: var(--cn-control-purple);
+  --control-amber: var(--cn-control-amber);
+  --control-red: var(--cn-control-red);
+  --control-cyan: var(--cn-control-cyan);
+  --radius-control: var(--cn-radius-button);
+  --radius-panel: var(--cn-radius-panel);
+  --shadow-panel: 0 12px 26px rgba(0, 0, 0, .24);
+  --dock-surface: #24262a;
+  --dock-line: rgba(255, 255, 255, .12);
+  --dock-muted: #a5a7ad;
+  --dock-active: #eef0f2;
+  --dock-active-soft: rgba(255, 255, 255, .075);
+  --icon-filter: brightness(0) invert(1);
+  --action-icon-filter: none;
+  color-scheme: dark;
+  font-family: var(--cn-font-sans);
+  font-variant-numeric: tabular-nums;
+}
+.admin-page[data-theme="light"] {
+  --bg: var(--cn-light-bg);
+  --surface: var(--cn-light-surface);
+  --surface-raised: var(--cn-light-raised);
+  --surface-soft: var(--cn-light-control);
+  --line: var(--cn-light-line);
+  --line-strong: var(--cn-light-line-strong);
+  --text: var(--cn-light-text);
+  --text-2: var(--cn-light-text-2);
+  --muted: var(--cn-light-muted);
+  --disabled: var(--cn-light-disabled);
+  --action: var(--cn-light-action);
+  --action-bright: var(--cn-light-accent);
+  --action-soft: rgba(104, 127, 159, .11);
+  --accent: var(--cn-light-accent);
+  --primary-ink: var(--cn-light-action-ink);
+  --primary-fill: #202226;
+  --primary-text: #f5f5f6;
+  --red: #b6373b;
+  --green: #34774a;
+  --amber: #94601b;
+  --shadow-panel: 0 10px 24px rgba(0, 0, 0, .1);
+  --dock-surface: #fafafa;
+  --dock-line: rgba(0, 0, 0, .11);
+  --dock-muted: #666970;
+  --dock-active: #202226;
+  --dock-active-soft: rgba(0, 0, 0, .065);
+  --icon-filter: none;
+  --action-icon-filter: brightness(0) invert(1);
+  color-scheme: light;
+}
+
+/* Display-specific aliases share the same graphitic tokens while preserving
+   the higher contrast intended for long-distance classroom reading. */
+.display-page {
+  --page-bg: #101010;
+  --panel: #191919;
+  --panel-solid: #191919;
+  --panel-soft: #202020;
+  --ink: #f2f2f2;
+  --ink-body: #e5e5e5;
+  --ink-muted: #a0a0a0;
+  --text: var(--ink);
+  --text-2: var(--ink-body);
+  --muted: var(--ink-muted);
+  --surface: var(--panel);
+  --surface-soft: var(--panel-soft);
+  --surface-raised: var(--panel-soft);
+  --line: #303030;
+  --line-strong: #353535;
+  --stroke: #353535;
+  --stroke-soft: #303030;
+  --accent: #eaeaea;
+  --accent-soft: rgba(255, 255, 255, .1);
+  --action-hi: #f2f2f2;
+  --action: var(--accent);
+  --action-soft: var(--accent-soft);
+  --display-icon-filter: brightness(0) invert(1);
+  --cn-font-sans: "OPPO Sans 4.0", -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  --sans: var(--cn-font-sans);
+  --display-motion-ease: var(--cn-motion-ease-state);
+  --display-motion-fast: var(--cn-motion-micro);
+  --display-motion-panel: var(--cn-motion-control);
+  --display-motion-mode: var(--cn-motion-display);
+  --ambient-a: transparent;
+  --ambient-b: transparent;
+  color-scheme: dark;
+  font-family: var(--cn-font-sans);
+  font-synthesis: weight;
+  font-variant-numeric: tabular-nums;
+}
+.display-page[data-theme="light"] {
+  --page-bg: #f2f2f2;
+  --panel: #fff;
+  --panel-solid: #fff;
+  --panel-soft: #eaeaea;
+  --ink: #171717;
+  --ink-body: #303030;
+  --ink-muted: #707070;
+  --line: #ddd;
+  --line-strong: #d4d4d4;
+  --stroke: #d4d4d4;
+  --stroke-soft: #ddd;
+  --accent: #191919;
+  --accent-soft: rgba(0, 0, 0, .09);
+  --action-hi: #171717;
+  --action: var(--accent);
+  --action-soft: var(--accent-soft);
+  --display-icon-filter: none;
+  color-scheme: light;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --cn-motion-micro: 1ms;
+    --cn-motion-state: 1ms;
+    --cn-motion-control: 1ms;
+    --cn-motion-panel: 1ms;
+    --cn-motion-page: 1ms;
+    --cn-motion-display: 1ms;
+    --cn-motion-media: 1ms;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root { --cn-glass-blur: 0px; }
+  .admin-page[data-theme="light"], .display-page[data-theme="light"] { --cn-glass-surface: var(--cn-glass-solid-light); }
+  .admin-page[data-theme="dark"], .display-page[data-theme="dark"] { --cn-glass-surface: var(--cn-glass-solid-dark); }
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root { --cn-glass-blur: 0px; }
+  .admin-page[data-theme="light"], .display-page[data-theme="light"] { --cn-glass-surface: var(--cn-glass-solid-light); }
+  .admin-page[data-theme="dark"], .display-page[data-theme="dark"] { --cn-glass-surface: var(--cn-glass-solid-dark); }
+}
