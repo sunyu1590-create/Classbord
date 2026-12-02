@@ -40,7 +40,7 @@
    remain in the feature center instead of duplicating a third topbar action. */
 .admin-page #header-settings { display: none; }
 
-/* Compact active dock item: fixed five-slot geometry with an animated label. */
+/* Icon-only dock: fixed five-slot geometry with no active-state label. */
 .admin-page .mobile-dock {
   height: 56px;
   padding: 4px;
@@ -52,11 +52,9 @@
   -webkit-backdrop-filter: blur(var(--cn-glass-blur));
   transition: background-color var(--cn-motion-state) var(--cn-motion-ease-state), border-color var(--cn-motion-state) var(--cn-motion-ease-state);
 }
-.admin-page .dock-item { display: flex; align-items: center; justify-content: center; gap: 0; min-width: 0; min-height: 46px; border-radius: 13px; transition: color var(--cn-motion-state) var(--cn-motion-ease-state), background-color var(--cn-motion-state) var(--cn-motion-ease-state), transform var(--cn-motion-micro) var(--cn-motion-ease-in); }
+.admin-page .dock-item { display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 0; min-width: 0; min-height: 46px; padding: 0; border-radius: 13px; transition: color var(--cn-motion-state) var(--cn-motion-ease-state), background-color var(--cn-motion-state) var(--cn-motion-ease-state), transform var(--cn-motion-micro) var(--cn-motion-ease-in); }
 .admin-page .dock-item > .ui-icon { flex: 0 0 20px; width: 20px; height: 20px; transition: color var(--cn-motion-state) var(--cn-motion-ease-state); }
-.admin-page .dock-item > small { display: block; width: 0; max-width: 0; overflow: hidden; opacity: 0; transform: translateX(-3px); color: currentColor; font-size: 11px; font-weight: 560; white-space: nowrap; transition: max-width var(--cn-motion-panel) var(--cn-motion-ease-in), opacity var(--cn-motion-state) var(--cn-motion-ease-state), transform var(--cn-motion-state) var(--cn-motion-ease-state), margin var(--cn-motion-state) var(--cn-motion-ease-state); }
-.admin-page .dock-item.is-active:not(.dock-create) { gap: 5px; padding-inline: 5px; color: var(--dock-active); background: var(--dock-active-soft); }
-.admin-page .dock-item.is-active:not(.dock-create) > small { width: auto; max-width: 38px; opacity: 1; transform: none; }
+.admin-page .dock-item.is-active:not(.dock-create) { color: var(--dock-active); background: var(--dock-active-soft); }
 .admin-page .dock-create { width: 46px; justify-self: center; color: var(--dock-active); }
 .admin-page .dock-create[aria-expanded="true"] { background: var(--dock-active-soft); transform: rotate(45deg); }
 .admin-page .dock-create > .ui-icon { transition: transform var(--cn-motion-control) var(--cn-motion-ease-state); }
@@ -195,8 +193,6 @@
   .admin-page .app-topbar { min-height: 52px; margin-bottom: 10px; }
   .admin-page .app-topbar .topbar-title h1 { max-width: 55vw; font-size: 18px; }
   .admin-page .mobile-dock { width: calc(100vw - 24px); }
-  .admin-page .dock-item.is-active:not(.dock-create) { gap: 3px; padding-inline: 2px; }
-  .admin-page .dock-item.is-active:not(.dock-create) > small { max-width: 34px; font-size: 10px; }
   .admin-page .quick-create-panel { right: 12px; bottom: calc(148px + env(safe-area-inset-bottom)); }
   .display-page .display-whiteboard-return-control { bottom: max(12px,env(safe-area-inset-bottom)); }
   .display-page .display-whiteboard-dock { bottom: max(12px,env(safe-area-inset-bottom)); max-width: none; }
