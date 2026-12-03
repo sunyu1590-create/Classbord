@@ -9,6 +9,31 @@ const workerSource = path.join(root, 'worker', 'index.js');
 const packageJson = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
 const buildDate = new Date().toISOString();
 
+// Admin v2 uses the official Lucide SVG path data, bundled locally so the UI
+// keeps currentColor/theming without depending on an icon CDN or font file.
+const adminIconAliases = {
+  home: 'house', book: 'library-big', monitor: 'monitor', grid: 'layout-grid', plus: 'plus',
+  search: 'search', settings: 'settings', back: 'arrow-left', chevron: 'chevron-right',
+  down: 'chevron-down', close: 'x', calendar: 'calendar-days', clock: 'clock-3',
+  task: 'list-checks', users: 'users-round', device: 'monitor', image: 'image', bell: 'bell',
+  plan: 'calendar-clock', board: 'pen-tool', layers: 'layers-3', play: 'play', pause: 'pause',
+  refresh: 'refresh-cw', upload: 'upload', trash: 'trash-2', edit: 'square-pen', more: 'ellipsis',
+  copy: 'copy', check: 'check', alert: 'triangle-alert', file: 'file', filter: 'list-filter',
+  star: 'star', globe: 'globe', bookOpen: 'book-open', sun: 'sun', moon: 'moon', menu: 'menu',
+  checkCircle: 'circle-check', fileEdit: 'file-pen', pencil: 'pencil', eraser: 'eraser', lock: 'lock', info: 'info',
+  undo: 'undo-2', redo: 'redo-2', chevronLeft: 'chevron-left', chevronRight: 'chevron-right',
+  fullscreen: 'maximize', imagePlus: 'image-plus', moreVertical: 'ellipsis-vertical'
+};
+const adminIconDir = path.join(root, 'node_modules', 'lucide-static', 'icons');
+const adminIconEntries = await Promise.all(Object.entries(adminIconAliases).map(async ([alias, name]) => {
+  const svg = await readFile(path.join(adminIconDir, `${name}.svg`), 'utf8');
+  const body = svg.match(/<svg\b[^>]*>([\s\S]*?)<\/svg>/)?.[1]?.trim();
+  if (!body) throw new Error(`Lucide SVG is malformed: ${name}.svg`);
+  return [alias, body];
+}));
+await writeFile(path.join(publicDir, 'assets/admin-v2/lucide-icons.generated.js'),
+  `// Generated from lucide-static ${JSON.parse(await readFile(path.join(root, 'node_modules/lucide-static/package.json'), 'utf8')).version}; do not hand edit.\nexport const lucidePaths = Object.freeze(${JSON.stringify(Object.fromEntries(adminIconEntries))});\n`);
+
 async function listFiles(dir, prefix = '') {
   const files = [];
   for (const item of await readdir(dir, { withFileTypes: true })) {

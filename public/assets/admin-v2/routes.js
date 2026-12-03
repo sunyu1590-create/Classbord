@@ -26,6 +26,7 @@ export const routes = {
   queue: { title: '展示队列', icon: 'play', level: 'secondary', parent: 'display' },
   search: { title: '全局搜索', icon: 'search', level: 'secondary', parent: 'features' },
   settings: { title: '系统设置', icon: 'settings', level: 'secondary', parent: 'features' },
+  security: { title: '管理员访问', icon: 'settings', level: 'tertiary', parent: 'settings' },
   runtime: { title: '运行环境', icon: 'globe', level: 'tertiary', parent: 'settings' },
   help: { title: '帮助中心', icon: 'bookOpen', level: 'secondary', parent: 'features' },
   about: { title: '关于 ClassNote', icon: 'bookOpen', level: 'secondary', parent: 'features' },

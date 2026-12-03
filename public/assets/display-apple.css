@@ -117,7 +117,7 @@ body.display-page[data-display-style="apple"] .information-content :is(p,li),
 body.display-page[data-display-style="apple"] .information-widget :is(p,li) {
   color: var(--apple-body);
 }
-body.display-page[data-display-style="apple"] .desktop-clock-screen { color: #fff; }
+body.display-page[data-display-style="apple"] .desktop-clock-screen { color: var(--apple-text); }
 body.display-page[data-display-style="apple"] .desktop-clock-wallpaper { color: inherit; }
 body.display-page[data-display-style="apple"] .information-layout,
 body.display-page[data-display-style="apple"] .information-content,

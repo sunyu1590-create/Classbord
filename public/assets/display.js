@@ -609,15 +609,31 @@
     if (!canvas) { canvas = document.createElement('canvas'); canvas.dataset.clockRenderer = ''; canvas.setAttribute('aria-hidden','true'); host.append(canvas); }
     return { text, canvas };
   }
+  function hexLuminance(value) {
+    const match = /^#([0-9a-f]{6})$/i.exec(String(value || ''));
+    if (!match) return 0;
+    const channels = [0, 2, 4].map(offset => parseInt(match[1].slice(offset, offset + 2), 16) / 255)
+      .map(channel => channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4);
+    return channels[0] * .2126 + channels[1] * .7152 + channels[2] * .0722;
+  }
+  function clockTextColors(compact = false) {
+    const background = settings.desktop_clock_background || '#050608';
+    const lightSolidBackground = !desktopWallpaperPayload?.wallpaper_id && hexLuminance(background) >= .52;
+    const appleLightSurface = compact && document.body.dataset.displayStyle === 'apple';
+    const useDarkDefaults = lightSolidBackground || appleLightSurface;
+    const useDefault = (value, fallback) => String(value || fallback).toUpperCase() === fallback.toUpperCase();
+    return {
+      time: useDarkDefaults && useDefault(settings.desktop_clock_color, '#F2F2F2') ? '#1C1C1E' : settings.desktop_clock_color || '#F2F2F2',
+      date: useDarkDefaults && useDefault(settings.desktop_clock_date_color, '#C4C4C4') ? '#4D4D52' : settings.desktop_clock_date_color || '#C4C4C4',
+      weekday: useDarkDefaults && useDefault(settings.desktop_clock_weekday_color, '#929292') ? '#4D4D52' : settings.desktop_clock_weekday_color || '#929292',
+    };
+  }
   function drawClockFace(host, value, compact = false) {
     if (!host) return;
     const { text, canvas } = ensureClockCanvas(host);
     const group = compact ? $('#information-clock') : $('#desktop-clock-group');
     const style = settings.desktop_clock_style || 'digital';
-    const configuredClockColor = String(settings.desktop_clock_color || '#F2F2F2');
-    const clockColor = compact && document.body.dataset.displayStyle === 'apple' && configuredClockColor.toUpperCase() === '#F2F2F2'
-      ? '#1C1C1E'
-      : configuredClockColor;
+    const { time: clockColor } = clockTextColors(compact);
     host.dataset.colon=settings.desktop_clock_colon||'solid';
     const customFamily = settings.desktop_clock_font === 'custom' && settings.desktop_clock_custom_font_id
       ? `"ClassNoteClock-${settings.desktop_clock_custom_font_id}",` : '';
@@ -817,7 +833,10 @@
         node.className = 'desktop-clock-widget'; node.dataset.widgetId = item.id; node.dataset.widgetType = item.type;
         node.style.left = `${Number(item.x) || 5}%`; node.style.top = `${Number(item.y) || 5}%`;
         node.style.width = `${Number(item.w) || 24}%`; node.style.minHeight = `${Number(item.h) || 12}%`;
-        node.style.color = item.settings?.color || '#F2F2F2'; node.style.fontSize = `clamp(14px, ${Math.max(12,Number(item.settings?.font_size)||24)/19.2}vw, ${Number(item.settings?.font_size)||24}px)`;
+        const configuredWidgetColor=String(item.settings?.color||'#F2F2F2');
+        const lightSolidBackground=!desktopWallpaperPayload?.wallpaper_id&&hexLuminance(settings.desktop_clock_background||'#050608')>=.52;
+        node.style.color = lightSolidBackground&&configuredWidgetColor.toUpperCase()==='#F2F2F2'?'#1C1C1E':configuredWidgetColor;
+        node.style.fontSize = `clamp(14px, ${Math.max(12,Number(item.settings?.font_size)||24)/19.2}vw, ${Number(item.settings?.font_size)||24}px)`;
         node.style.textAlign = item.settings?.align || 'left';
         const title = document.createElement('small'); title.className = 'desktop-clock-widget-title'; title.textContent = item.title || widgetTitle(item.type);
         node.append(title);
@@ -2094,6 +2113,7 @@
     const desktopDateValue = $('#desktop-clock-date-value');
     const desktopWeekday = $('#desktop-clock-weekday');
     const desktopPeriod = $('#desktop-clock-period');
+    const { time: desktopClockColor, date: dateColor, weekday: weekdayColor } = clockTextColors();
     desktopDateValue.textContent = settings.desktop_clock_date ? dateText : '';
     desktopWeekday.textContent = settings.desktop_clock_weekday ? weekday : '';
     desktopPeriod.textContent = period;
@@ -2101,9 +2121,9 @@
     desktopWeekday.hidden = !desktopWeekday.textContent;
     desktopPeriod.hidden = !desktopPeriod.textContent;
     desktopDate.hidden = !desktopDateValue.textContent && !desktopWeekday.textContent && !period;
-    Object.assign(desktopDateValue.style,{color:settings.desktop_clock_date_color||'#C4C4C4',fontSize:`${Number(settings.desktop_clock_date_size)||24}px`,fontWeight:String(settings.desktop_clock_date_weight||450)});
-    Object.assign(desktopWeekday.style,{color:settings.desktop_clock_weekday_color||'#929292',fontSize:`${Number(settings.desktop_clock_weekday_size)||20}px`,fontWeight:String(settings.desktop_clock_weekday_weight||400)});
-    Object.assign(desktopPeriod.style,{color:settings.desktop_clock_date_color||'#C4C4C4',fontSize:`${Number(settings.desktop_clock_date_size)||24}px`,fontWeight:String(settings.desktop_clock_date_weight||450)});
+    Object.assign(desktopDateValue.style,{color:dateColor,fontSize:`${Number(settings.desktop_clock_date_size)||24}px`,fontWeight:String(settings.desktop_clock_date_weight||450)});
+    Object.assign(desktopWeekday.style,{color:weekdayColor,fontSize:`${Number(settings.desktop_clock_weekday_size)||20}px`,fontWeight:String(settings.desktop_clock_weekday_weight||400)});
+    Object.assign(desktopPeriod.style,{color:dateColor,fontSize:`${Number(settings.desktop_clock_date_size)||24}px`,fontWeight:String(settings.desktop_clock_date_weight||450)});
     const clockGroup = $('#desktop-clock-group');
     clockGroup.dataset.clockStyle = settings.desktop_clock_style || 'digital';
     clockGroup.dataset.colon = settings.desktop_clock_colon || 'solid';
@@ -2113,7 +2133,7 @@
     clockGroup.dataset.effects = settings.desktop_clock_effects || 'subtle';
     clockGroup.dataset.backgroundParticles = String(Boolean(settings.desktop_clock_background_particles && settings.desktop_clock_effects !== 'static'));
     clockGroup.style.setProperty('--desktop-clock-size', `${Math.max(80,Math.min(400,Number(settings.desktop_clock_size)||190))}px`);
-    clockGroup.style.setProperty('--desktop-clock-color', settings.desktop_clock_color || '#F2F2F2');
+    clockGroup.style.setProperty('--desktop-clock-color', desktopClockColor);
     clockGroup.style.setProperty('--desktop-clock-brightness', String(Math.max(.1,Math.min(1,Number(settings.desktop_clock_brightness)||1))));
     if (document.body.dataset.displayMode === 'desktop_clock') drawClockFace($('#desktop-clock-time'), desktopTime);
     if (document.body.dataset.displayMode === 'information') drawClockFace($('#information-time'), desktopTime, true);

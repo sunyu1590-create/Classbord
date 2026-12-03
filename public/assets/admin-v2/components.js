@@ -1,4 +1,5 @@
 import { icon } from './icons.js';
+import { readStored } from './state.js';
 
 export const $ = (selector, root = document) => root.querySelector(selector);
 export const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -23,6 +24,18 @@ export function pageHeading(title, subtitle = '', actions = '') {
 }
 export function section(title, inner, action = '', description = '') {
   return `<section class="section"><div class="section-heading"><div><h2>${esc(title)}</h2>${description ? `<p>${esc(description)}</p>` : ''}</div>${action}</div>${inner}</section>`;
+}
+export function collapsibleSection(title, summary, inner, { key, iconName = 'settings', open = false } = {}) {
+  const storageName = `section.${String(key || title).replace(/[^A-Za-z0-9_.-]/g, '-').slice(0, 100)}`;
+  const storedOpen = readStored(storageName, null);
+  const isOpen = typeof storedOpen === 'boolean' ? storedOpen : open;
+  return `<details class="collapsible-section" data-collapsible-key="${attr(storageName)}" ${isOpen ? 'open' : ''}>
+    <summary class="collapsible-section__summary"><span class="collapsible-section__icon">${icon(iconName)}</span><span class="collapsible-section__labels"><strong>${esc(title)}</strong><small>${esc(summary || '')}</small></span><span class="collapsible-section__chevron">${icon('chevron')}</span></summary>
+    <div class="collapsible-section__body"><div>${inner}</div></div>
+  </details>`;
+}
+export function settingsRow(title, detail, control, iconName = '') {
+  return `<div class="settings-row">${iconName ? `<span class="settings-row__icon">${icon(iconName)}</span>` : ''}<div class="settings-row__label"><strong>${esc(title)}</strong>${detail ? `<small>${esc(detail)}</small>` : ''}</div><div class="settings-row__control">${control}</div></div>`;
 }
 export function chip(label, kind = '') { return `<span class="chip ${kind ? `chip--${attr(kind)}` : ''}">${esc(label)}</span>`; }
 export function emptyState(title, detail = '', action = '') {

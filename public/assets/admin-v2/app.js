@@ -22,12 +22,17 @@ const clockPreviewFontAttempts = new Set();
 let layoutPointerGesture = null;
 
 function readTheme() { return localStorage.getItem('classnote.admin-v2.theme') || 'system'; }
+function readReducedMotion() { return localStorage.getItem('classnote.admin-v2.reduce-motion') === 'true'; }
+function applyMotionPreference(enabled = readReducedMotion()) {
+  document.documentElement.dataset.reduceMotion = enabled ? 'true' : 'false';
+}
 function applyTheme(mode = readTheme()) {
   const isDark = mode === 'dark' || (mode === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
   document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
   document.documentElement.dataset.themeMode = mode;
   const themeColor=document.querySelector('meta[name="theme-color"]');if(themeColor)themeColor.content=isDark?'#000000':'#f2f2f7';
   localStorage.setItem('classnote.admin-v2.theme', mode);
+  applyMotionPreference();
 }
 
 function activeClassLabel() { return state.session?.active_class?.name || '默认班级'; }
@@ -82,7 +87,7 @@ function renderTopbar(route) {
 function mountDisplayPreviewFrame(route) {
   displayPreviewResizeObserver?.disconnect();
   displayPreviewResizeObserver = null;
-  if (route !== 'display') return;
+  if (!['display', 'overview'].includes(route)) return;
   const frame = $('.display-preview-frame');
   const wrapper = frame?.parentElement;
   if (!frame || !wrapper) return;
@@ -103,6 +108,12 @@ function mountDisplayPreviewFrame(route) {
   requestAnimationFrame(fit);
 }
 
+function hexLuminance(value) {
+  const match=/^#([0-9a-f]{6})$/i.exec(String(value||''));if(!match)return 0;
+  const channels=[0,2,4].map(offset=>parseInt(match[1].slice(offset,offset+2),16)/255).map(channel=>channel<=.04045?channel/12.92:((channel+.055)/1.055)**2.4);
+  return channels[0]*.2126+channels[1]*.7152+channels[2]*.0722;
+}
+
 function mountClockPreview(route) {
   window.clearInterval(clockPreviewTimer);clockPreviewTimer=0;clockPreviewRefresh=null;
   if(route!=='clock')return;
@@ -118,8 +129,16 @@ function mountClockPreview(route) {
     const dateValue=$('[data-clock-preview-date-value]',preview),weekdayValue=$('[data-clock-preview-weekday]',preview);
     if(dateValue){dateValue.hidden=!data.has('desktop_clock_date');dateValue.textContent=dateText;}
     if(weekdayValue){weekdayValue.hidden=!data.has('desktop_clock_weekday');weekdayValue.textContent=new Intl.DateTimeFormat('zh-CN',{timeZone,weekday:'long'}).format(now);}
+    const backgroundColor=String(data.get('desktop_clock_background')||'#050608');
+    const darkDefaults=!String(data.get('wallpaper_id')||'')&&hexLuminance(backgroundColor)>=.52;
     const values=[['desktop_clock_background','--clock-bg','#050608'],['desktop_clock_color','--clock-color','#F2F2F2'],['desktop_clock_date_color','--clock-date-color','#C4C4C4'],['desktop_clock_weekday_color','--clock-weekday-color','#929292'],['desktop_clock_opacity','--clock-opacity','1'],['desktop_clock_size','--clock-size','190'],['desktop_clock_date_size','--clock-date-size','24'],['desktop_clock_weekday_size','--clock-weekday-size','20'],['desktop_clock_letter_spacing','--clock-letter-spacing','-.075'],['desktop_clock_shadow','--clock-shadow','.15'],['wallpaper_brightness','--clock-brightness','1']];
-    for(const [key,property,fallback] of values){const input=form.elements.namedItem(key);if(input)preview.style.setProperty(property,`${input.value||fallback}${key.includes('_size')?'px':''}`);}
+    for(const [key,property,fallback] of values){
+      const input=form.elements.namedItem(key);if(!input)continue;
+      let value=String(input.value||fallback);
+      if(darkDefaults&&value.toUpperCase()===fallback.toUpperCase())value=fallback==='#F2F2F2'?'#1C1C1E':'#4D4D52';
+      preview.style.setProperty(property,`${value}${key.includes('_size')?'px':''}`);
+    }
+    for(const widget of preview.querySelectorAll('[data-clock-default-color="true"]'))widget.style.color=darkDefaults?'#1C1C1E':'#F2F2F2';
     const style=data.get('desktop_clock_style')||'digital';preview.dataset.style=style;time.dataset.style=style;
     preview.dataset.effects=data.get('desktop_clock_effects')||'subtle';preview.dataset.position=data.get('desktop_clock_position')||'center';
     preview.style.setProperty('--clock-weight',data.get('desktop_clock_weight')||350);preview.style.setProperty('--clock-font',clockPreviewFont(data));
@@ -184,7 +203,10 @@ async function renderCurrent({ preserveScroll = false } = {}) {
     }
     if (route === 'whiteboard') { await enterWhiteboard(); }
     else if (whiteboardSessionId) void endWhiteboardSession();
-    if (route === 'settings') { const theme = $('#theme-select'); if (theme) theme.value = readTheme(); }
+    if (route === 'settings') {
+      const theme = $('#theme-select'); if (theme) theme.value = readTheme();
+      const reducedMotion = $('#reduce-motion-select'); if (reducedMotion) reducedMotion.checked = readReducedMotion();
+    }
   } catch (error) {
     if (epoch !== renderEpoch) return;
     root.innerHTML = errorPage(error);
@@ -459,6 +481,10 @@ async function whiteboardOperation(action,extra={}) {
 
 function bindGlobalEvents() {
   if(appStarted)return;appStarted=true;
+  document.addEventListener('toggle',event=>{
+    const details=event.target;
+    if(details instanceof HTMLDetailsElement&&details.dataset.collapsibleKey)writeStored(details.dataset.collapsibleKey,details.open);
+  },true);
   document.addEventListener('click',event=>{
     const go=event.target.closest('[data-go]');
     if(go){event.preventDefault();if(go.closest('#layer-root'))closeModal(null);navigate(go.dataset.go);return;}
@@ -472,7 +498,13 @@ function bindGlobalEvents() {
     const form=event.target;
     if(form.id==='login-form'){event.preventDefault();const password=new FormData(form).get('password');const submit=form.querySelector('button[type="submit"]');submit.disabled=true;void login(password).then(activateSession).catch(error=>{const target=$('#auth-error');if(target)target.textContent=error.message;submit.disabled=false;});return;}
     if(form.id==='knowledge-form'){event.preventDefault();void doKnowledgePublish(form).catch(error=>toast(error.message,'error',5000));return;}
-    if(form.id==='display-settings-form'){event.preventDefault();const data=new FormData(form),current=state.data.get('display-settings')||{};void saveDisplayPatch({theme:data.get('theme'),title_size:Number(data.get('title_size')),body_size:Number(data.get('body_size')),page_interval:Number(data.get('page_interval')),show_clock:data.has('show_clock'),auto_page_turn:data.has('auto_page_turn')});return;}
+    if(form.id==='display-settings-form'){
+      event.preventDefault();
+      if(!form.reportValidity())return;
+      const data=new FormData(form),current=state.data.get('display-settings')||{};
+      void saveDisplayPatch({theme:data.get('theme'),title_size:Number(data.get('title_size')),body_size:Number(data.get('body_size')),page_interval:data.has('page_interval')?Number(data.get('page_interval')):Number(current.page_interval)||12,show_clock:data.has('show_clock'),auto_page_turn:data.has('auto_page_turn')});
+      return;
+    }
     if(form.id==='clock-settings-form'){event.preventDefault();void persistClockEditor().catch(error=>toast(error.message,'error',5000));return;}
     if(form.id==='timer-form'){event.preventDefault();const data=new FormData(form),seconds=Math.max(30,Number(data.get('duration_minutes')||45)*60);void api('/api/admin/display/timer',{method:'POST',body:{action:'start',timer_type:data.get('timer_type'),display_mode:data.get('timer_display_mode'),title:data.get('timer_title')||'',duration_seconds:seconds}}).then(result=>{toast(result.command?'计时命令已提交，等待目标终端回执。':'计时配置已保存到班级默认设置。','info');return renderCurrent({preserveScroll:true});}).catch(error=>toast(error.message,'error'));return;}
   });
@@ -485,6 +517,8 @@ function bindGlobalEvents() {
     }
     if(target.id==='theme-select'){applyTheme(target.value);return;}
     if(target.id==='nav-style-select'){localStorage.setItem('classnote.admin-v2.nav',target.value);$('#mobile-navigation').dataset.style=target.value;return;}
+    if(target.id==='reduce-motion-select'){const enabled=target.checked;localStorage.setItem('classnote.admin-v2.reduce-motion',String(enabled));applyMotionPreference(enabled);return;}
+    if(target.matches('[data-auto-page-turn]')){const interval=$('[data-page-interval]');if(interval)interval.disabled=!target.checked;return;}
     if(target.id==='clock-layout-select'){
       const editor=state.data.get('clock-editor'),layout=editor?.layouts?.find(item=>item.id===target.value);if(!editor||!layout)return;
       if(editor.dirty&&!await confirmAction('切换时钟布局','当前布局有未保存修改。继续切换会放弃这些修改。','放弃并切换')){target.value=editor.activeId;return;}
@@ -569,7 +603,7 @@ async function saveDisplayPatch(patch, message='展示设置已保存；在线�
   try {
     const result=await api('/api/admin/display/settings',{method:'PUT',body:{settings:{...current,...patch}}});
     state.data.set('display-settings',result.settings||{...current,...patch});
-    toast(result.command?message:'默认设置已保存；未选择终端，本次没有下发命令。','success');
+    toast(result.command?message:'默认设置已保存；未选择终端，本次没有下发命令。',result.command?'info':'success');
     await renderCurrent({preserveScroll:true});
   } catch(error) { toast(error.message,'error',5000); }
 }
@@ -842,6 +876,25 @@ async function handleAction(action, target) {
     case 'logout': if(await confirmAction('退出管理端','确定退出当前管理员会话？')){try{await logout();state.session=null;state.data.clear();renderLogin('已安全退出。');}catch(error){toast(error.message,'error');}} break;
     case 'cycle-theme': {const next=readTheme()==='dark'?'light':readTheme()==='light'?'system':'dark';applyTheme(next);renderTopbar(state.route);break;}
     case 'open-settings': navigate('settings');break;
+    case 'display-reset-defaults': {
+      if(!await confirmAction('恢复展示默认设置','将当前班级或已选择终端的主题、字号、时钟和翻页设置恢复为默认值。','恢复默认'))break;
+      await saveDisplayPatch({theme:'dark',title_size:58,body_size:30,page_interval:12,show_clock:true,auto_page_turn:false},'默认展示设置已保存；在线终端仍需确认应用。');
+      break;
+    }
+    case 'change-admin-password': {
+      let access;
+      try { access=await api('/api/admin/security'); } catch(error) { toast(error.message,'error',5000); break; }
+      const fields=[];
+      if(access.has_password)fields.push('<label class="field"><span>当前密码</span><input name="current_password" type="password" autocomplete="current-password" required></label>');
+      fields.push('<label class="field"><span>新密码（12 至 512 个字符）</span><input name="new_password" type="password" autocomplete="new-password" minlength="12" maxlength="512" required></label>');
+      fields.push('<label class="field"><span>确认新密码</span><input name="confirm_password" type="password" autocomplete="new-password" minlength="12" maxlength="512" required></label>');
+      openForm('修改管理员密码',fields,async data=>{
+        const result=await api('/api/admin/security',{method:'PUT',body:{login_enabled:true,current_password:data.current_password||'',new_password:data.new_password,confirm_password:data.confirm_password}});
+        if(result.session_revoked){state.session=null;state.data.clear();renderLogin('密码已更新，请使用新密码重新登录。');return;}
+        toast('管理员密码已更新。');await renderCurrent({preserveScroll:true});
+      },'更新密码');
+      break;
+    }
     case 'reload': state.data.clear(); await renderCurrent({preserveScroll:true}); break;
     case 'new-entry': navigate('editor'); break;
     case 'preview-entry': previewEditorEntry(); break;

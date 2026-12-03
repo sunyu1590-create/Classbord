@@ -72,3 +72,9 @@
 @media (prefers-reduced-motion: reduce) {
   :root { --cn-motion-fast: 1ms; --cn-motion-normal: 1ms; --cn-motion-page: 1ms; }
 }
+
+:root[data-reduce-motion="true"] {
+  --cn-motion-fast: 1ms;
+  --cn-motion-normal: 1ms;
+  --cn-motion-page: 1ms;
+}
