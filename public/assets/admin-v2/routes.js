@@ -1,0 +1,90 @@
+import { state, updateState } from './state.js';
+
+export const routes = {
+  overview: { title: '总览', icon: 'home', level: 'primary', tab: 'overview' },
+  knowledge: { title: '知识库', icon: 'book', level: 'primary', tab: 'knowledge' },
+  display: { title: '展示控制', icon: 'monitor', level: 'primary', tab: 'display' },
+  features: { title: '功能中心', icon: 'grid', level: 'primary', tab: 'more' },
+  editor: { title: '知识点编辑', icon: 'fileEdit', level: 'immersive', parent: 'knowledge' },
+  drafts: { title: '草稿箱', icon: 'fileEdit', level: 'secondary', parent: 'features' },
+  scheduled: { title: '待发布', icon: 'clock', level: 'secondary', parent: 'features' },
+  trash: { title: '回收站', icon: 'trash', level: 'secondary', parent: 'features' },
+  classes: { title: '班级管理', icon: 'users', level: 'secondary', parent: 'features' },
+  devices: { title: '终端管理', icon: 'device', level: 'secondary', parent: 'features' },
+  courses: { title: '课程表', icon: 'calendar', level: 'secondary', parent: 'features' },
+  tasks: { title: '学习任务', icon: 'task', level: 'secondary', parent: 'features' },
+  announcements: { title: '班级公告', icon: 'bell', level: 'secondary', parent: 'features' },
+  timers: { title: '课堂计时', icon: 'clock', level: 'secondary', parent: 'features' },
+  specialSchedule: { title: '临时调课', icon: 'calendar', level: 'secondary', parent: 'features' },
+  media: { title: '媒体库', icon: 'image', level: 'secondary', parent: 'features' },
+  plans: { title: '展示计划', icon: 'plan', level: 'secondary', parent: 'features' },
+  scenarios: { title: '教学场景', icon: 'layers', level: 'secondary', parent: 'features' },
+  whiteboard: { title: '电子白板', icon: 'board', level: 'immersive', parent: 'display' },
+  layouts: { title: '信息布局设计器', icon: 'layers', level: 'immersive', parent: 'display' },
+  queue: { title: '展示队列', icon: 'play', level: 'secondary', parent: 'display' },
+  search: { title: '全局搜索', icon: 'search', level: 'secondary', parent: 'features' },
+  settings: { title: '系统设置', icon: 'settings', level: 'secondary', parent: 'features' },
+  runtime: { title: '运行环境', icon: 'globe', level: 'tertiary', parent: 'settings' },
+  help: { title: '帮助中心', icon: 'bookOpen', level: 'secondary', parent: 'features' },
+  about: { title: '关于 ClassNote', icon: 'bookOpen', level: 'secondary', parent: 'features' },
+};
+
+export const primaryTabs = [
+  { id: 'overview', label: '总览', icon: 'home' },
+  { id: 'knowledge', label: '知识库', icon: 'book' },
+  { id: 'create', label: '创建', icon: 'plus' },
+  { id: 'display', label: '展示', icon: 'monitor' },
+  { id: 'features', label: '更多', icon: 'grid' },
+];
+
+export const featureGroups = [
+  { title: '内容管理', items: [
+    ['drafts', '草稿箱', '草稿 编辑 未完成'], ['scheduled', '待发布', '定时发布'], ['trash', '回收站', '恢复 删除'], ['media', '媒体库', '图片 视频 PDF 文件']
+  ] },
+  { title: '教学管理', items: [
+    ['courses', '课程表', '课程 周课表'], ['specialSchedule', '临时调课', '调课 代课'], ['tasks', '学习任务', '任务 截止'], ['announcements', '班级公告', '公告 提醒'], ['timers', '课堂计时', '倒计时 正计时']
+  ] },
+  { title: '设备与展示', items: [
+    ['classes', '班级管理', '班级 切换'], ['devices', '终端管理', '大屏 设备 配对'], ['plans', '展示计划', '定时 自动展示'], ['scenarios', '教学场景', '场景'], ['whiteboard', '电子白板', '白板 绘画'], ['layouts', '信息布局', '综合信息 设计器'], ['queue', '展示队列', '知识点 队列']
+  ] },
+  { title: '系统', items: [
+    ['settings', '系统设置', '外观 主题 底栏'], ['runtime', '运行环境', '诊断 服务器'], ['help', '帮助中心', '使用说明'], ['about', '关于 ClassNote', '版本']
+  ] },
+];
+
+export function navigate(route, params = {}, options = {}) {
+  if (typeof route === 'string' && route.includes('?')) {
+    const [path, query = ''] = route.split('?');
+    route = path;
+    params = { ...Object.fromEntries(new URLSearchParams(query)), ...params };
+  }
+  if (!routes[route]) route = 'overview';
+  if (state.route) {
+    const scroll = document.querySelector('#content-scroll')?.scrollTop || 0;
+    state.routeState.set(state.route, { scroll, query: state.query });
+  }
+  const search = new URLSearchParams(params).toString();
+  const href = `#/${route}${search ? `?${search}` : ''}`;
+  if (options.replace) history.replaceState({ route, params }, '', href);
+  else history.pushState({ route, params }, '', href);
+  updateState({ route, query: params.q || '', busy: false });
+  window.dispatchEvent(new CustomEvent('cn-navigate', { detail: { route, params } }));
+}
+
+export function parseLocation() {
+  const legacyEdit = new URLSearchParams(location.search).get('edit');
+  if (legacyEdit) return { route: 'editor', params: { id: legacyEdit } };
+  const raw = location.hash.replace(/^#\/?/, '');
+  if (!raw) return { route: 'overview', params: {} };
+  const [path, query = ''] = raw.split('?');
+  const route = Object.hasOwn(routes, path) ? path : 'overview';
+  return { route, params: Object.fromEntries(new URLSearchParams(query)) };
+}
+
+export function back() {
+  const page = routes[state.route];
+  if (!page || page.level === 'primary') { navigate('overview'); return; }
+  const parent = page.parent || 'overview';
+  if (history.state?.route && history.state.route !== state.route) history.back();
+  else navigate(parent);
+}

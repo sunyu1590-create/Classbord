@@ -9,7 +9,7 @@ const SESSION_TTL = 14 * 24 * 60 * 60;
 const backupOperations = new Map();
 const encoder = new TextEncoder();
 const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
-  mode: 'standard', theme: 'dark', title_size: 58, body_size: 30, line_height: 1.7,
+  mode: 'standard', theme: 'dark', display_style: 'classic', title_size: 58, body_size: 30, line_height: 1.7,
   library_visible: true, library_width: 23, show_brand: true, show_clock: true,
   hide_header_in_immersive: false,
   empty_strategy: 'latest', wake_on_publish: true,
@@ -847,12 +847,13 @@ function validateDesktopClockLayouts(value, baseConfig) {
 
 function validateDisplaySettings(input, current = DEFAULT_DISPLAY_SETTINGS) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) error(400, '大屏设置格式无效。');
+  if (input.display_style !== undefined && !['classic','apple'].includes(input.display_style)) input = { ...input, display_style: 'classic' };
   const next = { ...current };
   // Preserve legacy custom information layouts, while exposing only one information mode.
   if (input.mode === 'custom_information' || input.mode === 'information_custom') input = { ...input, mode: 'information' };
   const enums = {
     mode: ['standard', 'immersive', 'desktop_clock', 'countdown', 'information', 'media', 'whiteboard'],
-    theme: ['dark', 'light', 'system'], empty_strategy: ['latest'], layout: ['standard', 'full', 'equal'],
+    theme: ['dark', 'light', 'system'], display_style: ['classic', 'apple'], empty_strategy: ['latest'], layout: ['standard', 'full', 'equal'],
     desktop_clock_style: [...CLOCK_STYLES], desktop_clock_position: ['center', 'left', 'right', 'top', 'bottom'],
     desktop_clock_align: ['left','center','right'], desktop_clock_colon: ['solid','blink','hidden'],
     desktop_clock_date_format: ['long','numeric','iso','month-day'],
@@ -981,6 +982,7 @@ function validateDisplaySettings(input, current = DEFAULT_DISPLAY_SETTINGS) {
 function decodeDisplaySettings(raw) {
   try {
     const saved = JSON.parse(raw || '{}');
+    if (!['classic','apple'].includes(saved.display_style)) saved.display_style = 'classic';
     if (saved.mode === 'standby') saved.mode = 'desktop_clock';
     if (saved.mode === 'custom_information' || saved.mode === 'information_custom') saved.mode = 'information';
     if (saved.empty_strategy === 'standby') saved.empty_strategy = 'latest';
@@ -4041,6 +4043,8 @@ async function routeApi(request, env, url) {
     const previousState = targetTerminalId?await readDeviceDisplayState(db,targetTerminalId):await readDisplayState(db);
     const current = previousState.settings;
     if (action === 'configure' && current.timer_status === 'running') error(409, '计时运行期间不能更改类型或时长。');
+    const displayMode = body.display_mode === undefined ? current.timer_display_mode || 'fullscreen' : body.display_mode;
+    if (!['floating','fullscreen'].includes(displayMode)) error(400, '计时展示方式无效。');
     const type = body.timer_type ?? current.timer_type ?? 'countdown';
     if (!['countdown', 'countup', 'focus', 'date'].includes(type)) error(400, '计时类型无效。');
     const title = body.title === undefined ? current.timer_title : body.title;
@@ -4055,7 +4059,7 @@ async function routeApi(request, env, url) {
     if (!Number.isSafeInteger(cycles) || cycles < 1 || cycles > 12) error(400, '专注循环次数须为 1 至 12 次。');
     const target = body.target_at === undefined ? current.countdown_target_at : body.target_at;
     if (target !== '' && (typeof target !== 'string' || !Number.isFinite(Date.parse(target)))) error(400, '目标时间无效。');
-    let settings = validateDisplaySettings({ ...current, timer_type: type, timer_title: title.trim(),
+    let settings = validateDisplaySettings({ ...current, timer_type: type, timer_display_mode: displayMode, timer_title: title.trim(),
       timer_focus_seconds: focus, timer_break_seconds: rest, timer_focus_cycles: cycles,
       countdown_title: title.trim(), countdown_mode: type === 'date' ? 'date' : 'duration',
       countdown_duration_seconds: type === 'focus' ? focus : duration, countdown_target_at: target }, current);
@@ -4076,7 +4080,12 @@ async function routeApi(request, env, url) {
         settings.countdown_remaining_seconds = type === 'focus' ? focus : duration;
       }
     } else if (action === 'start') {
-      settings.mode = 'countdown';
+      if (displayMode === 'fullscreen') {
+        if (current.mode !== 'countdown') settings.timer_previous_mode = current.mode;
+        settings.mode = 'countdown';
+      } else if (current.mode === 'countdown' && current.timer_display_mode === 'fullscreen') {
+        settings.mode = current.timer_previous_mode || 'standard';
+      }
       settings.timer_status = 'running';
       settings.countdown_status = 'running';
       settings.countdown_end_behavior = settings.countdown_end_behavior || 'hold';
@@ -4135,6 +4144,7 @@ async function routeApi(request, env, url) {
       settings.timer_started_at = '';
       settings.countdown_end_at = '';
       if (type !== 'countup') settings.countdown_remaining_seconds = 0;
+      if (settings.mode === 'countdown' && displayMode === 'fullscreen') settings.mode = settings.timer_previous_mode || 'standard';
     }
     const validated = validateDisplaySettings(settings, current);
     const command = await saveDisplaySettingsCommand(db, previousState, validated, 'countdown', targetTerminalId);

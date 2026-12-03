@@ -1,0 +1,96 @@
+/* Optional Apple inspired display treatment. Classic remains the fallback. */
+body.display-page[data-display-style="apple"] {
+  --apple-bg: #f2f2f7;
+  --apple-surface: rgba(255, 255, 255, .94);
+  --apple-surface-secondary: #f8f8fa;
+  --apple-text: #1c1c1e;
+  --apple-muted: #68686d;
+  --apple-line: rgba(60, 60, 67, .16);
+  --apple-accent: #007aff;
+  color: var(--apple-text);
+  background: var(--apple-bg);
+  color-scheme: light;
+}
+body.display-page[data-display-style="apple"] .display-header {
+  color: var(--apple-text);
+  background: rgba(248, 248, 250, .9);
+  border-bottom-color: var(--apple-line);
+  -webkit-backdrop-filter: blur(18px) saturate(1.3);
+  backdrop-filter: blur(18px) saturate(1.3);
+}
+body.display-page[data-display-style="apple"] .display-clock,
+body.display-page[data-display-style="apple"] .display-brand,
+body.display-page[data-display-style="apple"] .display-brand span { color: var(--apple-text); }
+body.display-page[data-display-style="apple"] .display-layout { color: var(--apple-text); }
+body.display-page[data-display-style="apple"] .note-card,
+body.display-page[data-display-style="apple"] .history-panel,
+body.display-page[data-display-style="apple"] .information-panel,
+body.display-page[data-display-style="apple"] .information-widget,
+body.display-page[data-display-style="apple"] .display-task-card,
+body.display-page[data-display-style="apple"] .display-announcement-card {
+  color: var(--apple-text);
+  background: var(--apple-surface);
+  border-color: var(--apple-line);
+  box-shadow: 0 12px 36px rgba(25, 35, 55, .08);
+}
+body.display-page[data-display-style="apple"] .note-title,
+body.display-page[data-display-style="apple"] .note-content,
+body.display-page[data-display-style="apple"] .note-pages,
+body.display-page[data-display-style="apple"] .history-heading h2,
+body.display-page[data-display-style="apple"] .history-item,
+body.display-page[data-display-style="apple"] .information-panel h1,
+body.display-page[data-display-style="apple"] .information-panel h2,
+body.display-page[data-display-style="apple"] .information-panel h3 {
+  color: var(--apple-text);
+}
+body.display-page[data-display-style="apple"] .history-item,
+body.display-page[data-display-style="apple"] .information-widget,
+body.display-page[data-display-style="apple"] .display-empty { border-color: var(--apple-line); }
+body.display-page[data-display-style="apple"] .history-item:hover,
+body.display-page[data-display-style="apple"] .history-item[aria-selected="true"] {
+  color: var(--apple-accent);
+  background: rgba(0, 122, 255, .08);
+}
+body.display-page[data-display-style="apple"] .display-clock time,
+body.display-page[data-display-style="apple"] .display-clock span,
+body.display-page[data-display-style="apple"] .note-meta,
+body.display-page[data-display-style="apple"] .history-item time,
+body.display-page[data-display-style="apple"] .information-panel .muted,
+body.display-page[data-display-style="apple"] .display-empty { color: var(--apple-muted); }
+body.display-page[data-display-style="apple"] .page-control,
+body.display-page[data-display-style="apple"] .auto-display-indicator,
+body.display-page[data-display-style="apple"] .display-control,
+body.display-page[data-display-style="apple"] .toolbar-button,
+body.display-page[data-display-style="apple"] .floating-control {
+  color: var(--apple-text);
+  background: rgba(255, 255, 255, .94);
+  border-color: var(--apple-line);
+  box-shadow: 0 8px 24px rgba(25, 35, 55, .12);
+}
+body.display-page[data-display-style="apple"] .display-empty { background: var(--apple-surface-secondary); }
+body.display-page[data-display-style="apple"] .desktop-clock-screen { color: #fff; }
+body.display-page[data-display-style="apple"] .desktop-clock-wallpaper { color: inherit; }
+body.display-page[data-display-style="apple"] .information-layout,
+body.display-page[data-display-style="apple"] .information-content,
+body.display-page[data-display-style="apple"] .information-main,
+body.display-page[data-display-style="apple"] .information-aside { color: var(--apple-text); }
+body.display-page[data-display-style="apple"] .information-widget { border-radius: 18px; }
+body.display-page[data-display-style="apple"] .display-toolbar,
+body.display-page[data-display-style="apple"] .display-quick-toolbar,
+body.display-page[data-display-style="apple"] .display-mode-menu,
+body.display-page[data-display-style="apple"] .display-panel {
+  color: var(--apple-text);
+  background: rgba(255, 255, 255, .96);
+  border-color: var(--apple-line);
+  -webkit-backdrop-filter: blur(16px) saturate(1.25);
+  backdrop-filter: blur(16px) saturate(1.25);
+}
+body.display-page[data-display-style="apple"] .display-toolbar button,
+body.display-page[data-display-style="apple"] .display-mode-menu button,
+body.display-page[data-display-style="apple"] .display-panel button { color: inherit; }
+body.display-page[data-display-style="apple"] .display-notice { color: var(--apple-text); }
+@media (prefers-reduced-motion: reduce) {
+  body.display-page[data-display-style="apple"] *,
+  body.display-page[data-display-style="apple"] *::before,
+  body.display-page[data-display-style="apple"] *::after { scroll-behavior: auto !important; }
+}

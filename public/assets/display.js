@@ -370,6 +370,9 @@
       ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
       : settings.theme;
     document.body.dataset.theme = theme;
+    // The display style is independent of the active presentation mode. Older
+    // settings do not contain this key, so they remain on the classic design.
+    document.body.dataset.displayStyle = settings.display_style === 'apple' ? 'apple' : 'classic';
   }
   async function applyDesktopWallpaper(wallpaper) {
     if (!wallpaper || typeof wallpaper.wallpaper_id !== 'string') return;
