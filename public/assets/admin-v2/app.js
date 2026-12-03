@@ -16,6 +16,9 @@ let whiteboardRenewTimer = 0;
 let appStarted = false;
 let displayPreviewResizeObserver = null;
 let clockPreviewTimer = 0;
+let clockMotionDemoTimer = 0;
+let clockMotionDemoTimeout = 0;
+let clockMotionDemoEpoch = 0;
 let clockPreviewRefresh = null;
 let clockPreviewFontId = '';
 const clockPreviewFontAttempts = new Set();
@@ -119,7 +122,7 @@ function hexLuminance(value) {
 }
 
 function mountClockPreview(route) {
-  window.clearInterval(clockPreviewTimer);clockPreviewTimer=0;clockPreviewRefresh=null;
+  window.clearInterval(clockPreviewTimer);clockPreviewTimer=0;window.clearInterval(clockMotionDemoTimer);clockMotionDemoTimer=0;window.clearTimeout(clockMotionDemoTimeout);clockMotionDemoTimeout=0;clockMotionDemoEpoch++;clockPreviewRefresh=null;
   if(route!=='clock')return;
   const clockForm=$('#clock-settings-form');
   if(clockForm){
@@ -136,7 +139,11 @@ function mountClockPreview(route) {
     const data=new FormData(form),time=$('[data-clock-preview-time]'),preview=$('[data-clock-preview]');if(!time||!preview)return;
     const now=new Date(),timeZone=data.get('time_zone')||'Asia/Shanghai',seconds=data.has('desktop_clock_seconds'),hour12=data.has('desktop_clock_hour12');
     const formattedTime=new Intl.DateTimeFormat('zh-CN',{timeZone,hour:'2-digit',minute:'2-digit',...(seconds?{second:'2-digit'}:{}),hour12}).format(now);
-    const colon=data.get('desktop_clock_colon')||'solid';time.textContent=colon==='hidden'?formattedTime.replaceAll(':',' '):formattedTime;preview.dataset.colon=colon;
+    const colon=data.get('desktop_clock_colon')||'solid';const previewTime=colon==='hidden'?formattedTime.replaceAll(':',' '):formattedTime;
+    const transition=data.get('desktop_clock_transition')||'fade',transitionDuration=Math.max(.15,Math.min(.85,Number(data.get('desktop_clock_transition_duration'))||.32));
+    preview.dataset.colon=colon;preview.dataset.motion=transition;time.dataset.motion=transition;preview.style.setProperty('--clock-motion-duration',`${transitionDuration}s`);
+    if(window.ClassNoteClockMotion?.renderDigits)window.ClassNoteClockMotion.renderDigits(time,previewTime,{effect:transition,duration:transitionDuration,enabled:data.get('desktop_clock_effects')!=='static'&&!readReducedMotion()});
+    else time.textContent=previewTime;
     const dateFormat=data.get('desktop_clock_date_format')||'long';
     const dateOptions=dateFormat==='numeric'?{year:'numeric',month:'2-digit',day:'2-digit'}:dateFormat==='month-day'?{month:'long',day:'numeric'}:{year:'numeric',month:'long',day:'numeric'};
     const dateText=dateFormat==='iso'?new Intl.DateTimeFormat('en-CA',{timeZone,year:'numeric',month:'2-digit',day:'2-digit'}).format(now):new Intl.DateTimeFormat('zh-CN',{timeZone,...dateOptions}).format(now);
@@ -174,6 +181,22 @@ function clockPreviewFont(data) {
   const font=data.get('desktop_clock_font')||'oppo-sans';
   if(font==='custom'){const id=String(data.get('desktop_clock_custom_font_id')||'');return id&&id===clockPreviewFontId?`"ClassNoteAdminClock-${id}",sans-serif`:'system-ui,sans-serif';}
   return ({'oppo-sans':'"OPPO Sans 4.0",system-ui,sans-serif','system-mono':'ui-monospace,monospace','system-sans':'system-ui,sans-serif','system-serif':'Georgia,serif','system-rounded':'ui-rounded,system-ui,sans-serif','system-digital':'ui-monospace,monospace'})[font]||'ui-monospace,monospace';
+}
+
+function previewClockMotion() {
+  const time=$('[data-clock-preview-time]'),preview=$('[data-clock-preview]'),form=$('#clock-settings-form');
+  if(!time||!preview||!form||!window.ClassNoteClockMotion?.renderDigits)return;
+  window.clearInterval(clockPreviewTimer);window.clearInterval(clockMotionDemoTimer);window.clearTimeout(clockMotionDemoTimeout);
+  const epoch=++clockMotionDemoEpoch,values=['08:59:58','08:59:59','09:00:00','09:00:01'];let index=0;
+  const step=()=>{
+    if(epoch!==clockMotionDemoEpoch)return;
+    const transition=form.elements.namedItem('desktop_clock_transition')?.value||'fade';
+    const duration=Math.max(.15,Math.min(.85,Number(form.elements.namedItem('desktop_clock_transition_duration')?.value)||.32));
+    preview.dataset.motionPreview='running';
+    window.ClassNoteClockMotion.renderDigits(time,values[index++],{effect:transition,duration,enabled:form.elements.namedItem('desktop_clock_effects')?.value!=='static'&&!readReducedMotion()});
+    if(index>=values.length){window.clearInterval(clockMotionDemoTimer);clockMotionDemoTimer=0;clockMotionDemoTimeout=window.setTimeout(()=>{if(epoch!==clockMotionDemoEpoch)return;delete preview.dataset.motionPreview;clockPreviewRefresh?.();clockPreviewTimer=window.setInterval(()=>clockPreviewRefresh?.(),1000);},duration*1000+80);}
+  };
+  step();clockMotionDemoTimer=window.setInterval(step,520);
 }
 
 async function loadClockPreviewFont(id) {
@@ -310,7 +333,7 @@ function newClass() {
   openForm('新建班级',[field('班级名称','name','',{required:true}),field('班级编号','class_code','',{placeholder:'可留空'}),field('备注','notes','',{type:'textarea',rows:3})],async d=>{await api('/api/admin/classes',{method:'POST',body:{name:d.name,class_code:d.class_code||'',notes:d.notes||''}});toast('班级已创建。');await renderCurrent({preserveScroll:true});});
 }
 function pairDevice() {
-  openForm('绑定教室大屏',[field('配对码','pairing_code','',{required:true,placeholder:'输入大屏显示的配对码'}),field('终端名称','terminal_name','教室大屏',{required:true})],async d=>{const result=await api('/api/admin/devices/pair',{method:'POST',body:{pairing_code:d.pairing_code.trim(),terminal_name:d.terminal_name.trim()}});toast(`“${result.terminal_name||d.terminal_name}”已绑定，等待终端心跳。`);await renderCurrent({preserveScroll:true});});
+  openForm('绑定教室大屏',[field('配对码','code','',{required:true,placeholder:'输入大屏显示的配对码'}),field('终端名称','terminal_name','教室大屏',{required:true})],async d=>{const result=await api('/api/admin/devices/pair',{method:'POST',body:{code:d.code.trim(),terminal_name:d.terminal_name.trim()}});toast(`“${result.terminal_name||d.terminal_name}”已绑定，等待终端心跳。`);await renderCurrent({preserveScroll:true});});
 }
 function editClass(id) {
   const row=state.classes.find(x=>x.class_id===id); if(!row){void api('/api/admin/classes').then(items=>{state.classes=items;editClass(id);}).catch(e=>toast(e.message,'error'));return;}
@@ -340,14 +363,15 @@ function checkedModal(data,name){ return data[name] === 'on' || data[name] === t
 
 function newAnnouncement(item=null) {
   const id=item?.id||'';
+  const publishMode=item?.status==='scheduled'?'scheduled':item?.status==='published'?'immediate':'draft';
   openForm(item?'编辑班级公告':'新建班级公告',[
-    field('标题','title',item?.title||'',{required:true}),field('发布方式','publish_mode',item?.status==='scheduled'?'scheduled':'immediate',{type:'select',choices:[{value:'immediate',label:'立即展示'},{value:'scheduled',label:'定时展示'},{value:'draft',label:'保存草稿'}]}),
+    field('标题','title',item?.title||'',{required:true}),field('发布方式','publish_mode',publishMode,{type:'select',choices:[{value:'immediate',label:'立即展示'},{value:'scheduled',label:'定时展示'},{value:'draft',label:'保存草稿'}]}),
     field('定时展示时间','scheduled_at',item?.scheduled_at?new Date(item.scheduled_at).toISOString().slice(0,16):'',{type:'datetime-local'}),
     field('有效期至','expires_at',item?.expires_at?new Date(item.expires_at).toISOString().slice(0,16):'',{type:'datetime-local'}),
     field('公告正文','content',item?.content||'',{type:'textarea',rows:5,full:true}),field('置顶','pinned',Boolean(item?.pinned),{type:'checkbox'}),
     field('大屏展示秒数（0 表示直到撤下/过期）','display_duration_seconds',item?.display_duration_seconds||0,{type:'number',min:0,max:86400}),field('首次展示提醒','reminder_enabled',item?.reminder_enabled!==false,{type:'checkbox'}),
     field('提醒时长（秒）','reminder_duration_seconds',item?.reminder_duration_seconds||3,{type:'number',min:1,max:15}),
-  ],async d=>{const body={title:d.title,content:d.content||'',scheduled_at:d.publish_mode==='scheduled'?toIso(d.scheduled_at):'',expires_at:toIso(d.expires_at),pinned:checkedModal(d,'pinned'),display_duration_seconds:Number(d.display_duration_seconds||0),reminder_enabled:checkedModal(d,'reminder_enabled'),reminder_duration_seconds:Number(d.reminder_duration_seconds||3)};await api(id?`/api/admin/announcements/${id}`:'/api/admin/announcements',{method:id?'PUT':'POST',body});toast('公告已保存。');await renderCurrent({preserveScroll:true});},item?'保存修改':'保存公告',true);
+  ],async d=>{const mode=d.publish_mode||'draft',body={title:d.title,content:d.content||'',scheduled_at:mode==='scheduled'?toIso(d.scheduled_at):'',publish_now:mode==='immediate',expires_at:toIso(d.expires_at),pinned:checkedModal(d,'pinned'),display_duration_seconds:Number(d.display_duration_seconds||0),reminder_enabled:checkedModal(d,'reminder_enabled'),reminder_duration_seconds:Number(d.reminder_duration_seconds||3)};await api(id?`/api/admin/announcements/${id}`:'/api/admin/announcements',{method:id?'PUT':'POST',body});toast(mode==='immediate'?'公告已保存并开始展示。':mode==='scheduled'?'公告已加入定时展示。':'公告已保存为草稿。');await renderCurrent({preserveScroll:true});},item?'保存修改':'保存公告',true);
 }
 
 function newPlan(plan=null) {
@@ -528,7 +552,7 @@ function bindGlobalEvents() {
       event.preventDefault();
       if(!form.reportValidity())return;
       const data=new FormData(form),current=state.data.get('display-settings')||{};
-      void saveDisplayPatch({theme:data.get('theme'),title_size:Number(data.get('title_size')),body_size:Number(data.get('body_size')),page_interval:data.has('page_interval')?Number(data.get('page_interval')):Number(current.page_interval)||12,show_clock:data.has('show_clock'),auto_page_turn:data.has('auto_page_turn')});
+      void saveDisplayPatch({theme:data.get('theme'),display_transition_effect:data.get('display_transition_effect'),display_motion_profile:data.get('display_motion_profile'),display_transition_duration:Number(data.get('display_transition_duration')),title_size:Number(data.get('title_size')),body_size:Number(data.get('body_size')),page_interval:data.has('page_interval')?Number(data.get('page_interval')):Number(current.page_interval)||12,show_clock:data.has('show_clock'),auto_page_turn:data.has('auto_page_turn')});
       return;
     }
     if(form.id==='clock-settings-form'){event.preventDefault();void persistClockEditor().catch(error=>toast(error.message,'error',5000));return;}
@@ -910,7 +934,7 @@ async function handleAction(action, target) {
     case 'open-settings': navigate('settings');break;
     case 'display-reset-defaults': {
       if(!await confirmAction('恢复展示默认设置','将当前班级或已选择终端的主题、字号、时钟和翻页设置恢复为默认值。','恢复默认'))break;
-      await saveDisplayPatch({theme:'dark',title_size:58,body_size:30,page_interval:12,show_clock:true,auto_page_turn:false},'默认展示设置已保存；在线终端仍需确认应用。');
+      await saveDisplayPatch({theme:'dark',display_transition_effect:'fade',display_motion_profile:'adaptive',display_transition_duration:.36,title_size:58,body_size:30,page_interval:12,show_clock:true,auto_page_turn:false},'默认展示设置已保存；在线终端仍需确认应用。');
       break;
     }
     case 'change-admin-password': {
@@ -955,6 +979,7 @@ async function handleAction(action, target) {
       editor.layout.widgets=editor.layout.widgets.filter(widget=>widget.id!==removeId);editor.selectedId=editor.layout.widgets[0]?.id||'';editor.dirty=true;state.data.set('layout-editor',editor);await renderCurrent({preserveScroll:true});break;
     }
     case 'save-clock': try{await persistClockEditor();}catch(error){toast(error.message,'error',5000);}break;
+    case 'clock-motion-demo': previewClockMotion();break;
     case 'save-clock-layout': {
       openForm('保存为时钟布局',[field('布局名称','name','新时钟布局',{required:true})],async data=>{
         const editor=readClockEditorForm();if(!editor)throw new Error('时钟编辑状态已失效。');

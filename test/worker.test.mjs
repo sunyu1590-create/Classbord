@@ -778,6 +778,34 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(result.response.status, 200);
     assert.equal(result.result.data.settings.desktop_clock_style, 'dot');
     assert.equal(result.result.data.settings.desktop_clock_dot_size, 9);
+    result = await call('/api/admin/display/settings', {
+      method: 'PUT', body: { settings: { desktop_clock_transition: 'scroll', desktop_clock_transition_duration: .55 } }, cookie, csrf
+    });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.result.data.settings.desktop_clock_transition, 'scroll');
+    assert.equal(result.result.data.settings.desktop_clock_transition_duration, .55);
+    result = await call('/api/admin/display/settings', {
+      method: 'PUT', body: { settings: { display_transition_effect: 'veil', display_transition_duration: .45, display_motion_profile: 'balanced' } }, cookie, csrf
+    });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.result.data.settings.display_transition_effect, 'veil');
+    assert.equal(result.result.data.settings.display_transition_duration, .45);
+    assert.equal(result.result.data.settings.display_motion_profile, 'balanced');
+    assert.equal((await call('/api/admin/display/settings', {
+      method: 'PUT', body: { settings: { display_transition_effect: 'flash' } }, cookie, csrf
+    })).response.status, 400);
+    assert.equal((await call('/api/admin/display/settings', {
+      method: 'PUT', body: { settings: { display_transition_duration: .8 } }, cookie, csrf
+    })).response.status, 400);
+    assert.equal((await call('/api/admin/display/settings', {
+      method: 'PUT', body: { settings: { display_motion_profile: 'unbounded' } }, cookie, csrf
+    })).response.status, 400);
+    assert.equal((await call('/api/admin/display/settings', {
+      method: 'PUT', body: { settings: { desktop_clock_transition: 'teleport' } }, cookie, csrf
+    })).response.status, 400);
+    assert.equal((await call('/api/admin/display/settings', {
+      method: 'PUT', body: { settings: { desktop_clock_transition_duration: 2 } }, cookie, csrf
+    })).response.status, 400);
     for (const desktop_clock_style of ['digital','dot','seven_segment','flip','outline','pixel','particles','analog']) {
       result = await call('/api/admin/display/settings', { method: 'PUT', body: { settings: { desktop_clock_style } }, cookie, csrf });
       assert.equal(result.response.status, 200);

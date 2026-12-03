@@ -16,7 +16,8 @@
     empty_strategy: 'latest', wake_on_publish: true,
     auto_page_turn: false, page_interval: 12,
     layout: 'standard', black_screen: false, frozen: false, auto_play: false, loop_playback: true, switch_interval: 30,
-    desktop_clock_style: 'digital', desktop_clock_hour12: false, desktop_clock_seconds: false,
+    desktop_clock_style: 'digital', desktop_clock_transition: 'fade', desktop_clock_transition_duration: .32,
+    desktop_clock_hour12: false, desktop_clock_seconds: false,
     desktop_clock_date: true, desktop_clock_position: 'center', desktop_clock_size: 190,
     desktop_clock_color: '#F2F2F2', countdown_title: '', countdown_mode: 'duration',
     countdown_duration_seconds: 2700, countdown_target_at: '', countdown_end_at: '',
@@ -87,6 +88,7 @@
   let mediaLoadingTimer = 0;
   let mediaRestoreRequestedFor = '';
   const clockParticleStates = new WeakMap();
+  const clockCanvasValues = new WeakMap();
   const imageZoom = { element: null, scale: 1, x: 0, y: 0, base: null, pointers: new Map(), gesture: null, lastTap: null };
   const whiteboardViewport = { scale: 1, x: 0, y: 0, base: null, pointers: new Map(), gesture: null };
   let whiteboardResizeObserver = null;
@@ -116,8 +118,7 @@
   let localModeOverride = false;
   let pollTimer = 0;
   let pollBusy = false;
-  let displayModeAnimationTimer = 0;
-  let displayModeAnimationTarget = null;
+  let displayModeAnimation = null;
   let countdownTimer = 0;
   let lastDesktopClockMinute = '';
   let desktopWallpaperFingerprint = '';
@@ -465,6 +466,7 @@
     }
   }
   function applySettings() {
+    const previousStyle = document.body.dataset.displayStyle || '';
     applyTheme();
     if(!settings.image_zoom_enabled)resetImageZoom();else if(imageZoom.element)paintImageZoom();
     document.body.classList.toggle('is-black-screen', Boolean(settings.black_screen));
@@ -484,7 +486,8 @@
     document.body.style.setProperty('--desktop-clock-size', `${settings.desktop_clock_size}px`);
     void installDisplayClockFont(settings.desktop_clock_font === 'custom' ? settings.desktop_clock_custom_font_id : '');
     const mode = terminalKind==='preview'&&previewLayoutOverride ? 'information' : localModeOverride ? (localModeOverrideMode || 'standard') : settings.mode;
-    applyPresentationMode(mode);
+    const modeChanged = applyPresentationMode(mode);
+    if (previousStyle && previousStyle !== document.body.dataset.displayStyle && !modeChanged) animateDisplayMode(mode, mode, true);
     refreshAutoDisplay();
     schedulePagination();
     updateClock();
@@ -492,7 +495,8 @@
   function applyPresentationMode(mode) {
     const allowed = ['standard', 'immersive', 'desktop_clock', 'countdown', 'information', 'media', 'whiteboard'];
     const activeMode = mode === 'standby' ? 'desktop_clock' : allowed.includes(mode) ? mode : 'standard';
-    const modeChanged=Boolean(lastRenderedMode&&lastRenderedMode!==activeMode);
+    const previousMode=lastRenderedMode;
+    const modeChanged=Boolean(previousMode&&previousMode!==activeMode);
     if(lastRenderedMode&&lastRenderedMode!==activeMode){
       if(displayWhiteboardDrawing)finishWhiteboardPointer({pointerId:displayWhiteboardDrawing.pointerId});
       if(annotationDrawing)finishAnnotationPointer({pointerId:annotationDrawing.pointerId});
@@ -534,18 +538,36 @@
     if(activeMode==='whiteboard')drawWhiteboard();
     const timerVisible=activeMode==='countdown'||settings.timer_display_mode==='floating'&&['running','paused'].includes(settings.timer_status);
     if(timerVisible&&!countdownTimer)startCountdownTicker();else if(!timerVisible){window.clearInterval(countdownTimer);countdownTimer=0;}
-    if(modeChanged)animateDisplayMode(activeMode);
+    if(modeChanged)animateDisplayMode(activeMode,previousMode);
+    return modeChanged;
   }
-  function animateDisplayMode(mode){
-    window.clearTimeout(displayModeAnimationTimer);displayModeAnimationTarget?.classList.remove('display-mode-entering');displayModeAnimationTarget=null;
-    if(window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+  function animateDisplayMode(mode,previousMode=mode,styleChange=false){
+    displayModeAnimation?.cancel();displayModeAnimation=null;
+    if(window.matchMedia('(prefers-reduced-motion: reduce)').matches||document.hidden)return;
     // The whiteboard is an opaque writing surface. Fading it up from low
     // opacity makes the previous lesson bleed through while the teacher is
     // trying to write, so enter that workspace fully opaque without a crossfade.
     if(mode==='whiteboard')return;
     const target=({standard:$('#display-layout'),immersive:$('#display-layout'),desktop_clock:$('#desktop-clock-screen'),countdown:$('#countdown-screen'),information:$('#information-screen'),media:$('#media-screen'),whiteboard:$('#whiteboard-screen')})[mode];
-    if(!target||target.hidden)return;target.classList.remove('display-mode-entering');void target.offsetWidth;target.classList.add('display-mode-entering');displayModeAnimationTarget=target;
-    displayModeAnimationTimer=window.setTimeout(()=>{target.classList.remove('display-mode-entering');if(displayModeAnimationTarget===target)displayModeAnimationTarget=null;},360);
+    if(!target||target.hidden||typeof target.animate!=='function')return;
+    const profile=settings.display_motion_profile||'adaptive';
+    if(profile==='off')return;
+    const constrained=profile==='performance'||profile==='adaptive'&&(Number(navigator.hardwareConcurrency||4)<=2||Number(navigator.deviceMemory||4)<=2);
+    const effect=constrained?'fade':settings.display_transition_effect||'fade';
+    const configured=Math.max(.25,Math.min(.6,Number(settings.display_transition_duration)||.36));
+    const duration=constrained ? .18 : profile==='balanced' ? Math.min(.28,configured) : configured;
+    const direction=['standard','immersive','information','desktop_clock','countdown','media','whiteboard'].indexOf(mode)>=['standard','immersive','information','desktop_clock','countdown','media','whiteboard'].indexOf(previousMode)?1:-1;
+    const frames={
+      fade:[{opacity:.12},{opacity:1}],
+      push:[{opacity:.55,transform:`translateX(${direction*18}px)`},{opacity:1,transform:'translateX(0)'}],
+      zoom:[{opacity:.45,transform:'scale(.985)'},{opacity:1,transform:'scale(1)'}],
+      blur:[{opacity:.2,filter:'blur(7px)'},{opacity:1,filter:'blur(0)'}],
+      veil:[{opacity:.2,clipPath:direction>0?'inset(0 0 100% 0)':'inset(100% 0 0 0)'},{opacity:1,clipPath:'inset(0 0 0 0)'}],
+      dissolve:[{opacity:.15,filter:'blur(3px)',transform:'scale(1.006)'},{opacity:1,filter:'blur(0)',transform:'scale(1)'}]
+    }[effect]||[{opacity:.12},{opacity:1}];
+    const animation=target.animate(frames,{duration:duration*1000,easing:'cubic-bezier(.22,1,.36,1)',fill:'both'});
+    displayModeAnimation=animation;
+    animation.onfinish=()=>{animation.cancel();if(displayModeAnimation===animation)displayModeAnimation=null;};
   }
   function formatInZone(date, options, locale = 'zh-CN') {
     try { return new Intl.DateTimeFormat(locale, { ...options, timeZone: settings.time_zone || 'Asia/Shanghai' }).format(date); }
@@ -633,12 +655,16 @@
     const { text, canvas } = ensureClockCanvas(host);
     const group = compact ? $('#information-clock') : $('#desktop-clock-group');
     const style = settings.desktop_clock_style || 'digital';
+    const motion = settings.desktop_clock_transition || 'fade';
+    const motionDuration = Math.max(.15,Math.min(.85,Number(settings.desktop_clock_transition_duration)||.32));
     const { time: clockColor } = clockTextColors(compact);
     host.dataset.colon=settings.desktop_clock_colon||'solid';
     const customFamily = settings.desktop_clock_font === 'custom' && settings.desktop_clock_custom_font_id
       ? `"ClassNoteClock-${settings.desktop_clock_custom_font_id}",` : '';
     const family = customFamily + ({ 'oppo-sans':'"OPPO Sans 4.0",sans-serif','system-sans':'system-ui,sans-serif','system-serif':'Georgia,serif','system-rounded':'ui-rounded,system-ui,sans-serif' }[settings.desktop_clock_font] || 'ui-monospace,SFMono-Regular,Menlo,monospace');
     host.dataset.clockStyle = style;
+    host.dataset.clockMotion = motion;
+    host.style.setProperty('--clock-motion-duration',`${motionDuration}s`);
     host.setAttribute('aria-label', value);
     host.style.fontFamily = family;
     host.style.fontWeight = String(settings.desktop_clock_weight || 350);
@@ -647,14 +673,15 @@
     host.style.textShadow = `0 0 ${Math.round(Number(settings.desktop_clock_shadow || 0) * (compact ? 24 : 44))}px color-mix(in srgb,${clockColor} 28%,transparent)`;
     host.style.color = clockColor;
     const canvasStyle = ['dot','seven_segment','outline','pixel','particles'].includes(style);
-    if(canvasStyle)text.textContent=value;
-    else if(text.dataset.value!==value){
-      text.dataset.value=value;
-      text.replaceChildren(...[...value].map(character=>{if(character!==':')return document.createTextNode(character);const colon=document.createElement('span');colon.className='desktop-clock-colon';colon.textContent=':';return colon;}));
-    }
     text.hidden = canvasStyle;
     canvas.hidden = !canvasStyle;
-    if (!canvasStyle) return;
+    const motionEnabled=settings.desktop_clock_effects!=='static'&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!canvasStyle) {
+      if(window.ClassNoteClockMotion?.renderDigits)window.ClassNoteClockMotion.renderDigits(text,value,{effect:motion,duration:motionDuration,enabled:motionEnabled});
+      else if(text.dataset.value!==value){text.dataset.value=value;text.textContent=value;}
+      return;
+    }
+    const previousCanvasValue=clockCanvasValues.get(canvas);
     const ctx = canvas.getContext('2d');
     if (!ctx) { text.hidden = false; canvas.hidden = true; return; }
     if (window.innerWidth < 1 || host.getBoundingClientRect().width < 1) { text.hidden = false; canvas.hidden = true; return; }
@@ -747,6 +774,8 @@
       }
     }
     ctx.globalAlpha=1;
+    clockCanvasValues.set(canvas,value);
+    if(window.ClassNoteClockMotion?.animateCanvas)window.ClassNoteClockMotion.animateCanvas(canvas,previousCanvasValue,value,{effect:motion,duration:motionDuration,enabled:motionEnabled});
   }
   function updateInformationView() {
     const clock=$('#information-clock');clock.hidden=!settings.information_clock;

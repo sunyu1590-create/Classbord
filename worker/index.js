@@ -9,7 +9,7 @@ const SESSION_TTL = 14 * 24 * 60 * 60;
 const backupOperations = new Map();
 const encoder = new TextEncoder();
 const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
-  mode: 'standard', theme: 'dark', display_style: 'classic', title_size: 58, body_size: 30, line_height: 1.7,
+  mode: 'standard', theme: 'dark', display_style: 'classic', display_transition_effect: 'fade', display_transition_duration: .36, display_motion_profile: 'adaptive', title_size: 58, body_size: 30, line_height: 1.7,
   library_visible: true, library_width: 23, show_brand: true, show_clock: true,
   hide_header_in_immersive: false,
   empty_strategy: 'latest', wake_on_publish: true,
@@ -25,7 +25,8 @@ const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
   desktop_clock_opacity: 1, desktop_clock_letter_spacing: -0.075, desktop_clock_shadow: 0.15,
   desktop_clock_dot_shape: 'circle', desktop_clock_dot_size: 7, desktop_clock_dot_gap: 7,
   desktop_clock_digit_brightness: 1, desktop_clock_seven_glow: 0.35, desktop_clock_seven_off_segments: 0.12,
-  desktop_clock_flip_animation: true, desktop_clock_flip_speed: 0.24, desktop_clock_outline_width: 2,
+  desktop_clock_flip_animation: true, desktop_clock_flip_speed: 0.24,
+  desktop_clock_transition: 'fade', desktop_clock_transition_duration: 0.32, desktop_clock_outline_width: 2,
   desktop_clock_pixel_size: 6, desktop_clock_particle_size: 2, desktop_clock_particle_density: 0.62,
   desktop_clock_particle_speed: 1, desktop_clock_effects: 'subtle', desktop_clock_number_particles: true,
   desktop_clock_background_particles: false, desktop_clock_background: '#050608', desktop_clock_brightness: 1,
@@ -757,7 +758,7 @@ const DESKTOP_CLOCK_CONFIG_KEYS = [
   'desktop_clock_size','desktop_clock_color','desktop_clock_font','desktop_clock_custom_font_id','desktop_clock_weight',
   'desktop_clock_opacity','desktop_clock_letter_spacing','desktop_clock_shadow','desktop_clock_dot_shape','desktop_clock_dot_size',
   'desktop_clock_dot_gap','desktop_clock_digit_brightness','desktop_clock_seven_glow','desktop_clock_seven_off_segments',
-  'desktop_clock_flip_animation','desktop_clock_flip_speed','desktop_clock_outline_width','desktop_clock_pixel_size',
+  'desktop_clock_flip_animation','desktop_clock_flip_speed','desktop_clock_transition','desktop_clock_transition_duration','desktop_clock_outline_width','desktop_clock_pixel_size',
   'desktop_clock_particle_size','desktop_clock_particle_density','desktop_clock_particle_speed','desktop_clock_effects',
   'desktop_clock_number_particles','desktop_clock_background_particles','desktop_clock_background','desktop_clock_brightness'
 ];
@@ -790,7 +791,8 @@ function validateDesktopClockLayouts(value, baseConfig) {
     if (!['long','numeric','iso','month-day'].includes(config.desktop_clock_date_format)) config.desktop_clock_date_format = 'long';
     if (!['circle','square'].includes(config.desktop_clock_dot_shape)) config.desktop_clock_dot_shape = 'circle';
     if (!['static','subtle','full'].includes(config.desktop_clock_effects)) config.desktop_clock_effects = 'subtle';
-    for (const [key,min,max,fallback] of [['desktop_clock_size',80,400,190],['desktop_clock_weight',200,900,350],['desktop_clock_date_size',12,72,24],['desktop_clock_date_weight',200,900,450],['desktop_clock_weekday_size',12,72,20],['desktop_clock_weekday_weight',200,900,400],['desktop_clock_opacity',.25,1,1],['desktop_clock_letter_spacing',-.15,.2,-.075],['desktop_clock_shadow',0,1,.15],['desktop_clock_dot_size',1,18,7],['desktop_clock_dot_gap',1,14,7],['desktop_clock_digit_brightness',.2,1,1],['desktop_clock_seven_glow',0,1,.35],['desktop_clock_seven_off_segments',0,.5,.12],['desktop_clock_flip_speed',.1,1.2,.24],['desktop_clock_outline_width',1,8,2],['desktop_clock_pixel_size',2,14,6],['desktop_clock_particle_size',1,8,2],['desktop_clock_particle_density',.1,1,.62],['desktop_clock_particle_speed',.2,3,1],['desktop_clock_brightness',.1,1,1]]) config[key] = finite(config[key],min,max,fallback);
+    if (!['scroll','flip','fade','blur','elastic','none'].includes(config.desktop_clock_transition)) config.desktop_clock_transition = baseConfig.desktop_clock_transition || 'fade';
+    for (const [key,min,max,fallback] of [['desktop_clock_size',80,400,190],['desktop_clock_weight',200,900,350],['desktop_clock_date_size',12,72,24],['desktop_clock_date_weight',200,900,450],['desktop_clock_weekday_size',12,72,20],['desktop_clock_weekday_weight',200,900,400],['desktop_clock_opacity',.25,1,1],['desktop_clock_letter_spacing',-.15,.2,-.075],['desktop_clock_shadow',0,1,.15],['desktop_clock_dot_size',1,18,7],['desktop_clock_dot_gap',1,14,7],['desktop_clock_digit_brightness',.2,1,1],['desktop_clock_seven_glow',0,1,.35],['desktop_clock_seven_off_segments',0,.5,.12],['desktop_clock_flip_speed',.1,1.2,.24],['desktop_clock_transition_duration',.15,.85,.32],['desktop_clock_outline_width',1,8,2],['desktop_clock_pixel_size',2,14,6],['desktop_clock_particle_size',1,8,2],['desktop_clock_particle_density',.1,1,.62],['desktop_clock_particle_speed',.2,3,1],['desktop_clock_brightness',.1,1,1]]) config[key] = finite(config[key],min,max,fallback);
     for (const key of ['desktop_clock_hour12','desktop_clock_seconds','desktop_clock_ampm','desktop_clock_date','desktop_clock_weekday','desktop_clock_flip_animation','desktop_clock_number_particles','desktop_clock_background_particles']) config[key] = config[key] === true;
     for (const [key,fallback] of [['desktop_clock_color','#F2F2F2'],['desktop_clock_background','#050608'],['desktop_clock_date_color','#C4C4C4'],['desktop_clock_weekday_color','#929292']]) if (!/^#[0-9a-fA-F]{6}$/.test(String(config[key] || ''))) config[key] = fallback;
     config.desktop_clock_color = config.desktop_clock_color.toUpperCase(); config.desktop_clock_background = config.desktop_clock_background.toUpperCase(); config.desktop_clock_date_color = config.desktop_clock_date_color.toUpperCase(); config.desktop_clock_weekday_color = config.desktop_clock_weekday_color.toUpperCase();
@@ -854,11 +856,13 @@ function validateDisplaySettings(input, current = DEFAULT_DISPLAY_SETTINGS) {
   const enums = {
     mode: ['standard', 'immersive', 'desktop_clock', 'countdown', 'information', 'media', 'whiteboard'],
     theme: ['dark', 'light', 'system'], display_style: ['classic', 'apple'], empty_strategy: ['latest'], layout: ['standard', 'full', 'equal'],
+    display_transition_effect: ['fade','push','zoom','blur','veil','dissolve'], display_motion_profile: ['adaptive','cinematic','balanced','performance','off'],
     desktop_clock_style: [...CLOCK_STYLES], desktop_clock_position: ['center', 'left', 'right', 'top', 'bottom'],
     desktop_clock_align: ['left','center','right'], desktop_clock_colon: ['solid','blink','hidden'],
     desktop_clock_date_format: ['long','numeric','iso','month-day'],
     desktop_clock_font: ['oppo-sans','system-mono','system-sans','system-serif','system-rounded','system-digital','custom'],
     desktop_clock_dot_shape: ['circle','square'], desktop_clock_effects: ['static','subtle','full'],
+    desktop_clock_transition: ['scroll','flip','fade','blur','elastic','none'],
     countdown_mode: ['duration', 'date'], countdown_status: ['idle', 'running', 'paused', 'finished'],
     timer_type: ['countdown', 'countup', 'focus', 'date'], timer_status: ['idle', 'running', 'paused', 'finished'],
     timer_phase: ['focus', 'break'], timer_display_mode: ['floating', 'fullscreen'],
@@ -880,10 +884,10 @@ function validateDisplaySettings(input, current = DEFAULT_DISPLAY_SETTINGS) {
   }
   const numbers = {
     title_size: [40, 88], body_size: [20, 54], line_height: [1.3, 2.2], library_width: [18, 34], page_interval: [5, 180], switch_interval: [5, 3600],
-    desktop_clock_size: [80, 400], desktop_clock_weight: [200, 900], desktop_clock_opacity: [.25, 1], desktop_clock_letter_spacing: [-.15, .2], desktop_clock_shadow: [0, 1],
+    display_transition_duration: [.25,.6], desktop_clock_size: [80, 400], desktop_clock_weight: [200, 900], desktop_clock_opacity: [.25, 1], desktop_clock_letter_spacing: [-.15, .2], desktop_clock_shadow: [0, 1],
     desktop_clock_date_size: [12,72], desktop_clock_date_weight: [200,900], desktop_clock_weekday_size: [12,72], desktop_clock_weekday_weight: [200,900],
     desktop_clock_dot_size: [1, 18], desktop_clock_dot_gap: [1, 14], desktop_clock_digit_brightness: [.2, 1], desktop_clock_seven_glow: [0, 1], desktop_clock_seven_off_segments: [0, .5],
-    desktop_clock_flip_speed: [.1, 1.2], desktop_clock_outline_width: [1, 8], desktop_clock_pixel_size: [2, 14], desktop_clock_particle_size: [1, 8], desktop_clock_particle_density: [.1, 1], desktop_clock_particle_speed: [.2, 3], desktop_clock_brightness: [.1,1],
+    desktop_clock_flip_speed: [.1, 1.2], desktop_clock_transition_duration: [.15,.85], desktop_clock_outline_width: [1, 8], desktop_clock_pixel_size: [2, 14], desktop_clock_particle_size: [1, 8], desktop_clock_particle_density: [.1, 1], desktop_clock_particle_speed: [.2, 3], desktop_clock_brightness: [.1,1],
     countdown_duration_seconds: [30, 86400], countdown_remaining_seconds: [0, 86400],
     timer_elapsed_seconds: [0, 86400], timer_focus_seconds: [60, 10800], timer_break_seconds: [30, 3600],
     timer_focus_cycles: [1, 12], timer_cycle_index: [1, 12], image_zoom_max: [2, 4], toolbar_auto_hide_seconds: [1, 30]
@@ -894,7 +898,7 @@ function validateDisplaySettings(input, current = DEFAULT_DISPLAY_SETTINGS) {
     if (!Number.isFinite(value) || value < minimum || value > maximum) error(400, `大屏设置 ${key} 超出范围。`);
     const decimalKeys = new Set([
       'line_height','desktop_clock_opacity','desktop_clock_letter_spacing','desktop_clock_shadow','desktop_clock_digit_brightness','desktop_clock_seven_glow',
-      'desktop_clock_seven_off_segments','desktop_clock_flip_speed','desktop_clock_particle_density','desktop_clock_particle_speed','desktop_clock_brightness','image_zoom_max'
+      'display_transition_duration','desktop_clock_seven_off_segments','desktop_clock_flip_speed','desktop_clock_transition_duration','desktop_clock_particle_density','desktop_clock_particle_speed','desktop_clock_brightness','image_zoom_max'
     ]);
     next[key] = decimalKeys.has(key) ? Math.round(value * 100) / 100 : Math.round(value);
   }

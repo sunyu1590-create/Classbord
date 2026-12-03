@@ -305,6 +305,14 @@
 .desktop-clock-group[data-position="top"] { align-self: start; margin-top: 7vh; }
 .desktop-clock-group[data-position="bottom"] { align-self: end; margin-bottom: 7vh; }
 .desktop-clock-time { display: inline-grid; place-items: center; width: max-content; max-width: 90vw; color: inherit; font-family: var(--mono); font-size: var(--clock-size); font-weight: 330; line-height: .98; letter-spacing: -.075em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.desktop-clock-time .cn-clock-digit { position:relative; display:inline-block; width:.62em; height:1em; overflow:hidden; vertical-align:top; text-align:center; perspective:8em; }
+.desktop-clock-time .cn-clock-digit.is-colon { width:.34em; }
+.desktop-clock-time .cn-clock-glyph-base,.desktop-clock-time .cn-clock-glyph-layer { position:absolute; inset:0; display:grid; place-items:center; backface-visibility:hidden; }
+.desktop-clock-time .cn-clock-glyph-base { z-index:0; }
+.desktop-clock-time .cn-clock-glyph-layer { z-index:1; pointer-events:none; }
+.desktop-clock-time .cn-clock-glyph-old-top,.desktop-clock-time .cn-clock-glyph-old-bottom,.desktop-clock-time .cn-clock-glyph-new-bottom { transform-style:preserve-3d; }
+.desktop-clock-time .cn-clock-glyph-old-top,.desktop-clock-time .cn-clock-glyph-new-bottom { clip-path:inset(0 0 50%); }
+.desktop-clock-time .cn-clock-glyph-old-bottom { clip-path:inset(50% 0 0); }
 .desktop-clock-time [data-clock-fallback], .desktop-clock-time canvas[data-clock-renderer] { grid-area: 1 / 1; }
 .desktop-clock-time canvas[data-clock-renderer] { display: block; max-width: 90vw; height: auto; overflow: visible; }
 .desktop-clock-time canvas[hidden], .desktop-clock-time [hidden] { display: none !important; }
