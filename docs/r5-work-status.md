@@ -7,7 +7,8 @@
 - 仓库：`https://github.com/sunyu1590-create/Classbord.git`
 - 基线：`3c7f25c59dfd1e4c9dc3d1d8c106ecf7e11c3096`
 - 工作分支：`feat/r5-display-motion`
-- 本轮源码提交：`22c23cbb4d3ab3d25e2cad1512ac614a317c15ef`
+- 前序源码提交：`22c23cbb4d3ab3d25e2cad1512ac614a317c15ef`
+- 本次增量源码提交并已推送：`3c8bb1f5f203a7a2175a126c6ea6d39cefc82a82`
 - 项目包版本仍为 `2.5.0`；本轮没有创建完整版本发布，也没有数据库迁移。
 - 技术栈：原生 HTML/CSS/JavaScript、Worker、SQLite/CVM。生产部署由仓库文件描述为 Docker Compose、Caddy、`classnote-data` 持久卷；本轮未连接生产服务器核验。
 - 本地浏览器验证使用项目 `npm run dev`、临时 SQLite 数据库和进程内对象存储；测试账号与数据随进程关闭清除。未连接真实班级、终端或生产数据库。
