@@ -93,6 +93,20 @@ test('desktop clock migration folds old standby settings and removes builtin wal
   } finally { database.close(); }
 });
 
+test('announcement presentation migration preserves existing records with legacy rendering', () => {
+  const database = new Database(':memory:');
+  try {
+    const migrationIndex=localMigrations.findIndex(source=>source.includes('ADD COLUMN `category`'));
+    assert.ok(migrationIndex>0);
+    applyLocalMigrations(database,localMigrations.slice(0,migrationIndex));
+    const inserted=database.prepare("INSERT INTO classroom_announcements(title,content,status,created_at,updated_at) VALUES(?,?,'published',?,?)")
+      .run('既有公告','迁移前正文','2026-12-01T08:00:00.000Z','2026-12-01T08:00:00.000Z');
+    database.exec(localMigrations[migrationIndex]);
+    const row=database.prepare('SELECT title,content,category,priority,display_style FROM classroom_announcements WHERE id=?').get(Number(inserted.lastInsertRowid));
+    assert.deepEqual(row,{title:'既有公告',content:'迁移前正文',category:'daily',priority:'normal',display_style:'legacy'});
+  } finally { database.close(); }
+});
+
 test('ClassNote Worker API preserves publishing and data-management rules', async () => {
   const temporaryDir = await mkdtemp(path.join(tmpdir(), 'classnote-worker-test-'));
   const sqlite = new Database(path.join(temporaryDir, 'test.sqlite'));
@@ -554,6 +568,43 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(await worker.scheduled({ cron: '' }, env), true);
     assert.equal(sqlite.prepare('SELECT status FROM classroom_announcements WHERE id=?').get(futureAnnouncement.result.data.id).status, 'published', 'the scheduler owns announcement transitions');
     await call(`/api/admin/announcements/${futureAnnouncement.result.data.id}`, { method: 'DELETE', body: {}, cookie, csrf });
+
+    const priorityAnnouncement = await call('/api/admin/announcements', { method: 'POST', body: {
+      title:'重要公告',content:'普通重要级用于验证优先级排序。',publish_now:true,category:'important',priority:'important',display_style:'banner',
+      display_duration_seconds:0,reminder_enabled:false,reminder_duration_seconds:3
+    }, cookie, csrf });
+    assert.equal(priorityAnnouncement.response.status,201);
+    assert.equal(priorityAnnouncement.result.data.display_style,'banner');
+    const compatibilityEdit=await call(`/api/admin/announcements/${priorityAnnouncement.result.data.id}`,{method:'PUT',body:{
+      title:'重要公告兼容编辑',content:'未传入新字段的旧客户端不得清除展示配置。',preserve_status:true
+    },cookie,csrf});
+    assert.equal(compatibilityEdit.response.status,200);
+    assert.equal(compatibilityEdit.result.data.category,'important');
+    assert.equal(compatibilityEdit.result.data.priority,'important');
+    assert.equal(compatibilityEdit.result.data.display_style,'banner');
+    const urgentAnnouncement = await call('/api/admin/announcements', { method: 'POST', body: {
+      title:'紧急公告',content:'紧急级公告应优先显示。',publish_now:true,category:'urgent',priority:'urgent',display_style:'ticker',
+      display_duration_seconds:0,reminder_enabled:false,reminder_duration_seconds:3
+    }, cookie, csrf });
+    assert.equal(urgentAnnouncement.response.status,201);
+    let activeAnnouncementResult=await call('/api/display/state');
+    assert.equal(activeAnnouncementResult.result.data.announcement.id,urgentAnnouncement.result.data.id);
+    assert.equal(activeAnnouncementResult.result.data.announcement.category,'urgent');
+    assert.equal(activeAnnouncementResult.result.data.announcement.priority,'urgent');
+    assert.equal(activeAnnouncementResult.result.data.announcement.display_style,'ticker');
+    await call(`/api/admin/announcements/${urgentAnnouncement.result.data.id}/stop`,{method:'POST',body:{},cookie,csrf});
+    activeAnnouncementResult=await call('/api/display/state');
+    assert.equal(activeAnnouncementResult.result.data.announcement.id,priorityAnnouncement.result.data.id,'after the urgent announcement ends, the next eligible priority becomes active');
+    const adminOnlyAnnouncement=await call('/api/admin/announcements',{method:'POST',body:{
+      title:'仅管理端记录',content:'不应进入大屏状态。',category:'daily',priority:'normal',display_style:'admin_only',display_duration_seconds:0,reminder_enabled:false,reminder_duration_seconds:3
+    },cookie,csrf});
+    assert.equal(adminOnlyAnnouncement.response.status,201);
+    assert.equal(adminOnlyAnnouncement.result.data.status,'draft');
+    assert.equal((await call(`/api/admin/announcements/${adminOnlyAnnouncement.result.data.id}/publish`,{method:'POST',body:{},cookie,csrf})).response.status,409);
+    assert.equal((await call('/api/display/state')).result.data.announcement.id,priorityAnnouncement.result.data.id,'management-only announcements never replace display content');
+    assert.equal((await call('/api/admin/announcements',{method:'POST',body:{title:'无效分类',content:'invalid',category:'invalid'},cookie,csrf})).response.status,400);
+    await call(`/api/admin/announcements/${priorityAnnouncement.result.data.id}/stop`,{method:'POST',body:{},cookie,csrf});
+    await call(`/api/admin/announcements/${adminOnlyAnnouncement.result.data.id}`,{method:'DELETE',body:{},cookie,csrf});
     assert.equal((await call('/api/admin/workspace/preferences', { method: 'PUT', body: { quick_tools: ['random-draw'] }, cookie, csrf })).response.status, 400);
     result = await call('/api/admin/workspace/preferences', { method: 'PUT', body: { quick_tools: ['courses','whiteboard','media'], search_history: ['课间通知'] }, cookie, csrf });
     assert.equal(result.response.status, 200);

@@ -697,9 +697,12 @@ function nextTaskDueDate(rule, dueDate) {
   }
   return next.toISOString().slice(0, 10);
 }
-function validateAnnouncement(input) {
+function validateAnnouncement(input, defaults = {}) {
   const title = input?.title ?? '';
   const content = input?.content;
+  const category = input?.category ?? defaults.category ?? 'daily';
+  const priority = input?.priority ?? defaults.priority ?? 'normal';
+  const displayStyle = input?.display_style ?? defaults.display_style ?? 'legacy';
   const scheduledAt = input?.scheduled_at ?? '';
   const expiresAt = input?.expires_at ?? '';
   const pinned = input?.pinned ?? false;
@@ -712,10 +715,13 @@ function validateAnnouncement(input) {
     if (value !== '' && (typeof value !== 'string' || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString() !== value)) error(400, `${label}无效。`);
   }
   if (scheduledAt && expiresAt && expiresAt <= scheduledAt) error(400, '公告失效时间必须晚于发布时间。');
+  if (!['daily','important','exam','schedule','event','urgent'].includes(category)) error(400, '公告分类无效。');
+  if (!['normal','important','urgent'].includes(priority)) error(400, '公告优先级无效。');
+  if (!['legacy','banner','fullscreen','ticker','widget','admin_only'].includes(displayStyle)) error(400, '公告展示样式无效。');
   if (typeof pinned !== 'boolean' || typeof reminderEnabled !== 'boolean') error(400, '公告显示选项无效。');
   if (!Number.isSafeInteger(Number(displayDuration)) || Number(displayDuration) < 0 || Number(displayDuration) > 86400) error(400, '公告展示时长须为 0 至 86400 秒。');
   if (!Number.isSafeInteger(Number(reminderDuration)) || Number(reminderDuration) < 1 || Number(reminderDuration) > 15) error(400, '公告提醒时长须为 1 至 15 秒。');
-  return { title: title.trim(), content, scheduled_at: scheduledAt, expires_at: expiresAt, pinned: pinned ? 1 : 0, display_duration_seconds: Number(displayDuration), reminder_enabled: reminderEnabled ? 1 : 0, reminder_duration_seconds: Number(reminderDuration) };
+  return { title: title.trim(), content, category, priority, display_style: displayStyle, scheduled_at: scheduledAt, expires_at: expiresAt, pinned: pinned ? 1 : 0, display_duration_seconds: Number(displayDuration), reminder_enabled: reminderEnabled ? 1 : 0, reminder_duration_seconds: Number(reminderDuration) };
 }
 
 async function processAnnouncementSchedule(db) {
@@ -739,10 +745,10 @@ async function processAnnouncementSchedule(db) {
 
 async function activeAnnouncement(db) {
   const now = timestamp();
-  const candidates = await all(db, `SELECT id,title,content,published_at,publication_id,scheduled_at,expires_at,updated_at,pinned,display_duration_seconds,reminder_enabled,reminder_duration_seconds FROM classroom_announcements
+  const candidates = await all(db, `SELECT id,title,content,published_at,publication_id,scheduled_at,expires_at,updated_at,pinned,display_duration_seconds,reminder_enabled,reminder_duration_seconds,category,priority,display_style FROM classroom_announcements
     WHERE (status='published' OR (status='scheduled' AND scheduled_at<>'' AND scheduled_at<=?))
-      AND (expires_at='' OR expires_at>?) AND paused_at='' AND deleted_at=''
-    ORDER BY pinned DESC,COALESCE(NULLIF(published_at,''),scheduled_at) DESC,id DESC LIMIT 100`, now, now);
+      AND (expires_at='' OR expires_at>?) AND paused_at='' AND deleted_at='' AND display_style<>'admin_only'
+    ORDER BY CASE priority WHEN 'urgent' THEN 2 WHEN 'important' THEN 1 ELSE 0 END DESC,pinned DESC,COALESCE(NULLIF(published_at,''),scheduled_at) DESC,id DESC LIMIT 100`, now, now);
   const nowMs = Date.now();
   return candidates.find(item => {
     const duration = Number(item.display_duration_seconds) || 0;
@@ -2028,8 +2034,8 @@ async function restoreSnapshot(db, snapshot) {
   if (Array.isArray(snapshot.classroom_announcements)) {
     const rows = snapshot.classroom_announcements.filter(row => row && Number.isSafeInteger(Number(row.id)) && typeof row.title === 'string' &&
       typeof row.content === 'string' && ['draft', 'scheduled', 'published', 'expired'].includes(row.status));
-    const inserts = rows.map(row => db.prepare('INSERT INTO classroom_announcements(id,title,content,status,scheduled_at,expires_at,published_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)')
-      .bind(Number(row.id), row.title, row.content, row.status, String(row.scheduled_at || ''), String(row.expires_at || ''), String(row.published_at || ''), String(row.created_at || timestamp()), String(row.updated_at || timestamp())));
+    const inserts = rows.map(row => db.prepare('INSERT INTO classroom_announcements(id,title,content,status,scheduled_at,expires_at,published_at,category,priority,display_style,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
+      .bind(Number(row.id), row.title, row.content, row.status, String(row.scheduled_at || ''), String(row.expires_at || ''), String(row.published_at || ''), ['daily','important','exam','schedule','event','urgent'].includes(row.category) ? row.category : 'daily', ['normal','important','urgent'].includes(row.priority) ? row.priority : 'normal', ['legacy','banner','fullscreen','ticker','widget','admin_only'].includes(row.display_style) ? row.display_style : 'legacy', String(row.created_at || timestamp()), String(row.updated_at || timestamp())));
     for (let index = 0; index < inserts.length; index += 80) await db.batch(inserts.slice(index, index + 80));
   }
   if(Array.isArray(snapshot.class_schedule_specials)){
@@ -3802,7 +3808,7 @@ async function routeApi(request, env, url) {
     const now = timestamp();
     const rows = await all(db, `SELECT id,title,content,
       CASE WHEN expires_at<>'' AND expires_at<=? THEN 'expired' WHEN paused_at<>'' THEN 'paused' ELSE status END AS status,status AS stored_status,
-      scheduled_at,expires_at,published_at,publication_id,pinned,display_duration_seconds,reminder_enabled,reminder_duration_seconds,
+      scheduled_at,expires_at,published_at,publication_id,pinned,display_duration_seconds,reminder_enabled,reminder_duration_seconds,category,priority,display_style,
       paused_at,paused_remaining_seconds,deleted_at,created_at,updated_at
       FROM classroom_announcements WHERE ${deletedFilter}
       ORDER BY CASE WHEN paused_at<>'' THEN 1 WHEN status='published' THEN 0 WHEN status='scheduled' THEN 1 ELSE 2 END,
@@ -3813,7 +3819,7 @@ async function routeApi(request, env, url) {
   if (announcementRoute) {
     const id = validId(announcementRoute[1]);
     const action = announcementRoute[2] || '';
-    const current = await first(db, 'SELECT id,title,status,scheduled_at,expires_at,published_at,publication_id,display_duration_seconds,paused_at,paused_remaining_seconds,deleted_at FROM classroom_announcements WHERE id=?', id);
+    const current = await first(db, 'SELECT id,title,status,scheduled_at,expires_at,published_at,publication_id,display_duration_seconds,paused_at,paused_remaining_seconds,deleted_at,category,priority,display_style FROM classroom_announcements WHERE id=?', id);
     if (!current) error(404, '班级公告不存在。');
     if (method === 'DELETE' && !action) {
       if (current.deleted_at) error(409, '公告已经在回收站中。');
@@ -3834,7 +3840,7 @@ async function routeApi(request, env, url) {
       const expired = Boolean(current.expires_at && current.expires_at <= now);
       const remainsPaused = !expired && Boolean(current.paused_at);
       const publishDue = !expired && !remainsPaused && current.status === 'scheduled' && current.scheduled_at && current.scheduled_at <= now;
-      const status = expired ? 'expired' : publishDue ? 'published' : current.status;
+      const status = expired ? 'expired' : current.display_style === 'admin_only' ? 'draft' : publishDue ? 'published' : current.status;
       const scheduledAt = publishDue ? '' : current.scheduled_at;
       const publishedAt = publishDue ? now : (current.published_at || '');
       const publicationId = publishDue ? randomToken(18) : current.publication_id;
@@ -3894,6 +3900,7 @@ async function routeApi(request, env, url) {
     }
     if (method === 'POST' && action === 'publish') {
       const now = timestamp();
+      if (current.display_style === 'admin_only') error(409, '仅管理端保存的公告不能发布到大屏，请先更改展示样式。');
       if (current.expires_at && current.expires_at <= now) error(409, '公告已超过有效期，请先修改有效时间。');
       const publicationId = randomToken(18);
       await run(db, "UPDATE classroom_announcements SET status='published',scheduled_at='',published_at=?,publication_id=?,paused_at='',paused_remaining_seconds=-1,updated_at=? WHERE id=?", now, publicationId, now, id);
@@ -3908,13 +3915,14 @@ async function routeApi(request, env, url) {
     }
     if (method === 'PUT' && !action) {
       const body = await readJson(request);
-      const value = validateAnnouncement(body);
+      const value = validateAnnouncement(body, current);
       const now = timestamp();
       const publishNow = body.publish_now === true;
+      if (value.display_style === 'admin_only' && (publishNow || value.scheduled_at)) error(400, '仅管理端保存的公告不能设置立即展示或定时发布。');
       const preserveStatus = body.preserve_status === true;
       if (publishNow && value.expires_at && value.expires_at <= now) error(400, '立即展示的公告有效期必须晚于当前时间。');
       const scheduled = !publishNow && value.scheduled_at && value.scheduled_at > now;
-      const status = publishNow ? 'published' : preserveStatus ? current.status : scheduled ? 'scheduled' : current.status === 'published' ? 'published' : 'draft';
+      const status = value.display_style === 'admin_only' ? 'draft' : publishNow ? 'published' : preserveStatus ? current.status : scheduled ? 'scheduled' : current.status === 'published' ? 'published' : 'draft';
       const scheduledAt = status === 'scheduled' ? value.scheduled_at : '';
       const publishedAt = publishNow ? now : status === 'published' ? (current.published_at || now) : '';
       const publicationId = publishNow ? randomToken(18) : status === 'published' ? current.publication_id : '';
@@ -3924,8 +3932,8 @@ async function routeApi(request, env, url) {
         : Number(current.paused_remaining_seconds) < 0
           ? value.display_duration_seconds
           : Math.max(0, Math.min(value.display_duration_seconds, Number(current.paused_remaining_seconds)));
-      const updateStatement = db.prepare(`UPDATE classroom_announcements SET title=?,content=?,status=?,scheduled_at=?,expires_at=?,published_at=?,publication_id=?,pinned=?,display_duration_seconds=?,reminder_enabled=?,reminder_duration_seconds=?,paused_at=?,paused_remaining_seconds=?,updated_at=? WHERE id=?`)
-        .bind(value.title, value.content, status, scheduledAt, value.expires_at, publishedAt, publicationId, value.pinned, value.display_duration_seconds, value.reminder_enabled, value.reminder_duration_seconds, pausedAt, pausedRemaining, now, id);
+      const updateStatement = db.prepare(`UPDATE classroom_announcements SET title=?,content=?,status=?,scheduled_at=?,expires_at=?,published_at=?,publication_id=?,pinned=?,display_duration_seconds=?,reminder_enabled=?,reminder_duration_seconds=?,category=?,priority=?,display_style=?,paused_at=?,paused_remaining_seconds=?,updated_at=? WHERE id=?`)
+        .bind(value.title, value.content, status, scheduledAt, value.expires_at, publishedAt, publicationId, value.pinned, value.display_duration_seconds, value.reminder_enabled, value.reminder_duration_seconds, value.category, value.priority, value.display_style, pausedAt, pausedRemaining, now, id);
       if (publishNow) {
         const logStatement = db.prepare('INSERT INTO system_logs(action,target,details,created_at) VALUES(?,?,?,?)')
           .bind('announcement.update_publish', String(id), JSON.stringify({ title: value.title, status }), now);
@@ -3943,13 +3951,14 @@ async function routeApi(request, env, url) {
     const value = validateAnnouncement(body);
     const now = timestamp();
     const publishNow = body.publish_now === true;
+    if (value.display_style === 'admin_only' && (publishNow || value.scheduled_at)) error(400, '仅管理端保存的公告不能设置立即展示或定时发布。');
     if (publishNow && value.expires_at && value.expires_at <= now) error(400, '立即展示的公告有效期必须晚于当前时间。');
     const scheduled = !publishNow && value.scheduled_at && value.scheduled_at > now;
     const status = publishNow ? 'published' : scheduled ? 'scheduled' : 'draft';
     const scheduledAt = publishNow ? '' : value.scheduled_at;
     const publicationId = publishNow ? randomToken(18) : '';
-    const result = await run(db, 'INSERT INTO classroom_announcements(title,content,status,scheduled_at,expires_at,published_at,publication_id,pinned,display_duration_seconds,reminder_enabled,reminder_duration_seconds,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
-      value.title, value.content, status, scheduledAt, value.expires_at, publishNow ? now : '', publicationId, value.pinned, value.display_duration_seconds, value.reminder_enabled, value.reminder_duration_seconds, now, now);
+    const result = await run(db, 'INSERT INTO classroom_announcements(title,content,status,scheduled_at,expires_at,published_at,publication_id,pinned,display_duration_seconds,reminder_enabled,reminder_duration_seconds,category,priority,display_style,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      value.title, value.content, status, scheduledAt, value.expires_at, publishNow ? now : '', publicationId, value.pinned, value.display_duration_seconds, value.reminder_enabled, value.reminder_duration_seconds, value.category, value.priority, value.display_style, now, now);
     const id = Number(result.meta.last_row_id);
     await logAction(db, publishNow ? 'announcement.create_publish' : 'announcement.create', id, { title: value.title, status });
     return json({ id, ...value, status, scheduled_at: scheduledAt, published_at: publishNow ? now : '', publication_id: publicationId, created_at: now, updated_at: now }, 201,

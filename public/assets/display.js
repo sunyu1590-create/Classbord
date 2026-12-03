@@ -808,7 +808,9 @@
     const showLatest=settings.information_latest!==false&&latest&&Number(latest.id)!==Number(today?.id);
     const knowledgeTextLength=String(today?.content||'').length;
     const hasVisibleSchedule=Boolean(settings.information_show_courses!==false&&(current||next||dayCourses.length));
-    const visibleModuleCount=Number(hasVisibleSchedule)+Number(settings.information_show_tasks!==false&&tasks.length>0)+Number(settings.information_show_announcements!==false&&Boolean(announcementCache))+Number(settings.information_show_events!==false&&events.length>0)+Number(Boolean(showLatest))+Number(Boolean(weatherData));
+    const announcementStyle=announcementCache?.display_style||'legacy';
+    const inlineAnnouncement=Boolean(announcementCache&&['legacy','widget'].includes(announcementStyle));
+    const visibleModuleCount=Number(hasVisibleSchedule)+Number(settings.information_show_tasks!==false&&tasks.length>0)+Number(settings.information_show_announcements!==false&&inlineAnnouncement)+Number(settings.information_show_events!==false&&events.length>0)+Number(Boolean(showLatest))+Number(Boolean(weatherData));
     const knowledgePrimary=Boolean(today&&settings.information_today!==false&&visibleModuleCount===0);
     const moduleDensity=visibleModuleCount<=1?'low':visibleModuleCount<=3?'medium':'high';
     const fingerprint=JSON.stringify({state,current:current?.id||current?.title||'',next:next?.id||next?.title||'',courses:dayCourses,tasks,announcement:announcementCache,today:today?{id:today.id,title:today.title,content:today.content,updated_at:today.updated_at}:null,latest:latest?{id:latest.id,title:latest.title,date:latest.date}:null,events,settings:[settings.information_dynamic_mode,settings.information_priority_profile,settings.information_show_courses,settings.information_show_tasks,settings.information_show_announcements,settings.information_show_events,settings.information_today,settings.information_latest],weather:weatherData?.updated_at||''});
@@ -820,7 +822,7 @@
       for(const course of dayCourses){const row=document.createElement('div');row.className='information-course-row';row.dataset.state=current===course?'current':next===course?'next':course._end<=nowMinutes?'past':'upcoming';const time=document.createElement('time');time.textContent=`${course.start_time}–${course.end_time}`;const title=document.createElement('strong');title.textContent=course.title;row.append(time,title);courseList.append(row);}
       const taskList=$('#information-task-list');taskList.replaceChildren();const taskSection=$('#information-tasks');taskSection.hidden=settings.information_show_tasks===false||!tasks.length;$('#information-task-count').textContent=tasks.length?`${tasks.length} 项`:'';
       for(const task of tasks.slice(0,4)){const row=document.createElement('div');row.className='information-task-row';const title=document.createElement('strong');title.textContent=task.title;row.append(title);if(task.subject){const subject=document.createElement('small');subject.className='information-task-subject';subject.textContent=task.subject;row.append(subject);}if(task.content){const detail=document.createElement('p');detail.textContent=task.content;row.append(detail);}if(task.due_date){const due=document.createElement('time');due.textContent=`截止 ${formatDate(task.due_date)}`;row.append(due);}taskList.append(row);}
-      const announcementSection=$('#information-announcement');announcementSection.hidden=settings.information_show_announcements===false||!announcementCache;
+      const announcementSection=$('#information-announcement');announcementSection.hidden=settings.information_show_announcements===false||!inlineAnnouncement;
       $('#information-announcement-title').textContent=announcementCache?.title||'';$('#information-announcement-content').textContent=String(announcementCache?.content||'').replace(/[#*_`>]/g,'').slice(0,240);$('#information-announcement-date').textContent=announcementCache?.published_at?formatDate(announcementCache.published_at):'';
       const eventHost=$('#information-event-list');eventHost.replaceChildren();$('#information-events').hidden=!events.length;
       for(const item of events){const row=document.createElement('div');row.className='information-event-row';const title=document.createElement('strong');title.textContent=item.title;const date=document.createElement('time');date.textContent=item.day===currentDay?'今天':formatDate(item.day);const days=Math.max(0,Math.ceil((item.target-Date.now())/86400000));const remaining=document.createElement('b');remaining.textContent=days===0?'今天':`${days} 天`;row.append(title,date,remaining);eventHost.append(row);}
@@ -2040,21 +2042,36 @@
   function renderAnnouncement(announcement) {
     announcementCache=announcement;
     const section = $('#announcement-screen');
-    const inlineMode = document.body.dataset.displayMode === 'information';
+    const displayStyle = announcement?.display_style || 'legacy';
+    const informationMode = document.body.dataset.displayMode === 'information';
+    const inlineMode = informationMode && ['legacy','widget'].includes(displayStyle);
+    const hidden = !announcement || displayStyle === 'admin_only' || inlineMode;
     const publicationId = announcement ? (announcement.publication_id || `${announcement.id}:${announcement.published_at || ''}`) : '';
-    const fingerprint = announcement ? `${publicationId}:${announcement.title || ''}:${announcement.content || ''}:${announcement.display_duration_seconds || 0}:${announcement.reminder_enabled ?? 1}:${announcement.reminder_duration_seconds || 3}:${inlineMode?'inline':'overlay'}` : `empty:${inlineMode?'inline':'overlay'}`;
+    const fingerprint = announcement ? `${publicationId}:${announcement.title || ''}:${announcement.content || ''}:${announcement.display_duration_seconds || 0}:${announcement.reminder_enabled ?? 1}:${announcement.reminder_duration_seconds || 3}:${displayStyle}:${announcement.priority||'normal'}:${inlineMode?'inline':'overlay'}` : `empty:${inlineMode?'inline':'overlay'}`;
     if (fingerprint === activeAnnouncementFingerprint) return;
     activeAnnouncementFingerprint = fingerprint;
     window.clearTimeout(announcementReminderTimer); announcementReminderTimer = 0;
     window.clearTimeout(announcementDurationTimer); announcementDurationTimer = 0;
     section.classList.remove('is-alerting');
-    section.hidden = !announcement || inlineMode;
-    document.body.classList.toggle('has-announcement', Boolean(announcement) && !inlineMode);
+    section.dataset.displayStyle = displayStyle;
+    section.dataset.priority = announcement?.priority || 'normal';
+    section.dataset.category = announcement?.category || 'daily';
+    section.hidden = hidden;
+    document.body.classList.toggle('has-announcement', Boolean(announcement) && !hidden);
     $('#announcement-title').textContent = announcement?.title || '';
     const content = $('#announcement-content');
-    content.innerHTML = announcement ? markdown.render(String(announcement.content || '')) : '';
-    hydrateInlineMedia(content);
-    if (!announcement || inlineMode) return;
+    content.classList.toggle('announcement-ticker-text', displayStyle === 'ticker');
+    content.style.removeProperty('--announcement-ticker-duration');
+    if (announcement && displayStyle === 'ticker') {
+      const plainText = String(announcement.content || '').replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[#*_`>]/g, ' ').replace(/\s+/g, ' ').trim();
+      const tickerText = document.createElement('span');tickerText.textContent = plainText;
+      content.replaceChildren(tickerText);
+      content.style.setProperty('--announcement-ticker-duration', `${Math.max(14,Math.min(60,plainText.length/4))}s`);
+    } else {
+      content.innerHTML = announcement ? markdown.render(String(announcement.content || '')) : '';
+      hydrateInlineMedia(content);
+    }
+    if (!announcement || hidden) return;
     const duration = Math.max(0,Math.min(86400,Number(announcement.display_duration_seconds)||0));
     if (duration) {
       const publishedAt = Date.parse(announcement.published_at || '');
