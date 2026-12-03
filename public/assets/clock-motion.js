@@ -19,14 +19,23 @@
     const oldTop=makeLayer('cn-clock-glyph-old-top',oldValue);
     const oldBottom=makeLayer('cn-clock-glyph-old-bottom',oldValue);
     const nextBottom=makeLayer('cn-clock-glyph-new-bottom',newValue);
+    const base=cell.querySelector('.cn-clock-glyph-base');
     const layers=[];
     if(effect==='flip'){
-      cell.append(oldTop,oldBottom,nextBottom);
-      layers.push(animate(oldTop,[{transform:'rotateX(0deg)'},{transform:'rotateX(-88deg)'}],{duration:duration*.55,easing:'cubic-bezier(.35,0,.7,.2)'}));
-      layers.push(animate(oldBottom,[{opacity:1},{opacity:0}],{duration:duration*.5,delay:duration*.45,easing:'linear'}));
-      layers.push(animate(nextBottom,[{transform:'rotateX(88deg)'},{transform:'rotateX(0deg)'}],{duration:duration*.55,delay:duration*.45,easing:'cubic-bezier(.2,.8,.2,1)'}));
+      oldTop.className='cn-clock-glyph-layer cn-clock-glyph-flip-old';
+      oldTop.textContent=oldValue;
+      cell.append(oldTop);
+      layers.push(animate(oldTop,[
+        {offset:0,transform:'rotateX(0deg)',opacity:1,easing:'cubic-bezier(.35,0,.7,.2)'},
+        {offset:.5,transform:'rotateX(-88deg)',opacity:0,easing:'linear'},
+        {offset:1,transform:'rotateX(-88deg)',opacity:0}
+      ],{duration,easing:'linear'}));
+      layers.push(animate(base,[
+        {offset:0,transform:'rotateX(88deg)',opacity:0,easing:'linear'},
+        {offset:.5,transform:'rotateX(88deg)',opacity:0,easing:'cubic-bezier(.2,.8,.2,1)'},
+        {offset:1,transform:'rotateX(0deg)',opacity:1}
+      ],{duration,easing:'linear'}));
     } else {
-      const base=cell.querySelector('.cn-clock-glyph-base');
       cell.append(oldBottom);
       if(effect==='scroll'){
         layers.push(animate(oldBottom,[{transform:'translateY(0)'},{transform:'translateY(-105%)'}],{duration}));
