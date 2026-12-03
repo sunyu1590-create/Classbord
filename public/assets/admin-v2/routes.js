@@ -21,6 +21,8 @@ export const routes = {
   scenarios: { title: '教学场景', icon: 'layers', level: 'secondary', parent: 'features' },
   whiteboard: { title: '电子白板', icon: 'board', level: 'immersive', parent: 'display' },
   layouts: { title: '信息布局设计器', icon: 'layers', level: 'immersive', parent: 'display' },
+  'layout-editor': { title: '布局编辑器', icon: 'layers', level: 'immersive', parent: 'layouts' },
+  clock: { title: '桌面时钟', icon: 'clock', level: 'secondary', parent: 'display' },
   queue: { title: '展示队列', icon: 'play', level: 'secondary', parent: 'display' },
   search: { title: '全局搜索', icon: 'search', level: 'secondary', parent: 'features' },
   settings: { title: '系统设置', icon: 'settings', level: 'secondary', parent: 'features' },
@@ -45,7 +47,7 @@ export const featureGroups = [
     ['courses', '课程表', '课程 周课表'], ['specialSchedule', '临时调课', '调课 代课'], ['tasks', '学习任务', '任务 截止'], ['announcements', '班级公告', '公告 提醒'], ['timers', '课堂计时', '倒计时 正计时']
   ] },
   { title: '设备与展示', items: [
-    ['classes', '班级管理', '班级 切换'], ['devices', '终端管理', '大屏 设备 配对'], ['plans', '展示计划', '定时 自动展示'], ['scenarios', '教学场景', '场景'], ['whiteboard', '电子白板', '白板 绘画'], ['layouts', '信息布局', '综合信息 设计器'], ['queue', '展示队列', '知识点 队列']
+    ['classes', '班级管理', '班级 切换'], ['devices', '终端管理', '大屏 设备 配对'], ['plans', '展示计划', '定时 自动展示'], ['scenarios', '教学场景', '场景'], ['whiteboard', '电子白板', '白板 绘画'], ['layouts', '信息布局', '综合信息 设计器'], ['clock', '桌面时钟', '时钟 外观 壁纸 字体 自定义布局'], ['queue', '展示队列', '知识点 队列']
   ] },
   { title: '系统', items: [
     ['settings', '系统设置', '外观 主题 底栏'], ['runtime', '运行环境', '诊断 服务器'], ['help', '帮助中心', '使用说明'], ['about', '关于 ClassNote', '版本']

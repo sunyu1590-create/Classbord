@@ -14,46 +14,141 @@ let whiteboardDocument = null;
 let whiteboardDrawing = null;
 let whiteboardRenewTimer = 0;
 let appStarted = false;
+let displayPreviewResizeObserver = null;
+let clockPreviewTimer = 0;
+let clockPreviewRefresh = null;
+let clockPreviewFontId = '';
+const clockPreviewFontAttempts = new Set();
+let layoutPointerGesture = null;
 
 function readTheme() { return localStorage.getItem('classnote.admin-v2.theme') || 'system'; }
 function applyTheme(mode = readTheme()) {
   const isDark = mode === 'dark' || (mode === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
   document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
   document.documentElement.dataset.themeMode = mode;
+  const themeColor=document.querySelector('meta[name="theme-color"]');if(themeColor)themeColor.content=isDark?'#000000':'#f2f2f7';
   localStorage.setItem('classnote.admin-v2.theme', mode);
 }
 
 function activeClassLabel() { return state.session?.active_class?.name || '默认班级'; }
 function targetLabel() { return state.devices.find(item => item.terminal_id === state.targetId)?.terminal_name || '选择大屏'; }
 
+function navStyle() {
+  const stored = localStorage.getItem('classnote.admin-v2.nav');
+  if (stored === 'labels') return 'labels';
+  return 'icon-only';
+}
+
+function selectedPrimaryTab(route) {
+  if (route === 'overview') return 'overview';
+  if (['knowledge','editor','drafts','scheduled','trash','search'].includes(route)) return 'knowledge';
+  if (['display','whiteboard','layouts','layout-editor','clock','queue','timers','plans','scenarios'].includes(route)) return 'display';
+  return 'features';
+}
+
 function renderNavigation(route) {
   const sidebar = $('#desktop-sidebar');
   sidebar.innerHTML = `<div class="brand">classnote</div><nav class="sidebar-nav">${primaryTabs.filter(item=>item.id!=='create').map(item=>`<button class="sidebar-link" data-go="${attr(item.id==='more'?'features':item.id)}" aria-current="${route===item.id||route==='features'&&item.id==='more'?'page':'false'}">${icon(item.icon)}<span>${esc(item.label)}</span></button>`).join('')}<div class="sidebar-section-label">功能中心</div>${featureGroups.flatMap(group=>group.items.map(([id,label])=>`<button class="sidebar-link" data-go="${attr(id)}" aria-current="${route===id?'page':'false'}">${icon(routes[id]?.icon||'grid')}<span>${esc(label)}</span></button>`)).join('')}</nav><div class="sidebar-footer"><button class="sidebar-link" data-action="choose-class">${icon('users')}<span>${esc(activeClassLabel())}</span></button><button class="sidebar-link" data-action="logout">${icon('more')}<span>退出登录</span></button></div>`;
   const nav = $('#mobile-navigation');
+  nav.classList.add('glass');
   const level = routes[route]?.level || 'primary';
-  nav.hidden = !primaryRouteNames.has(route);
-  nav.dataset.style = localStorage.getItem('classnote.admin-v2.nav') || 'comfortable';
+  const selected = selectedPrimaryTab(route);
+  nav.dataset.style = navStyle();
   nav.innerHTML = primaryTabs.map(item => item.id === 'create'
-    ? `<button class="nav-button nav-button--create" data-action="quick-create" aria-label="快速创建">${icon(item.icon)}</button>`
-    : `<button class="nav-button" data-go="${attr(item.id==='more'?'features':item.id)}" aria-label="${attr(item.label)}" title="${attr(item.label)}" aria-current="${route===item.id||route==='features'&&item.id==='more'?'page':'false'}">${icon(item.icon)}</button>`).join('');
-  nav.hidden = !primaryRouteNames.has(route) || level !== 'primary';
+    ? `<button class="nav-button nav-button--create" data-action="quick-create" aria-label="快速创建" title="快速创建">${icon(item.icon)}<span class="nav-button__label">${esc(item.label)}</span></button>`
+    : `<button class="nav-button" data-go="${attr(item.id==='more'?'features':item.id)}" aria-label="${attr(item.label)}" title="${attr(item.label)}" aria-current="${selected===item.id?'page':'false'}">${icon(item.icon)}<span class="nav-button__label">${esc(item.label)}</span></button>`).join('');
+  nav.hidden = level === 'immersive';
 }
 
 function renderTopbar(route) {
   const title = routes[route]?.title || 'ClassNote';
-  const secondary = !primaryRouteNames.has(route);
-  const left = secondary ? `<button class="icon-button" data-action="back" aria-label="返回">${icon('back')}</button>` : `<button class="select-button topbar__class" data-action="choose-class" aria-label="切换班级">${icon('users')}<span class="select-button__text">${esc(activeClassLabel())}</span>${icon('down')}</button>`;
+  const primary = primaryRouteNames.has(route) && routes[route]?.level === 'primary';
+  const left = primary
+    ? `<span class="topbar__brand" aria-label="ClassNote">classnote</span>`
+    : `<button class="icon-button topbar__back" data-action="back" aria-label="返回">${icon('back')}</button>`;
   let right = '';
-  if (route === 'overview' || route === 'display') right = `<button class="select-button" data-action="choose-target" aria-label="选择目标终端">${icon('device')}<span class="select-button__text">${esc(targetLabel())}</span></button>`;
-  else if (route === 'knowledge') right = `<button class="icon-button" data-action="open-search" aria-label="搜索知识库">${icon('search')}</button><button class="icon-button" data-action="new-entry" aria-label="新建知识点">${icon('plus')}</button>`;
-  else if (route === 'devices') right = `<button class="icon-button" data-action="reload" aria-label="刷新">${icon('refresh')}</button><button class="icon-button" data-action="pair-device" aria-label="绑定终端">${icon('plus')}</button>`;
-  else if (route === 'media') right = `<button class="icon-button" data-action="open-search" aria-label="搜索媒体">${icon('search')}</button><button class="icon-button" data-action="upload-media" aria-label="上传媒体">${icon('upload')}</button>`;
-  else if (route === 'features' || route === 'settings') right = `<button class="icon-button" data-action="open-search" aria-label="搜索">${icon('search')}</button>`;
-  else if (route === 'courses') right = `<button class="icon-button" data-action="new-course" aria-label="添加课程">${icon('plus')}</button>`;
-  else if (route === 'tasks' || route === 'announcements') right = `<button class="icon-button" data-action="${route==='tasks'?'new-task':'new-announcement'}" aria-label="新建">${icon('plus')}</button>`;
-  const themeIcon = document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon';
-  right += `<button class="icon-button topbar-theme" data-action="cycle-theme" aria-label="切换主题">${icon(themeIcon)}</button>`;
-  $('#topbar-root').innerHTML = `<div class="topbar glass"><div class="topbar__leading">${left}</div><div class="topbar__title" title="${attr(title)}">${esc(title)}</div><div class="topbar__trailing">${right}</div></div>`;
+  if (primary) {
+    right += `<button class="icon-button topbar__class" data-action="choose-class" aria-label="切换班级，当前${attr(activeClassLabel())}" title="${attr(activeClassLabel())}">${icon('users')}${icon('down','topbar__class-chevron')}</button>`;
+    if (route !== 'knowledge' && route !== 'features') right += `<button class="icon-button" data-go="search" aria-label="全局搜索">${icon('search')}</button>`;
+    right += `<button class="icon-button" data-go="settings" aria-label="系统设置">${icon('settings')}</button>`;
+  }
+  const titleNode = primary ? '' : `<div class="topbar__title" title="${attr(title)}">${esc(title)}</div>`;
+  const shell = $('#app-shell');
+  shell.dataset.route = route;
+  shell.dataset.level = routes[route]?.level || 'primary';
+  $('#topbar-root').innerHTML = `<div class="topbar glass ${primary?'topbar--primary':'topbar--secondary'}"><div class="topbar__leading">${left}</div>${titleNode}<div class="topbar__trailing">${right}</div></div>`;
+}
+
+function mountDisplayPreviewFrame(route) {
+  displayPreviewResizeObserver?.disconnect();
+  displayPreviewResizeObserver = null;
+  if (route !== 'display') return;
+  const frame = $('.display-preview-frame');
+  const wrapper = frame?.parentElement;
+  if (!frame || !wrapper) return;
+  const screenWidth = Math.max(1, Number(frame.dataset.screenWidth) || 1920);
+  const screenHeight = Math.max(1, Number(frame.dataset.screenHeight) || 1080);
+  const fit = () => {
+    const scale = wrapper.clientWidth / screenWidth;
+    frame.style.width = `${screenWidth}px`;
+    frame.style.height = `${screenHeight}px`;
+    frame.style.position = 'absolute';
+    frame.style.inset = '0 auto auto 0';
+    frame.style.transformOrigin = 'top left';
+    frame.style.transform = `scale(${scale})`;
+  };
+  displayPreviewResizeObserver = new ResizeObserver(fit);
+  displayPreviewResizeObserver.observe(wrapper);
+  if (frame.contentWindow) frame.addEventListener('load', fit, { once: true });
+  requestAnimationFrame(fit);
+}
+
+function mountClockPreview(route) {
+  window.clearInterval(clockPreviewTimer);clockPreviewTimer=0;clockPreviewRefresh=null;
+  if(route!=='clock')return;
+  const refresh=async()=>{
+    const form=$('#clock-settings-form');if(!form)return;
+    const data=new FormData(form),time=$('[data-clock-preview-time]'),preview=$('[data-clock-preview]');if(!time||!preview)return;
+    const now=new Date(),timeZone=data.get('time_zone')||'Asia/Shanghai',seconds=data.has('desktop_clock_seconds'),hour12=data.has('desktop_clock_hour12');
+    const formattedTime=new Intl.DateTimeFormat('zh-CN',{timeZone,hour:'2-digit',minute:'2-digit',...(seconds?{second:'2-digit'}:{}),hour12}).format(now);
+    const colon=data.get('desktop_clock_colon')||'solid';time.textContent=colon==='hidden'?formattedTime.replaceAll(':',' '):formattedTime;preview.dataset.colon=colon;
+    const dateFormat=data.get('desktop_clock_date_format')||'long';
+    const dateOptions=dateFormat==='numeric'?{year:'numeric',month:'2-digit',day:'2-digit'}:dateFormat==='month-day'?{month:'long',day:'numeric'}:{year:'numeric',month:'long',day:'numeric'};
+    const dateText=dateFormat==='iso'?new Intl.DateTimeFormat('en-CA',{timeZone,year:'numeric',month:'2-digit',day:'2-digit'}).format(now):new Intl.DateTimeFormat('zh-CN',{timeZone,...dateOptions}).format(now);
+    const dateValue=$('[data-clock-preview-date-value]',preview),weekdayValue=$('[data-clock-preview-weekday]',preview);
+    if(dateValue){dateValue.hidden=!data.has('desktop_clock_date');dateValue.textContent=dateText;}
+    if(weekdayValue){weekdayValue.hidden=!data.has('desktop_clock_weekday');weekdayValue.textContent=new Intl.DateTimeFormat('zh-CN',{timeZone,weekday:'long'}).format(now);}
+    const values=[['desktop_clock_background','--clock-bg','#050608'],['desktop_clock_color','--clock-color','#F2F2F2'],['desktop_clock_date_color','--clock-date-color','#C4C4C4'],['desktop_clock_weekday_color','--clock-weekday-color','#929292'],['desktop_clock_opacity','--clock-opacity','1'],['desktop_clock_size','--clock-size','190'],['desktop_clock_date_size','--clock-date-size','24'],['desktop_clock_weekday_size','--clock-weekday-size','20'],['desktop_clock_letter_spacing','--clock-letter-spacing','-.075'],['desktop_clock_shadow','--clock-shadow','.15'],['wallpaper_brightness','--clock-brightness','1']];
+    for(const [key,property,fallback] of values){const input=form.elements.namedItem(key);if(input)preview.style.setProperty(property,`${input.value||fallback}${key.includes('_size')?'px':''}`);}
+    const style=data.get('desktop_clock_style')||'digital';preview.dataset.style=style;time.dataset.style=style;
+    preview.dataset.effects=data.get('desktop_clock_effects')||'subtle';preview.dataset.position=data.get('desktop_clock_position')||'center';
+    preview.style.setProperty('--clock-weight',data.get('desktop_clock_weight')||350);preview.style.setProperty('--clock-font',clockPreviewFont(data));
+    preview.style.setProperty('--clock-date-weight',form.elements.namedItem('desktop_clock_date_weight')?.value||450);preview.style.setProperty('--clock-weekday-weight',form.elements.namedItem('desktop_clock_weekday_weight')?.value||400);
+    const align=data.get('desktop_clock_align')||'center';$('.clock-preview-face',preview)?.style.setProperty('text-align',align);preview.dataset.align=align;
+    const wallpaper=data.get('wallpaper_id')||'';preview.style.setProperty('--clock-image',wallpaper.startsWith('custom:')?`url('/api/admin/desktop-clock/wallpapers/${encodeURIComponent(wallpaper.slice(7))}')`:'none');
+    preview.style.setProperty('--clock-fit',data.get('wallpaper_fit')==='contain'?'contain':'cover');preview.style.setProperty('--clock-focus',`${form.elements.namedItem('wallpaper_focus_x')?.value||50}% ${form.elements.namedItem('wallpaper_focus_y')?.value||50}%`);
+    preview.style.setProperty('--clock-overlay',form.elements.namedItem('wallpaper_overlay')?.value||0);preview.style.setProperty('--clock-overlay-color',form.elements.namedItem('wallpaper_overlay_color')?.value||'#000000');preview.style.setProperty('--clock-blur',`${form.elements.namedItem('wallpaper_blur')?.value||0}px`);
+    preview.style.setProperty('--clock-scale',String(Math.max(100,Number(form.elements.namedItem('wallpaper_scale')?.value)||100)/100));preview.style.setProperty('--clock-shadow-blur',`${Math.max(0,Number(form.elements.namedItem('desktop_clock_shadow')?.value)||0)*30}px`);
+    const period=$('[data-clock-preview-period]',preview);if(period){period.hidden=!(data.has('desktop_clock_ampm')&&hour12);period.textContent=period.hidden?'':new Intl.DateTimeFormat('zh-CN',{timeZone,hour:'numeric',hour12:true}).formatToParts(now).find(part=>part.type==='dayPeriod')?.value||'';}
+    const activeFont=data.get('desktop_clock_font')==='custom'?String(data.get('desktop_clock_custom_font_id')||''):'';
+    if(activeFont&&activeFont!==clockPreviewFontId)void loadClockPreviewFont(activeFont).then(()=>{if(clockPreviewFontId===activeFont)preview.style.setProperty('--clock-font',`"ClassNoteAdminClock-${activeFont}",sans-serif`);}).catch(()=>{});
+  };
+  clockPreviewRefresh=()=>void refresh();
+  refresh();clockPreviewTimer=window.setInterval(refresh,1000);
+}
+
+function clockPreviewFont(data) {
+  const font=data.get('desktop_clock_font')||'oppo-sans';
+  if(font==='custom'){const id=String(data.get('desktop_clock_custom_font_id')||'');return id&&id===clockPreviewFontId?`"ClassNoteAdminClock-${id}",sans-serif`:'system-ui,sans-serif';}
+  return ({'oppo-sans':'"OPPO Sans 4.0",system-ui,sans-serif','system-mono':'ui-monospace,monospace','system-sans':'system-ui,sans-serif','system-serif':'Georgia,serif','system-rounded':'ui-rounded,system-ui,sans-serif','system-digital':'ui-monospace,monospace'})[font]||'ui-monospace,monospace';
+}
+
+async function loadClockPreviewFont(id) {
+  if(!id||!('FontFace' in window)||clockPreviewFontAttempts.has(id))return;
+  clockPreviewFontAttempts.add(id);
+  const response=await fetch(`/api/admin/desktop-clock/fonts/${encodeURIComponent(id)}`,{credentials:'same-origin',cache:'force-cache'});
+  if(!response.ok)throw new Error('自定义字体无法读取。');
+  const face=new FontFace(`ClassNoteAdminClock-${id}`,await response.arrayBuffer());await face.load();document.fonts.add(face);clockPreviewFontId=id;
 }
 
 async function renderCurrent({ preserveScroll = false } = {}) {
@@ -64,6 +159,8 @@ async function renderCurrent({ preserveScroll = false } = {}) {
   const selectionEnd = typeof activeElement?.selectionEnd === 'number' ? activeElement.selectionEnd : null;
   const { route, params } = parseLocation();
   updateState({ route, query: params.q || '' });
+  $('#app-shell').dataset.route = route;
+  $('#app-shell').dataset.level = routes[route]?.level || 'primary';
   renderNavigation(route); renderTopbar(route);
   const root = $('#page-root');
   root.innerHTML = loadingState();
@@ -72,6 +169,8 @@ async function renderCurrent({ preserveScroll = false } = {}) {
     if (epoch !== renderEpoch) return;
     root.innerHTML = html;
     renderTopbar(route);
+    mountDisplayPreviewFrame(route);
+    mountClockPreview(route);
     if (activeId) {
       const replacement = document.getElementById(activeId);
       if (replacement) {
@@ -232,7 +331,7 @@ function newScenario(scenario=null) {
 }
 
 function createLayout() {
-  openForm('新建综合信息布局',[field('布局名称','name','',{required:true}),field('布局结构','preset','main-aside',{type:'select',choices:[{value:'main-aside',label:'主栏 + 侧栏'},{value:'columns',label:'多栏'},{value:'single',label:'单栏'}]})],async d=>{await api('/api/admin/information-layouts',{method:'POST',body:{name:d.name,preset:d.preset,widgets:[]}});toast('布局已保存。');await renderCurrent({preserveScroll:true});});
+  openForm('新建综合信息布局',[field('布局名称','name','',{required:true}),field('布局结构','preset','custom',{type:'select',choices:[{value:'custom',label:'自由布局'},{value:'main-aside',label:'主栏 + 侧栏'},{value:'columns',label:'多栏'},{value:'single',label:'单栏'}]})],async d=>{const layout=await api('/api/admin/information-layouts',{method:'POST',body:{name:d.name,preset:d.preset,widgets:[]}});state.data.delete('layout-editor');toast('已创建布局，请添加并排列模块。');navigate('layout-editor',{id:layout.id});});
 }
 
 function mediaChoiceRows(assets, selectedIds, orderMap = new Map()) {
@@ -315,7 +414,7 @@ function paintBoard() {
 function attachBoardInput() {
   const canvas=$('#whiteboard-canvas');if(!canvas)return;
   const pointerPoint=event=>{const rect=canvas.getBoundingClientRect();return{x:Math.max(0,Math.min(1,(event.clientX-rect.left)/rect.width)),y:Math.max(0,Math.min(1,(event.clientY-rect.top)/rect.height)),...(event.pressure>0?{p:Math.max(0,Math.min(1,event.pressure))}:{})};};
-  canvas.addEventListener('pointerdown',event=>{if(!whiteboardSessionId||!['REMOTE_ACTIVE'].includes(state.data.get('whiteboard')?.ownership?.state)){toast('当前终端不能接收远程书写。','error');return;}event.preventDefault();canvas.setPointerCapture(event.pointerId);const point=pointerPoint(event);whiteboardDrawing={tool:$('#whiteboard-tool')?.value||'ballpoint',color:$('#whiteboard-color')?.value||'#111111',width:Number($('#whiteboard-width')?.value)||4,points:[point],pointerId:event.pointerId};paintBoard();});
+  canvas.addEventListener('pointerdown',event=>{if(!whiteboardSessionId||!['REMOTE_ACTIVE'].includes(state.data.get('whiteboard')?.ownership?.state)){const host=canvas.closest('.whiteboard-canvas-wrap');if(host)host.dataset.error=!state.targetId?'选择一台在线大屏后才能远程书写。':state.data.get('whiteboard')?.ownership?.local_active?'大屏正在本地使用白板，远程书写暂不可用。':'终端尚未确认白板连接，暂不能书写。';return;}if(canvas.closest('.whiteboard-canvas-wrap')?.hasAttribute('data-error'))delete canvas.closest('.whiteboard-canvas-wrap').dataset.error;event.preventDefault();canvas.setPointerCapture(event.pointerId);const point=pointerPoint(event);whiteboardDrawing={tool:$('#whiteboard-tool')?.value||'ballpoint',color:$('#whiteboard-color')?.value||'#111111',width:Number($('#whiteboard-width')?.value)||4,points:[point],pointerId:event.pointerId};paintBoard();});
   canvas.addEventListener('pointermove',event=>{if(!whiteboardDrawing||event.pointerId!==whiteboardDrawing.pointerId)return;const rect=canvas.getBoundingClientRect();if(rect.width<1||rect.height<1)return;event.preventDefault();const point=pointerPoint(event),previous=whiteboardDrawing.points.at(-1);whiteboardDrawing.points.push(point);if(whiteboardDrawing.points.length>2000)whiteboardDrawing.points=whiteboardDrawing.points.filter((_,i)=>i%2===0);const ctx=canvas.getContext('2d');ctx.save();ctx.globalCompositeOperation=whiteboardDrawing.tool==='eraser'?'destination-out':'source-over';ctx.strokeStyle=whiteboardDrawing.color;ctx.fillStyle=whiteboardDrawing.color;ctx.lineWidth=whiteboardDrawing.width;ctx.lineCap='round';ctx.lineJoin='round';if(previous){ctx.beginPath();ctx.moveTo(previous.x*rect.width,previous.y*rect.height);ctx.lineTo(point.x*rect.width,point.y*rect.height);ctx.stroke();}else{ctx.beginPath();ctx.arc(point.x*rect.width,point.y*rect.height,whiteboardDrawing.width/2,0,Math.PI*2);ctx.fill();}ctx.restore();});
   const finish=async event=>{if(!whiteboardDrawing)return;if(event?.pointerId!=null&&whiteboardDrawing.pointerId!=null&&event.pointerId!==whiteboardDrawing.pointerId)return;const stroke=whiteboardDrawing;whiteboardDrawing=null;paintBoard();try{await whiteboardOperation('push',{stroke});}catch(error){toast(`笔迹未能同步：${error.message}`,'error',5000);}};
   canvas.addEventListener('pointerup',event=>void finish(event));canvas.addEventListener('pointercancel',event=>void finish(event));canvas.addEventListener('lostpointercapture',event=>{if(whiteboardDrawing)void finish(event);});
@@ -325,13 +424,18 @@ function attachBoardInput() {
 async function enterWhiteboard() {
   const canvas=$('#whiteboard-canvas');if(!canvas)return;
   const saved=state.data.get('whiteboard')||{};whiteboardDocument=saved.document||null;whiteboardRevision=Number(saved.revision)||0;paintBoard();attachBoardInput();
-  if(!state.targetId){canvas.dataset.readonly='true';toast('先选择一台在线大屏，才能开始远程白板。','info');return;}
+  if(!state.targetId){
+    canvas.dataset.readonly='true';
+    const host=canvas.closest('.whiteboard-canvas-wrap');
+    if(host)host.dataset.ownership='未选择大屏';
+    return;
+  }
   const key=`classnote.admin-v2.whiteboard.${state.classId}.${state.targetId}`;
   try {
     const stored=sessionStorage.getItem(key)||'';
     const result=await api('/api/admin/whiteboard/session',{method:'POST',body:{action:'begin',...(stored?{session_id:stored}:{})}});
     whiteboardSessionId=result.session_id;sessionStorage.setItem(key,whiteboardSessionId);
-    if(result.document){whiteboardDocument=result.document;whiteboardRevision=Number(result.revision)||0;const info=state.data.get('whiteboard')||{};state.data.set('whiteboard',{...info,document:whiteboardDocument,revision:whiteboardRevision,ownership:{state:'REMOTE_ACTIVE',remote_active:true}});paintBoard();}
+    if(result.document){whiteboardDocument=result.document;whiteboardRevision=Number(result.revision)||0;const info=state.data.get('whiteboard')||{};state.data.set('whiteboard',{...info,document:whiteboardDocument,revision:whiteboardRevision,ownership:{state:'REMOTE_ACTIVE',remote_active:true}});const host=canvas.closest('.whiteboard-canvas-wrap');if(host)host.dataset.ownership='管理端已连接';delete canvas.dataset.readonly;paintBoard();}
     window.clearInterval(whiteboardRenewTimer);whiteboardRenewTimer=window.setInterval(async()=>{if(!whiteboardSessionId)return;try{await api('/api/admin/whiteboard/session',{method:'POST',body:{action:'renew',session_id:whiteboardSessionId}});}catch(error){toast(`白板连接中断：${error.message}`,'error',5000);whiteboardSessionId='';window.clearInterval(whiteboardRenewTimer);}},10000);
   } catch(error) { canvas.dataset.readonly='true';const host=canvas.closest('.whiteboard-canvas-wrap');if(host)host.dataset.error=error.message;toast(error.message,'error',5000); }
 }
@@ -369,9 +473,10 @@ function bindGlobalEvents() {
     if(form.id==='login-form'){event.preventDefault();const password=new FormData(form).get('password');const submit=form.querySelector('button[type="submit"]');submit.disabled=true;void login(password).then(activateSession).catch(error=>{const target=$('#auth-error');if(target)target.textContent=error.message;submit.disabled=false;});return;}
     if(form.id==='knowledge-form'){event.preventDefault();void doKnowledgePublish(form).catch(error=>toast(error.message,'error',5000));return;}
     if(form.id==='display-settings-form'){event.preventDefault();const data=new FormData(form),current=state.data.get('display-settings')||{};void saveDisplayPatch({theme:data.get('theme'),title_size:Number(data.get('title_size')),body_size:Number(data.get('body_size')),page_interval:Number(data.get('page_interval')),show_clock:data.has('show_clock'),auto_page_turn:data.has('auto_page_turn')});return;}
+    if(form.id==='clock-settings-form'){event.preventDefault();void persistClockEditor().catch(error=>toast(error.message,'error',5000));return;}
     if(form.id==='timer-form'){event.preventDefault();const data=new FormData(form),seconds=Math.max(30,Number(data.get('duration_minutes')||45)*60);void api('/api/admin/display/timer',{method:'POST',body:{action:'start',timer_type:data.get('timer_type'),display_mode:data.get('timer_display_mode'),title:data.get('timer_title')||'',duration_seconds:seconds}}).then(result=>{toast(result.command?'计时命令已提交，等待目标终端回执。':'计时配置已保存到班级默认设置。','info');return renderCurrent({preserveScroll:true});}).catch(error=>toast(error.message,'error'));return;}
   });
-  document.addEventListener('change',event=>{
+  document.addEventListener('change',async event=>{
     const target=event.target;
     if(target.id==='editor-media-file'){
       const file=target.files?.[0];target.value='';
@@ -380,13 +485,38 @@ function bindGlobalEvents() {
     }
     if(target.id==='theme-select'){applyTheme(target.value);return;}
     if(target.id==='nav-style-select'){localStorage.setItem('classnote.admin-v2.nav',target.value);$('#mobile-navigation').dataset.style=target.value;return;}
+    if(target.id==='clock-layout-select'){
+      const editor=state.data.get('clock-editor'),layout=editor?.layouts?.find(item=>item.id===target.value);if(!editor||!layout)return;
+      if(editor.dirty&&!await confirmAction('切换时钟布局','当前布局有未保存修改。继续切换会放弃这些修改。','放弃并切换')){target.value=editor.activeId;return;}
+      navigate('clock',{layout:layout.id},{replace:true});return;
+    }
+    if(target.id==='layout-preview-device'){const editor=state.data.get('layout-editor');if(editor){editor.previewRatio=target.value;state.data.set('layout-editor',editor);const canvas=$('[data-layout-editor-canvas]');if(canvas)canvas.style.aspectRatio=target.value.replace(':',' / ');}return;}
+    if(target.dataset.layoutField){updateInformationWidgetField(target);const editor=state.data.get('layout-editor');const widget=editor?.layout.widgets?.find(item=>item.id===editor.selectedId);if(widget)syncLayoutWidgetPreview(widget);void renderCurrent({preserveScroll:true});return;}
+    if(target.id==='layout-preset'){const editor=state.data.get('layout-editor');if(editor){editor.layout.preset=target.value;editor.dirty=true;state.data.set('layout-editor',editor);}return;}
+    if(target.id==='clock-wallpaper-upload'){
+      const file=target.files?.[0];target.value='';if(!file)return;
+      if(file.size>10*1024*1024){toast('壁纸文件不能超过 10 MB。','error');return;}
+      readClockEditorForm();
+      try{const created=await api('/api/admin/desktop-clock/wallpapers',{method:'POST',headers:{'Content-Type':file.type||'application/octet-stream','X-Filename':encodeURIComponent(file.name),'X-Asset-Name':encodeURIComponent(file.name.replace(/\.[^.]+$/,''))},body:file,timeoutMs:120000});const editor=state.data.get('clock-editor');editor.wallpapers=[created,...editor.wallpapers];editor.layout.wallpaper={...(editor.layout.wallpaper||{}),id:`custom:${created.id}`};editor.dirty=true;state.data.set('clock-editor',editor);toast('壁纸已上传；点击保存后同步到大屏。','success');await renderCurrent({preserveScroll:true});}catch(error){toast(error.message,'error',5000);}return;
+    }
+    if(target.id==='clock-font-upload'){
+      const file=target.files?.[0];target.value='';if(!file)return;
+      if(file.size>3*1024*1024){toast('字体文件不能超过 3 MB。','error');return;}
+      readClockEditorForm();
+      openForm('上传桌面时钟字体',[field('字体显示名称','name',file.name.replace(/\.[^.]+$/,''),{required:true})],async data=>{const filename=encodeURIComponent(file.name),name=encodeURIComponent(String(data.name||'').trim());await api('/api/admin/desktop-clock/fonts',{method:'POST',headers:{'Content-Type':file.type||'application/octet-stream','X-Filename':filename,'X-Font-Name':name},body:file,timeoutMs:120000});const editor=state.data.get('clock-editor');editor.fonts=await api('/api/admin/desktop-clock/fonts');editor.layout.config.desktop_clock_font='custom';editor.layout.config.desktop_clock_custom_font_id=editor.fonts[0]?.id||'';editor.dirty=true;state.data.set('clock-editor',editor);toast('字体已上传；选择保存后同步到大屏。');await renderCurrent({preserveScroll:true});},'上传');return;
+    }
     if(target.id==='whiteboard-page'){void whiteboardOperation('page_select',{page_id:target.value}).catch(error=>toast(error.message,'error'));return;}
     if(target.id==='whiteboard-background'){void whiteboardOperation('background',{background:target.value,page_id:whiteboardDocument?.active_page_id}).catch(error=>toast(error.message,'error'));return;}
     if(target.id==='knowledge-subject'||target.id==='knowledge-sort'){const params=parseLocation().params;navigate('knowledge',{...params,subject_id:$('#knowledge-subject')?.value||'',sort:$('#knowledge-sort')?.value||'updated',offset:''},{replace:true});return;}
     if(target.id==='media-tab-select'){navigate('media',{tab:target.value});return;}
+    if(target.matches('[data-clock-field]'))clockPreviewRefresh?.();
   });
   document.addEventListener('input',event=>{
     const target=event.target;
+    if(target.id==='layout-name'){const editor=state.data.get('layout-editor');if(editor){editor.layout.name=target.value;editor.dirty=true;state.data.set('layout-editor',editor);}return;}
+    if(target.dataset.clockField){const editor=state.data.get('clock-editor');if(editor)editor.dirty=true;clockPreviewRefresh?.();return;}
+    if(target.dataset.layoutField){updateInformationWidgetField(target);const editor=state.data.get('layout-editor');const widget=editor?.layout.widgets?.find(item=>item.id===editor.selectedId);if(widget)syncLayoutWidgetPreview(widget);return;}
+    if(target.id==='layout-preset'){const editor=state.data.get('layout-editor');if(editor){editor.layout.preset=target.value;editor.dirty=true;state.data.set('layout-editor',editor);}return;}
     if(target.id==='knowledge-query'){
       window.clearTimeout(searchTimer);searchTimer=window.setTimeout(()=>{const params=parseLocation().params;navigate('knowledge',{...params,q:target.value,offset:''},{replace:true});},280);return;
     }
@@ -394,7 +524,7 @@ function bindGlobalEvents() {
       window.clearTimeout(searchTimer);searchTimer=window.setTimeout(()=>navigate('search',{q:target.value},{replace:true}),320);return;
     }
     if(target.id==='feature-query'){
-      const query=target.value.trim().toLocaleLowerCase();document.querySelectorAll('.feature-tile').forEach(tile=>{tile.hidden=query&&!tile.dataset.search.toLocaleLowerCase().includes(query);});return;
+      const query=target.value.trim().toLocaleLowerCase();document.querySelectorAll('.feature-row').forEach(row=>{row.hidden=Boolean(query&&!row.dataset.search.toLocaleLowerCase().includes(query));});document.querySelectorAll('[data-feature-group]').forEach(group=>{group.hidden=Boolean(query&&!group.querySelector('.feature-row:not([hidden])'));});return;
     }
     if(target.id==='device-query'){
       const query=target.value.trim().toLocaleLowerCase();document.querySelectorAll('.list-row[data-row-id]').forEach(row=>{row.hidden=query&&!row.textContent.toLocaleLowerCase().includes(query);});return;
@@ -402,6 +532,25 @@ function bindGlobalEvents() {
   });
   document.addEventListener('pointerdown',event=>{if(event.target.closest('#whiteboard-canvas'))event.preventDefault();},{passive:false});
   document.addEventListener('pointerdown',event=>{if(event.target.closest('.editor-tools [data-format]'))event.preventDefault();});
+  document.addEventListener('pointerdown',event=>{
+    if(state.route!=='layout-editor')return;
+    if(event.pointerType==='mouse'&&event.button!==0)return;
+    const node=event.target.closest('.layout-editor-widget'),canvas=event.target.closest('[data-layout-editor-canvas]');if(!node||!canvas)return;
+    const editor=state.data.get('layout-editor'),widget=editor?.layout.widgets?.find(item=>item.id===node.dataset.layoutWidget);if(!editor||!widget)return;
+    editor.selectedId=widget.id;state.data.set('layout-editor',editor);document.querySelectorAll('.layout-editor-widget').forEach(item=>item.classList.toggle('is-selected',item===node));
+    if(widget.locked){void renderCurrent({preserveScroll:true});return;}
+    const rect=canvas.getBoundingClientRect();layoutPointerGesture={editor,widgetId:widget.id,pointerId:event.pointerId,resize:Boolean(event.target.closest('[data-layout-resize]')),startX:event.clientX,startY:event.clientY,rect,start:{x:Number(widget.x)||0,y:Number(widget.y)||0,w:Number(widget.w)||24,h:Number(widget.h)||20}};
+    try{canvas.setPointerCapture(event.pointerId);}catch{}event.preventDefault();
+  });
+  document.addEventListener('pointermove',event=>{
+    const gesture=layoutPointerGesture;if(!gesture||gesture.pointerId!==event.pointerId)return;const widget=gesture.editor.layout.widgets.find(item=>item.id===gesture.widgetId);if(!widget)return;
+    const dx=(event.clientX-gesture.startX)/gesture.rect.width*100,dy=(event.clientY-gesture.startY)/gesture.rect.height*100;
+    if(gesture.resize){widget.w=Math.max(3,Math.min(100-gesture.start.x,gesture.start.w+dx));widget.h=Math.max(3,Math.min(100-gesture.start.y,gesture.start.h+dy));}
+    else{widget.x=Math.max(0,Math.min(100-gesture.start.w,gesture.start.x+dx));widget.y=Math.max(0,Math.min(100-gesture.start.h,gesture.start.y+dy));}
+    gesture.editor.dirty=true;state.data.set('layout-editor',gesture.editor);syncLayoutWidgetPreview(widget);
+  });
+  const finishLayoutPointer=event=>{if(!layoutPointerGesture||layoutPointerGesture.pointerId!==event.pointerId)return;layoutPointerGesture=null;void renderCurrent({preserveScroll:true});};
+  document.addEventListener('pointerup',finishLayoutPointer);document.addEventListener('pointercancel',finishLayoutPointer);
   document.addEventListener('keydown',event=>{if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='k'){event.preventDefault();navigate('search');setTimeout(()=>$('#global-query')?.focus(),50);}});
   const content=$('#content-scroll');content?.addEventListener('scroll',()=>{if(state.route)state.routeState.set(state.route,{scroll:content.scrollTop,query:state.query});},{passive:true});
 }
@@ -423,6 +572,123 @@ async function saveDisplayPatch(patch, message='展示设置已保存；在线�
     toast(result.command?message:'默认设置已保存；未选择终端，本次没有下发命令。','success');
     await renderCurrent({preserveScroll:true});
   } catch(error) { toast(error.message,'error',5000); }
+}
+
+const CLOCK_BOOLEAN_FIELDS=new Set(['desktop_clock_hour12','desktop_clock_seconds','desktop_clock_ampm','desktop_clock_date','desktop_clock_weekday','desktop_clock_flip_animation','desktop_clock_number_particles','desktop_clock_background_particles']);
+const CLOCK_IGNORED_FIELDS=new Set(['desktop_clock_layouts','desktop_clock_active_layout_id','desktop_clock_version']);
+function readClockEditorForm(){
+  const editor=state.data.get('clock-editor'),form=$('#clock-settings-form');if(!editor||!form)return editor;
+  const data=new FormData(form),config={...editor.layout.config};
+  for(const input of form.querySelectorAll('[data-clock-field]')){
+    const key=input.dataset.clockField;if(!key.startsWith('desktop_clock_')||CLOCK_IGNORED_FIELDS.has(key))continue;
+    if(CLOCK_BOOLEAN_FIELDS.has(key))config[key]=input.type==='checkbox'?input.checked:false;
+    else if(input.type==='number'||input.type==='range')config[key]=Number(input.value);
+    else config[key]=String(input.value);
+  }
+  const wallpaper={...(editor.layout.wallpaper||{})};
+  wallpaper.id=String(data.get('wallpaper_id')||'');
+  wallpaper.fit=data.get('wallpaper_fit')==='contain'?'contain':'cover';
+  wallpaper.focus_x=Number(data.get('wallpaper_focus_x')??50);wallpaper.focus_y=Number(data.get('wallpaper_focus_y')??50);
+  wallpaper.scale=Number(data.get('wallpaper_scale')||100);wallpaper.brightness=Number(data.get('wallpaper_brightness')??1);
+  wallpaper.blur=Number(data.get('wallpaper_blur')||0);wallpaper.overlay_color=String(data.get('wallpaper_overlay_color')||'#000000');
+  wallpaper.overlay=Number(data.get('wallpaper_overlay')||0);wallpaper.interval_seconds=Number(data.get('wallpaper_interval_seconds')||60);wallpaper.transition=String(data.get('wallpaper_transition')||'fade');
+  editor.layout.name=String($('#layout-name')?.value||editor.layout.name).trim()||editor.layout.name;
+  editor.layout.preset=$('#layout-preset')?.value||editor.layout.preset||'custom';
+  editor.layout.config=config;editor.layout.wallpaper=wallpaper;editor.layout.updated_at=new Date().toISOString();
+  editor.activeId=editor.layout.id||editor.activeId;editor.settings={...editor.settings,...config};
+  editor.dirty=true;state.data.set('clock-editor',editor);return editor;
+}
+async function persistClockEditor({render=true,notify=true}={}){
+  const editor=readClockEditorForm();if(!editor)throw new Error('时钟编辑状态已失效，请重新打开。');
+  const layouts=editor.layouts.map(item=>item.id===editor.layout.id?editor.layout:item);
+  if(!layouts.some(item=>item.id===editor.layout.id))layouts.push(editor.layout);
+  const next={...editor.settings,...editor.layout.config,desktop_clock_layouts:layouts,desktop_clock_active_layout_id:editor.activeId||editor.layout.id};
+  const result=await api('/api/admin/display/settings',{method:'PUT',body:{settings:next}});
+  editor.settings=result.settings||next;editor.layouts=editor.settings.desktop_clock_layouts||layouts;editor.activeId=editor.settings.desktop_clock_active_layout_id||editor.activeId;
+  editor.layout=editor.layouts.find(item=>item.id===editor.activeId)||editor.layout;editor.dirty=false;
+  state.data.set('clock-editor',editor);state.data.set('display-settings',editor.settings);
+  if(notify)toast(result.command?'时钟配置已保存并提交目标大屏，等待终端确认。':'时钟配置已保存到当前班级默认设置。',result.command?'info':'success');
+  if(render)await renderCurrent({preserveScroll:true});
+  return editor.layout;
+}
+function editClockWidget(widget=null){
+  const editor=readClockEditorForm();if(!editor)return;
+  const types=[['date_week','日期与星期'],['week_number','日历周数'],['academic_week','学期教学周'],['class_name','班级名称'],['current_course','当前课程'],['next_course','下一节课程'],['course_countdown','课程进度'],['exam_countdown','考试倒计时'],['date_countdown','重要日期倒数'],['announcement','班级公告'],['course_reminder','课程提醒'],['task','待办事项'],['text','自定义文字'],['image','自定义图片'],['logo','校徽 / 班徽'],['timetable','今日课表'],['quote','每日一句']];
+  const item=widget||{id:`clock_${crypto.randomUUID().replaceAll('-','')}`,type:'text',title:'自定义文字',x:5,y:5,w:24,h:12,visible:true,locked:false,settings:{text:'',value:'',target_at:'',start_date:'',color:'#F2F2F2',font_size:24,align:'left',media_id:'',fit:'contain'}};
+  const cfg=item.settings||{};
+  const imageAssets=(editor.media||[]).filter(asset=>asset.kind==='image');
+  openForm(widget?'编辑时钟组件':'添加时钟组件',[
+    field('组件类型','type',item.type,{type:'select',choices:types.map(([value,label])=>({value,label}))}),
+    field('组件标题','title',item.title||'',{required:true}),field('文字内容','text',cfg.text||'',{type:'textarea',rows:3,full:true}),
+    field('到期后显示（日期倒数组件）','value',cfg.value||'',{placeholder:'例如：活动已开始'}),
+    field('目标日期（倒数组件）','target_at',cfg.target_at||'',{type:'datetime-local'}),field('学期开始日期','start_date',cfg.start_date||'',{type:'date'}),
+    field('横向位置 %','x',item.x??5,{type:'number',min:0,max:95,step:.5}),field('纵向位置 %','y',item.y??5,{type:'number',min:0,max:95,step:.5}),
+    field('宽度 %','w',item.w??24,{type:'number',min:5,max:100,step:.5}),field('高度 %','h',item.h??12,{type:'number',min:5,max:100,step:.5}),
+    field('文字颜色','color',cfg.color||'#F2F2F2',{type:'color'}),field('字号','font_size',cfg.font_size||24,{type:'number',min:12,max:96}),
+    field('对齐','align',cfg.align||'left',{type:'select',choices:[{value:'left',label:'左对齐'},{value:'center',label:'居中'},{value:'right',label:'右对齐'}]}),
+    field('图片资源（图片或校徽组件）','media_id',cfg.media_id||'',{type:'select',choices:[{value:'',label:imageAssets.length?'不选择图片':'媒体库中没有图片'},...imageAssets.map(asset=>({value:asset.id,label:asset.filename}))]}),
+    field('图片适配','fit',cfg.fit||'contain',{type:'select',choices:[{value:'contain',label:'完整显示'},{value:'cover',label:'填满模块'}]})
+  ],async data=>{
+    if(editor.layout.widgets.length>=40&&!widget)throw new Error('桌面时钟布局最多包含 40 个组件。');
+    const type=String(data.type||'text'),next={...item,type,title:String(data.title||'').trim(),x:Number(data.x),y:Number(data.y),w:Number(data.w),h:Number(data.h),visible:item.visible!==false,locked:item.locked===true,settings:{...cfg,text:String(data.text||''),value:String(data.value||''),target_at:String(data.target_at||''),start_date:String(data.start_date||''),color:String(data.color||'#F2F2F2'),font_size:Number(data.font_size)||24,align:String(data.align||'left'),media_id:String(data.media_id||''),fit:String(data.fit||cfg.fit||'contain')}};
+    if(['image','logo'].includes(type)&&next.settings.media_id&&!imageAssets.some(asset=>asset.id===next.settings.media_id))throw new Error('所选图片已不存在，请从媒体库重新选择。');
+    if(widget){editor.layout.widgets=editor.layout.widgets.map(value=>value.id===widget.id?next:value);}else editor.layout.widgets.push(next);
+    editor.dirty=true;state.data.set('clock-editor',editor);await renderCurrent({preserveScroll:true});
+  },widget?'保存组件':'添加组件',true);
+}
+
+const INFO_WIDGET_DEFAULTS={clock:{},date:{},course:{view:'today'},countdown:{},tasks:{},announcement:{},today:{},latest:{auto_play:false},text:{text:''},image:{url:''},qr:{value:''},weather:{latitude:'',longitude:''}};
+function addInformationWidget(type){
+  const editor=state.data.get('layout-editor');if(!editor)return;
+  if(editor.layout.widgets.length>=24){toast('综合信息布局最多包含 24 个模块。','error');return;}
+  const index=editor.layout.widgets.length,id=`widget_${crypto.randomUUID().replaceAll('-','').slice(0,20)}`;
+  const widget={id,type,geometry_unit:'percent',x:(index%3)*32,y:Math.floor(index/3)*28,w:29,h:23,z_index:index,visible:true,locked:false,resize_mode:'fixed',title:({clock:'时间',date:'日期',course:'今日课程',countdown:'课堂计时',tasks:'学习任务',announcement:'班级公告',today:'今日知识点',latest:'历史知识点',text:'自定义文字',image:'图片',qr:'二维码',weather:'天气'})[type]||type,settings:{...(INFO_WIDGET_DEFAULTS[type]||{})},style_config:{background:'#FFFFFF',color:'#202124',font_size:24,align:'left',show_background:true}};
+  editor.layout.widgets.push(widget);editor.selectedId=id;editor.dirty=true;state.data.set('layout-editor',editor);void renderCurrent({preserveScroll:true});
+}
+function updateInformationWidgetField(input){
+  const editor=state.data.get('layout-editor'),widget=editor?.layout.widgets?.find(item=>item.id===editor.selectedId);if(!widget)return;
+  const key=input.dataset.layoutField,value=input.type==='checkbox'?input.checked:input.value,style=widget.style_config||{},settings=widget.settings||{};
+  if(['x','y','w','h','z_index'].includes(key)){const number=Number(value);if(!Number.isFinite(number))return;widget[key]=key==='w'?Math.max(3,Math.min(100-(Number(widget.x)||0),number)):key==='h'?Math.max(3,Math.min(100-(Number(widget.y)||0),number)):key==='x'?Math.max(0,Math.min(97,number)):key==='y'?Math.max(0,Math.min(97,number)):number;}
+  else if(key==='title')widget.title=String(value).slice(0,80);
+  else if(key==='font_size')widget.style_config={...style,font_size:Math.max(12,Math.min(96,Number(value)||24))};
+  else if(['background','color','align','show_background'].includes(key))widget.style_config={...style,[key]:value};
+  else if(key==='resize_mode')widget.resize_mode=value;
+  else if(key==='text')widget.settings={...settings,text:String(value).slice(0,1000)};
+  else if(key==='value')widget.settings={...settings,value:String(value).slice(0,2048)};
+  else if(key==='image_url')widget.settings={...settings,url:String(value)};
+  else if(key==='course_view')widget.settings={...settings,view:String(value)};
+  else if(key==='rotate_interval_seconds'){if(value==='')delete widget.settings.rotate_interval_seconds;else widget.settings={...settings,rotate_interval_seconds:Math.max(5,Math.min(3600,Number(value)||30))};}
+  else if(['latitude','longitude'].includes(key))widget.settings={...settings,[key]:value===''?'':Number(value)};
+  else if(key==='visible'||key==='locked')widget[key]=Boolean(value);
+  editor.dirty=true;state.data.set('layout-editor',editor);
+}
+function syncLayoutWidgetPreview(widget){
+  const node=document.querySelector(`[data-layout-widget="${widget.id}"]`);if(!node)return;
+  const style=widget.style_config||{},settings=widget.settings||{};
+  node.style.left=`${Number(widget.x)||0}%`;node.style.top=`${Number(widget.y)||0}%`;node.style.width=`${Math.max(3,Number(widget.w)||24)}%`;node.style.height=`${Math.max(3,Number(widget.h)||20)}%`;
+  node.style.setProperty('--layout-widget-bg',style.background||'#FFFFFF');node.style.setProperty('--layout-widget-color',style.color||'#202124');node.style.setProperty('--layout-widget-font-size',`${Number(style.font_size)||24}px`);node.style.textAlign=style.align||'left';node.classList.toggle('is-background-hidden',style.show_background===false);
+  node.hidden=widget.visible===false;
+  const title=node.querySelector('strong');if(title)title.textContent=widget.title||widget.type;
+  const hasWeatherCoordinates=String(settings.latitude??'').trim()!==''&&String(settings.longitude??'').trim()!=='';
+  const summary=node.querySelector('[data-layout-widget-summary]');if(summary){summary.textContent=widget.type==='text'?settings.text||'输入自定义内容':widget.type==='qr'?settings.value||'输入二维码内容':widget.type==='image'?settings.url?'图片已选择':'选择图片':widget.type==='weather'?hasWeatherCoordinates?'位置已设置，天气由终端读取':'需要设置经纬度':widget.type==='course'?({today:'今日课程',current:'当前课程',next:'下一节课程',timeline:'课程时间线',week:'完整周课表'})[settings.view||'today']:title?.textContent||widget.type;}
+  const image=node.querySelector('img');if(image){const url=widget.type==='image'?String(settings.url||''):'';if(url)image.setAttribute('src',url);else image.removeAttribute('src');image.hidden=!url;}
+}
+async function saveInformationLayout(){
+  const editor=state.data.get('layout-editor');if(!editor)throw new Error('布局编辑状态已失效，请重新进入。');
+  editor.layout.name=String($('#layout-name')?.value||editor.layout.name).trim();editor.layout.preset=$('#layout-preset')?.value||'custom';
+  if(!editor.layout.name)throw new Error('请先填写布局名称。');
+  for(const widget of editor.layout.widgets.filter(item=>item.visible!==false)){
+    if(widget.x<0||widget.y<0||widget.w<3||widget.h<3||widget.x+widget.w>100.01||widget.y+widget.h>100.01)throw new Error(`“${widget.title||widget.type}”需要位于画布边界内，且宽高至少为 3%。`);
+    if(widget.type==='image'&&!/^\/api\/media\/image\/[A-Za-z0-9_-]{20,80}$/.test(String(widget.settings?.url||'')))throw new Error(`请为“${widget.title||'图片'}”选择一个已上传的图片资源。`);
+    if(widget.type==='qr'&&!String(widget.settings?.value||'').trim())throw new Error('二维码模块需要内容或网址。');
+    if(widget.type==='weather'&&(String(widget.settings?.latitude??'').trim()===''||String(widget.settings?.longitude??'').trim()===''||!Number.isFinite(Number(widget.settings.latitude))||Number(widget.settings.latitude)<-90||Number(widget.settings.latitude)>90||!Number.isFinite(Number(widget.settings.longitude))||Number(widget.settings.longitude)<-180||Number(widget.settings.longitude)>180))throw new Error('天气模块需要有效的纬度和经度。');
+  }
+  const id=editor.layout.id,body={name:editor.layout.name,preset:editor.layout.preset,widgets:editor.layout.widgets};
+  const saved=await api(id?`/api/admin/information-layouts/${encodeURIComponent(id)}`:'/api/admin/information-layouts',{method:id?'PUT':'POST',body});
+  editor.layout=saved;editor.rows=[...(editor.rows||[]).filter(item=>String(item.id)!==String(saved.id)),saved];editor.dirty=false;state.data.set('layout-editor',editor);
+  toast('综合信息布局已保存到当前班级。');
+  if(!id)navigate('layout-editor',{id:saved.id},{replace:true});else await renderCurrent({preserveScroll:true});
+  return saved;
 }
 
 function batchDisplayStyle(style) {
@@ -575,6 +841,7 @@ async function handleAction(action, target) {
     case 'choose-target': await chooseTarget(); break;
     case 'logout': if(await confirmAction('退出管理端','确定退出当前管理员会话？')){try{await logout();state.session=null;state.data.clear();renderLogin('已安全退出。');}catch(error){toast(error.message,'error');}} break;
     case 'cycle-theme': {const next=readTheme()==='dark'?'light':readTheme()==='light'?'system':'dark';applyTheme(next);renderTopbar(state.route);break;}
+    case 'open-settings': navigate('settings');break;
     case 'reload': state.data.clear(); await renderCurrent({preserveScroll:true}); break;
     case 'new-entry': navigate('editor'); break;
     case 'preview-entry': previewEditorEntry(); break;
@@ -590,6 +857,49 @@ async function handleAction(action, target) {
     case 'new-plan': newPlan(); break;
     case 'new-scenario': newScenario(); break;
     case 'new-layout': createLayout(); break;
+    case 'edit-layout': {
+      const editor=state.data.get('layout-editor');
+      if(editor&&String(editor.layout?.id)===String(id))state.data.delete('layout-editor');
+      navigate('layout-editor',{id});break;
+    }
+    case 'save-layout': try{await saveInformationLayout();}catch(error){toast(error.message,'error',5000);}break;
+    case 'apply-layout-draft': try{const layout=await saveInformationLayout();await handleAction('apply-layout',{dataset:{id:String(layout.id)}});}catch(error){toast(error.message,'error',5000);}break;
+    case 'layout-add-widget': addInformationWidget(target.dataset.value);break;
+    case 'layout-remove-widget': {
+      const editor=state.data.get('layout-editor'),removeId=id||editor?.selectedId;if(!editor||!removeId)break;
+      editor.layout.widgets=editor.layout.widgets.filter(widget=>widget.id!==removeId);editor.selectedId=editor.layout.widgets[0]?.id||'';editor.dirty=true;state.data.set('layout-editor',editor);await renderCurrent({preserveScroll:true});break;
+    }
+    case 'save-clock': try{await persistClockEditor();}catch(error){toast(error.message,'error',5000);}break;
+    case 'save-clock-layout': {
+      openForm('保存为时钟布局',[field('布局名称','name','新时钟布局',{required:true})],async data=>{
+        const editor=readClockEditorForm();if(!editor)throw new Error('时钟编辑状态已失效。');
+        const copy=structuredClone(editor.layout);copy.id=`clock_${crypto.randomUUID().replaceAll('-','')}`;copy.name=String(data.name||'').trim();copy.updated_at=new Date().toISOString();
+        editor.layouts=[...editor.layouts,copy];editor.layout=copy;editor.activeId=copy.id;editor.dirty=true;state.data.set('clock-editor',editor);
+        await persistClockEditor({render:false,notify:false});toast('新时钟布局已保存并设为当前布局。');await renderCurrent({preserveScroll:true});
+      },'创建布局');break;
+    }
+    case 'new-clock-widget': editClockWidget();break;
+    case 'edit-clock-widget': {const editor=state.data.get('clock-editor'),widget=editor?.layout.widgets?.find(item=>item.id===id);if(widget)editClockWidget(widget);break;}
+    case 'toggle-clock-widget': {const editor=readClockEditorForm(),widget=editor?.layout.widgets?.find(item=>item.id===id);if(widget){widget.visible=widget.visible===false;editor.dirty=true;state.data.set('clock-editor',editor);await renderCurrent({preserveScroll:true});}break;}
+    case 'delete-clock-widget': {const editor=readClockEditorForm(),widget=editor?.layout.widgets?.find(item=>item.id===id);if(widget&&await confirmAction('删除时钟组件',`删除“${widget.title||'此组件'}”？保存布局后才会同步到大屏。`,'删除')){editor.layout.widgets=editor.layout.widgets.filter(item=>item.id!==id);editor.dirty=true;state.data.set('clock-editor',editor);await renderCurrent({preserveScroll:true});}break;}
+    case 'delete-clock-layout': {
+      const editor=readClockEditorForm();if(!editor||editor.layouts.length<2){toast('至少保留一套时钟布局。','error');break;}
+      const current=editor.layouts.find(item=>item.id===editor.activeId);if(!await confirmAction('删除时钟布局',`删除“${current?.name||'当前布局'}”？`,'删除'))break;
+      editor.layouts=editor.layouts.filter(item=>item.id!==editor.activeId);editor.layout=editor.layouts[0];editor.activeId=editor.layout.id;editor.dirty=true;state.data.set('clock-editor',editor);
+      try{await persistClockEditor();}catch(error){toast(error.message,'error',5000);}break;
+    }
+    case 'delete-clock-font': {
+      const editor=readClockEditorForm();if(!editor||!await confirmAction('删除自定义字体','正在使用该字体的时钟布局会回退到 OPPO Sans。','删除'))break;
+      try{await api(`/api/admin/desktop-clock/fonts/${encodeURIComponent(id)}`,{method:'DELETE'});editor.fonts=editor.fonts.filter(font=>font.id!==id);if(editor.layout.config.desktop_clock_custom_font_id===id){editor.layout.config.desktop_clock_custom_font_id='';editor.layout.config.desktop_clock_font='oppo-sans';}state.data.set('clock-editor',editor);toast('自定义字体已删除。');await renderCurrent({preserveScroll:true});}catch(error){toast(error.message,'error',5000);}break;
+    }
+    case 'manage-clock-wallpapers': {
+      const editor=state.data.get('clock-editor'),items=editor?.wallpapers||[];
+      openModal({title:'时钟壁纸资源',body:items.length?`<div class="grouped-list">${items.map(item=>`<div class="setting-row"><div><strong>${esc(item.name||item.filename||'壁纸')}</strong><small>${Math.round(Number(item.bytes||0)/1024)} KB</small></div><button type="button" class="row-action row-action--danger" data-action="delete-clock-wallpaper" data-id="${attr(item.id)}">删除</button></div>`).join('')}</div>`:'<div class="empty-state"><strong>尚无自定义壁纸</strong><span>上传后会加入当前班级的桌面时钟资源。</span></div>',actions:`<button type="button" class="button" data-modal-close>完成</button>`});break;
+    }
+    case 'delete-clock-wallpaper': {
+      const editor=readClockEditorForm();if(!editor||!await confirmAction('删除时钟壁纸','如果该图片仍被其他布局或设备使用，服务器会拒绝删除并保留文件。','删除'))break;
+      try{await api(`/api/admin/desktop-clock/wallpapers/${encodeURIComponent(id)}`,{method:'DELETE'});editor.wallpapers=editor.wallpapers.filter(item=>item.id!==id);for(const layout of editor.layouts){if(layout.wallpaper?.id===`custom:${id}`)layout.wallpaper.id='';layout.wallpaper.carousel=(layout.wallpaper?.carousel||[]).filter(value=>value!==`custom:${id}`);}editor.layout=editor.layouts.find(item=>item.id===editor.activeId)||editor.layout;editor.dirty=true;state.data.set('clock-editor',editor);closeModal(true);toast('壁纸已删除。');await renderCurrent({preserveScroll:true});}catch(error){toast(error.message,'error',5000);}break;
+    }
     case 'upload-media': openModal({title:'上传媒体资源',body:`<label class="field"><span>选择图片、视频或 PDF</span><input id="media-upload-input" type="file" accept="image/*,video/*,application/pdf" required><small class="helper-text">文件保存到当前班级媒体库；上传不会立即展示到大屏。</small></label>`,actions:`<button type="button" class="button" data-modal-close>取消</button><button type="submit" class="button button--primary">上传并保存</button>`,onSubmit:async(data)=>{const file=data.get('file')||$('#media-upload-input')?.files?.[0];if(!(file instanceof File))throw new Error('请选择一个文件。');const filename=encodeURIComponent(file.name);await api('/api/admin/media',{method:'POST',headers:{'Content-Type':file.type||'application/octet-stream','X-Filename':filename},body:file,timeoutMs:120000});closeModal(true);toast('媒体资源已保存；未投放到大屏。');await renderCurrent({preserveScroll:true});}}); break;
     case 'knowledge-tools': openModal({title:'知识库工具',body:`<div class="quick-create-grid"><button class="quick-create-item" data-go="drafts">${icon('fileEdit')}<span>草稿箱</span></button><button class="quick-create-item" data-go="scheduled">${icon('clock')}<span>待发布</span></button><button class="quick-create-item" data-go="trash">${icon('trash')}<span>回收站</span></button><button class="quick-create-item" data-action="manage-subjects">${icon('book')}<span>学科标签</span></button><button class="quick-create-item" data-go="search">${icon('search')}<span>全局搜索</span></button></div>`,actions:`<button type="button" class="button" data-modal-close>完成</button>`});break;
     case 'manage-subjects': try{await manageKnowledgeTaxonomy();}catch(error){toast(error.message,'error');}break;
@@ -633,7 +943,7 @@ async function handleAction(action, target) {
     case 'edit-entry': navigate('editor',{id});break;
     case 'edit-draft': navigate('editor',{draft:id});break;
     case 'edit-scheduled': navigate('editor',{scheduled:id});break;
-    case 'entry-menu': openModal({title:'知识点操作',body:`<div class="class-picker-list"><button class="class-choice" data-action="favorite-entry" data-id="${attr(id)}">加入收藏</button><button class="class-choice" data-action="pin-entry" data-id="${attr(id)}">置顶</button><button class="class-choice" data-action="delete-entry" data-id="${attr(id)}">移入回收站</button><button class="class-choice" data-action="versions-entry" data-id="${attr(id)}">查看历史版本</button></div>`,actions:`<button class="button" data-modal-close>关闭</button>`});break;
+    case 'entry-menu': openModal({title:'知识点操作',body:`<div class="class-picker-list"><button class="class-choice" data-action="open-entry" data-id="${attr(id)}">查看内容</button><button class="class-choice" data-action="edit-entry" data-id="${attr(id)}">编辑</button><button class="class-choice" data-action="favorite-entry" data-id="${attr(id)}">加入收藏</button><button class="class-choice" data-action="pin-entry" data-id="${attr(id)}">置顶</button><button class="class-choice" data-action="delete-entry" data-id="${attr(id)}">移入回收站</button><button class="class-choice" data-action="versions-entry" data-id="${attr(id)}">查看历史版本</button></div>`,actions:`<button class="button" data-modal-close>关闭</button>`});break;
     case 'pin-entry': {try{const entry=await api(`/api/admin/entries/${encodeURIComponent(id)}`);await api(`/api/admin/knowledge/entries/${encodeURIComponent(id)}/state`,{method:'PUT',body:{pinned:!Boolean(entry.pinned)}});toast(entry.pinned?'已取消置顶。':'知识点已置顶。');await renderCurrent({preserveScroll:true});}catch(error){toast(error.message,'error');}break;}
     case 'delete-entry': if(await confirmAction('移入回收站','知识点会保留在回收站，可稍后恢复。','移入回收站')){try{await api(`/api/admin/entries/${encodeURIComponent(id)}`,{method:'DELETE'});toast('已移入回收站。');await renderCurrent({preserveScroll:true});}catch(error){toast(error.message,'error');}}break;
     case 'restore-entry': try{await api(`/api/admin/trash/${encodeURIComponent(id)}/restore`,{method:'POST',body:{}});toast('知识点已恢复。');await renderCurrent({preserveScroll:true});}catch(error){toast(error.message,'error');}break;
@@ -687,9 +997,47 @@ async function handleAction(action, target) {
     case 'whiteboard-undo': await whiteboardOperation('undo');break;
     case 'whiteboard-clear': if(await confirmAction('清空当前白板页','此操作会清除当前页笔迹。','清空'))await whiteboardOperation('clear',{confirm:true});break;
     case 'whiteboard-new-page': await whiteboardOperation('page_create');break;
+    case 'whiteboard-tool': {
+      const input=$('#whiteboard-tool');if(!input)break;
+      input.value=target.dataset.value==='eraser'?'eraser':'ballpoint';
+      localStorage.setItem(`classnote.admin-v2.${state.classId}.whiteboard-tool`,input.value);
+      document.querySelectorAll('.whiteboard-tool-button').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.value===input.value)));
+      break;
+    }
+    case 'whiteboard-color-set': {
+      const input=$('#whiteboard-color');if(!input)break;
+      input.value=target.dataset.value||'#111111';
+      localStorage.setItem(`classnote.admin-v2.${state.classId}.whiteboard-color`,input.value);
+      document.querySelectorAll('.whiteboard-color-swatch').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.value.toLowerCase()===input.value.toLowerCase())));
+      break;
+    }
+    case 'whiteboard-width-set': {
+      const input=$('#whiteboard-width');if(!input)break;
+      input.value=String(Math.max(2,Math.min(12,Number(target.dataset.value)||4)));
+      localStorage.setItem(`classnote.admin-v2.${state.classId}.whiteboard-width`,input.value);
+      document.querySelectorAll('.whiteboard-width-button').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.value===input.value)));
+      break;
+    }
+    case 'whiteboard-page-step': {
+      const select=$('#whiteboard-page'),pages=whiteboardDocument?.pages||[];if(!select||!pages.length)break;
+      const index=pages.findIndex(page=>page.id===select.value);const next=index+(target.dataset.direction==='next'?1:-1);
+      if(next<0||next>=pages.length)break;
+      select.value=pages[next].id;select.dispatchEvent(new Event('change',{bubbles:true}));break;
+    }
+    case 'whiteboard-pages': {
+      const pages=whiteboardDocument?.pages||[];
+      openModal({title:'白板页面',body:`<div class="class-picker-list">${pages.map((page,index)=>`<button type="button" class="class-choice" data-action="whiteboard-select-page" data-id="${attr(page.id)}" aria-current="${page.id===whiteboardDocument?.active_page_id?'true':'false'}"><span><strong>${index+1}. ${esc(page.name||`页面 ${index+1}`)}</strong><small>${(page.strokes||[]).length} 笔</small></span>${page.id===whiteboardDocument?.active_page_id?icon('check'):icon('chevron')}</button>`).join('')}</div>`,actions:`<button type="button" class="button" data-modal-close>完成</button>`});break;
+    }
+    case 'whiteboard-select-page': {
+      const select=$('#whiteboard-page');if(select){select.value=id;select.dispatchEvent(new Event('change',{bubbles:true}));}break;
+    }
+    case 'whiteboard-background-set': {
+      const select=$('#whiteboard-background');if(select){select.value=target.dataset.value;await whiteboardOperation('background',{background:select.value,page_id:whiteboardDocument?.active_page_id});}break;
+    }
     case 'knowledge-filters': {
       const params=parseLocation().params;
-      openForm('知识库筛选',[field('起始日期','from',params.from||'',{type:'date'}),field('结束日期','to',params.to||'',{type:'date'}),field('标签 ID','tag_id',params.tag_id||''),field('仅收藏','favorite',params.favorite==='1',{type:'checkbox'}),field('仅置顶','pinned',params.pinned==='1',{type:'checkbox'})],async d=>{navigate('knowledge',{...params,from:d.from||'',to:d.to||'',tag_id:d.tag_id||'',favorite:checkedModal(d,'favorite')?'1':'',pinned:checkedModal(d,'pinned')?'1':''},{replace:true});});break;
+      const metadata=state.data.get('knowledge-metadata')||{};
+      openForm('筛选知识点',[field('学科','subject_id',params.subject_id||'',{type:'select',choices:[{value:'',label:'全部学科'},...(metadata.subjects||[]).map(item=>({value:item.id,label:item.name}))]}),field('排序方式','sort',params.sort||'updated',{type:'select',choices:[{value:'updated',label:'最近更新'},{value:'date',label:'日期从新到旧'},{value:'oldest',label:'最早创建'},{value:'title',label:'标题'}]}),field('起始日期','from',params.from||'',{type:'date'}),field('结束日期','to',params.to||'',{type:'date'}),field('标签 ID','tag_id',params.tag_id||''),field('仅收藏','favorite',params.favorite==='1',{type:'checkbox'}),field('仅置顶','pinned',params.pinned==='1',{type:'checkbox'})],async d=>{navigate('knowledge',{...params,subject_id:d.subject_id||'',sort:d.sort||'updated',from:d.from||'',to:d.to||'',tag_id:d.tag_id||'',favorite:checkedModal(d,'favorite')?'1':'',pinned:checkedModal(d,'pinned')?'1':'',offset:''},{replace:true});});break;
     }
     case 'knowledge-more': {const params=parseLocation().params;navigate('knowledge',{...params,offset:target.dataset.offset||'40'},{replace:true});break;}
     default: if(action.startsWith('go-')&&routes[action.slice(3)])navigate(action.slice(3));else if(routes[action])navigate(action);else toast('此操作暂未配置。','info');

@@ -614,6 +614,10 @@
     const { text, canvas } = ensureClockCanvas(host);
     const group = compact ? $('#information-clock') : $('#desktop-clock-group');
     const style = settings.desktop_clock_style || 'digital';
+    const configuredClockColor = String(settings.desktop_clock_color || '#F2F2F2');
+    const clockColor = compact && document.body.dataset.displayStyle === 'apple' && configuredClockColor.toUpperCase() === '#F2F2F2'
+      ? '#1C1C1E'
+      : configuredClockColor;
     host.dataset.colon=settings.desktop_clock_colon||'solid';
     const customFamily = settings.desktop_clock_font === 'custom' && settings.desktop_clock_custom_font_id
       ? `"ClassNoteClock-${settings.desktop_clock_custom_font_id}",` : '';
@@ -624,8 +628,8 @@
     host.style.fontWeight = String(settings.desktop_clock_weight || 350);
     host.style.letterSpacing = `${Number(settings.desktop_clock_letter_spacing ?? -.075)}em`;
     host.style.opacity = String(settings.desktop_clock_opacity ?? 1);
-    host.style.textShadow = `0 0 ${Math.round(Number(settings.desktop_clock_shadow || 0) * (compact ? 24 : 44))}px color-mix(in srgb,${settings.desktop_clock_color || '#F2F2F2'} 28%,transparent)`;
-    host.style.color = settings.desktop_clock_color || '#F2F2F2';
+    host.style.textShadow = `0 0 ${Math.round(Number(settings.desktop_clock_shadow || 0) * (compact ? 24 : 44))}px color-mix(in srgb,${clockColor} 28%,transparent)`;
+    host.style.color = clockColor;
     const canvasStyle = ['dot','seven_segment','outline','pixel','particles'].includes(style);
     if(canvasStyle)text.textContent=value;
     else if(text.dataset.value!==value){
@@ -649,7 +653,7 @@
     canvas.style.width = `${width}px`; canvas.style.height = `${height}px`;
     if (canvas.width !== Math.ceil(width * dpr) || canvas.height !== Math.ceil(height * dpr)) { canvas.width = Math.ceil(width * dpr); canvas.height = Math.ceil(height * dpr); }
     ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,width,height);
-    const color = settings.desktop_clock_color || '#F2F2F2';
+    const color = clockColor;
     if(style!=='particles'){const previous=clockParticleStates.get(host);if(previous?.frame)cancelAnimationFrame(previous.frame);clockParticleStates.delete(host);}
     ctx.fillStyle = color; ctx.strokeStyle = color; ctx.globalAlpha = Math.max(.2,Math.min(1,Number(settings.desktop_clock_digit_brightness ?? 1)));
     ctx.shadowColor=color;ctx.shadowBlur=style==='seven_segment'?fontSize*.14*Math.max(0,Math.min(1,Number(settings.desktop_clock_seven_glow)||0)):0;

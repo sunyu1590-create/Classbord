@@ -4,12 +4,35 @@ body.display-page[data-display-style="apple"] {
   --apple-surface: rgba(255, 255, 255, .94);
   --apple-surface-secondary: #f8f8fa;
   --apple-text: #1c1c1e;
-  --apple-muted: #68686d;
+  --apple-body: #29292d;
+  --apple-muted: #4d4d52;
   --apple-line: rgba(60, 60, 67, .16);
   --apple-accent: #007aff;
   color: var(--apple-text);
   background: var(--apple-bg);
   color-scheme: light;
+}
+/* Apple presentation is a light surface even when the display's classic theme
+   is dark. Remap the semantic tokens used by the renderer itself, not only the
+   decorative selectors below; this is what keeps note text readable. */
+body.display-page[data-display-style="apple"][data-theme="dark"] {
+  --page-bg: #f2f2f7;
+  --panel: #fff;
+  --panel-solid: #fff;
+  --panel-soft: #f8f8fa;
+  --ink: #1c1c1e;
+  --ink-body: #29292d;
+  --ink-muted: #4d4d52;
+  --text: var(--ink);
+  --text-2: var(--ink-body);
+  --muted: var(--ink-muted);
+  --line: rgba(60,60,67,.16);
+  --line-strong: rgba(60,60,67,.25);
+  --stroke: rgba(60,60,67,.2);
+  --stroke-soft: rgba(60,60,67,.12);
+  --accent: #007aff;
+  --accent-soft: rgba(0,122,255,.1);
+  --display-icon-filter: none;
 }
 body.display-page[data-display-style="apple"] .display-header {
   color: var(--apple-text);
@@ -68,6 +91,32 @@ body.display-page[data-display-style="apple"] .floating-control {
   box-shadow: 0 8px 24px rgba(25, 35, 55, .12);
 }
 body.display-page[data-display-style="apple"] .display-empty { background: var(--apple-surface-secondary); }
+body.display-page[data-display-style="apple"] .display-empty,
+body.display-page[data-display-style="apple"] .note-meta,
+body.display-page[data-display-style="apple"] .information-content small,
+body.display-page[data-display-style="apple"] .information-content time,
+body.display-page[data-display-style="apple"] .information-widget > small,
+body.display-page[data-display-style="apple"] .information-widget-empty,
+body.display-page[data-display-style="apple"] .information-widget-history-meta,
+body.display-page[data-display-style="apple"] .information-widget-course-state,
+body.display-page[data-display-style="apple"] .information-course-weekday > small {
+  color: var(--apple-muted);
+}
+body.display-page[data-display-style="apple"] .display-empty,
+body.display-page[data-display-style="apple"] .note-page-content {
+  color: var(--apple-body);
+}
+body.display-page[data-display-style="apple"] .information-widget-body,
+body.display-page[data-display-style="apple"] .information-widget-body p,
+body.display-page[data-display-style="apple"] .information-widget-knowledge-content,
+body.display-page[data-display-style="apple"] .information-course-widget-row {
+  color: var(--apple-body);
+}
+body.display-page[data-display-style="apple"] .note-page-content :is(p,li,td,th,blockquote,code,pre),
+body.display-page[data-display-style="apple"] .information-content :is(p,li),
+body.display-page[data-display-style="apple"] .information-widget :is(p,li) {
+  color: var(--apple-body);
+}
 body.display-page[data-display-style="apple"] .desktop-clock-screen { color: #fff; }
 body.display-page[data-display-style="apple"] .desktop-clock-wallpaper { color: inherit; }
 body.display-page[data-display-style="apple"] .information-layout,

@@ -56,10 +56,19 @@ function showNextToast() {
 let activeModal = null;
 export function closeModal(result = null) {
   if (!activeModal) return;
-  const { node, resolve, previousFocus } = activeModal;
+  const { node, resolve, previousFocus, scroll, previousAriaHidden } = activeModal;
   activeModal = null;
   node.classList.add('is-closing');
   window.setTimeout(() => node.remove(), 150);
+  const content = $('#content-scroll');
+  if (content) {
+    content.style.overflow = '';
+    content.removeAttribute('aria-hidden');
+    if (Number.isFinite(scroll)) content.scrollTop = scroll;
+  }
+  document.documentElement.classList.remove('has-modal');
+  if (previousAriaHidden !== null) $('#app-shell')?.setAttribute('aria-hidden', previousAriaHidden);
+  else $('#app-shell')?.removeAttribute('aria-hidden');
   previousFocus?.focus?.({ preventScroll: true });
   resolve?.(result);
 }
@@ -67,19 +76,40 @@ export function openModal({ title, body, actions = '', wide = false, onSubmit = 
   closeModal(null);
   const root = $('#layer-root');
   const previousFocus = document.activeElement;
+  const content = $('#content-scroll');
+  const scroll = content?.scrollTop || 0;
+  const previousAriaHidden = $('#app-shell')?.getAttribute('aria-hidden') ?? null;
   const node = document.createElement('div');
   node.className = 'modal-backdrop'; node.setAttribute('role', 'presentation');
-  node.innerHTML = `<section class="modal-panel ${wide ? 'modal-panel--wide' : ''}" role="dialog" aria-modal="true" aria-label="${attr(label || title)}"><header class="modal-panel__head"><h2>${esc(title)}</h2><button class="icon-button" type="button" data-modal-close aria-label="关闭">${icon('close')}</button></header><form class="modal-panel__body" id="cn-modal-form">${body}<footer class="modal-panel__foot">${actions || `<button type="button" class="button" data-modal-close>完成</button>`}</footer></form></section>`;
+  node.innerHTML = `<section class="modal-panel ${wide ? 'modal-panel--wide' : ''}" role="dialog" aria-modal="true" aria-label="${attr(label || title)}"><header class="modal-panel__head"><h2>${esc(title)}</h2><button class="icon-button" type="button" data-modal-close aria-label="关闭">${icon('close')}</button></header><form class="modal-panel__body" id="cn-modal-form">${body}<div class="modal-error" role="alert" hidden></div><footer class="modal-panel__foot">${actions || `<button type="button" class="button" data-modal-close>完成</button>`}</footer></form></section>`;
   root.replaceChildren(node);
+  document.documentElement.classList.add('has-modal');
+  if (content) { content.style.overflow = 'hidden'; content.setAttribute('aria-hidden','true'); }
+  $('#app-shell')?.setAttribute('aria-hidden','true');
   const form = $('#cn-modal-form', node);
   node.addEventListener('click', event => {
     if (event.target === node || event.target.closest('[data-modal-close]')) { event.preventDefault(); closeModal(null); }
   });
-  node.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); closeModal(null); } });
-  if (onSubmit) form.addEventListener('submit', async event => { event.preventDefault(); await onSubmit(new FormData(form), form); });
+  node.addEventListener('keydown', event => {
+    if (event.key === 'Escape') { event.preventDefault(); closeModal(null); return; }
+    if (event.key !== 'Tab') return;
+    const focusable = [...node.querySelectorAll('button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),a[href],[tabindex]:not([tabindex="-1"])')].filter(item=>item.offsetParent!==null);
+    if (!focusable.length) { event.preventDefault(); return; }
+    const first=focusable[0],last=focusable.at(-1);
+    if (event.shiftKey && document.activeElement===first) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && document.activeElement===last) { event.preventDefault(); first.focus(); }
+  });
+  if (onSubmit) form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const error=$('.modal-error',form);if(error){error.hidden=true;error.textContent='';}
+    const submit=form.querySelector('button[type="submit"]');if(submit)submit.disabled=true;
+    try { await onSubmit(new FormData(form), form); }
+    catch (cause) { if(error){error.hidden=false;error.textContent=cause?.message||'操作未完成，请重试。';} }
+    finally { if(submit?.isConnected)submit.disabled=false; }
+  });
   const firstInput = $('input:not([type="hidden"]),select,textarea,button', form);
   window.requestAnimationFrame(() => firstInput?.focus?.({ preventScroll: true }));
-  return new Promise(resolve => { activeModal = { node, resolve, previousFocus }; });
+  return new Promise(resolve => { activeModal = { node, resolve, previousFocus, scroll, previousAriaHidden }; });
 }
 export async function confirmAction(title, message, confirmLabel = '确认') {
   const result = await openModal({ title, body: `<p class="prewrap">${esc(message)}</p>`, actions: `<button type="button" class="button" data-modal-close>取消</button><button type="submit" class="button button--danger" data-confirm>${esc(confirmLabel)}</button>`, onSubmit: () => closeModal(true), label: title });

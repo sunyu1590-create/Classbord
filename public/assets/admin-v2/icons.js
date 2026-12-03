@@ -40,9 +40,32 @@ const paths = {
   menu:'<path d="M4 6h16M4 12h16M4 18h16"/>',
   checkCircle:'<circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/>',
   fileEdit:'<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h6"/><path d="M14 2v6h6M8 13h5"/><path d="m16 21 5-5-3-3-5 5-1 4Z"/>',
+  pencil:'<path d="m16 4 4 4L8 20H4v-4L16 4Z"/><path d="m14 6 4 4"/>',
+  eraser:'<path d="m7 21 10-10a2.8 2.8 0 0 0-4-4L4 16a2.8 2.8 0 0 0 4 4h12"/><path d="m13 7 4 4"/>',
+  undo:'<path d="M9 14 4 9l5-5"/><path d="M4 9h9a7 7 0 0 1 0 14h-1"/>',
+  redo:'<path d="m15 14 5-5-5-5"/><path d="M20 9h-9a7 7 0 0 0 0 14h1"/>',
+  chevronLeft:'<path d="m15 18-6-6 6-6"/>',
+  chevronRight:'<path d="m9 18 6-6-6-6"/>',
+  fullscreen:'<path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/>',
+  imagePlus:'<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21M16 3v6m-3-3h6"/>',
+  moreVertical:'<circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/>',
 };
 
-export function icon(name, className = '') {
-  const body = paths[name] || paths.file;
-  return `<svg class="${className}" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${body}</svg>`;
+const warned = new Set();
+
+export function Icon(name, { className = '', size = 20, label = '' } = {}) {
+  let body = paths[name];
+  if (!body) {
+    if (!warned.has(name)) {
+      warned.add(name);
+      console.warn(`[ClassNote Icon] Unknown local icon: ${name}`);
+    }
+    body = paths.file;
+  }
+  const accessible = label ? `role="img" aria-label="${String(label).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])}"` : 'aria-hidden="true"';
+  return `<svg class="cn-icon${className ? ` ${className}` : ''}" width="${Number(size)||20}" height="${Number(size)||20}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" ${accessible} focusable="false">${body}</svg>`;
 }
+
+export function icon(name, className = '') { return Icon(name, { className }); }
+
+export const availableIcons = Object.freeze(Object.keys(paths));
