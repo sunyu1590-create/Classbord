@@ -87,18 +87,22 @@ function renderTopbar(route) {
 function mountDisplayPreviewFrame(route) {
   displayPreviewResizeObserver?.disconnect();
   displayPreviewResizeObserver = null;
-  if (!['display', 'overview'].includes(route)) return;
+  if (route !== 'display') return;
   const frame = $('.display-preview-frame');
   const wrapper = frame?.parentElement;
   if (!frame || !wrapper) return;
   const screenWidth = Math.max(1, Number(frame.dataset.screenWidth) || 1920);
   const screenHeight = Math.max(1, Number(frame.dataset.screenHeight) || 1080);
   const fit = () => {
-    const scale = wrapper.clientWidth / screenWidth;
+    const scale = Math.min(wrapper.clientWidth / screenWidth, wrapper.clientHeight / screenHeight);
+    const left = Math.max(0, (wrapper.clientWidth - screenWidth * scale) / 2);
+    const top = Math.max(0, (wrapper.clientHeight - screenHeight * scale) / 2);
     frame.style.width = `${screenWidth}px`;
     frame.style.height = `${screenHeight}px`;
     frame.style.position = 'absolute';
-    frame.style.inset = '0 auto auto 0';
+    frame.style.inset = 'auto';
+    frame.style.left = `${left}px`;
+    frame.style.top = `${top}px`;
     frame.style.transformOrigin = 'top left';
     frame.style.transform = `scale(${scale})`;
   };
@@ -117,6 +121,16 @@ function hexLuminance(value) {
 function mountClockPreview(route) {
   window.clearInterval(clockPreviewTimer);clockPreviewTimer=0;clockPreviewRefresh=null;
   if(route!=='clock')return;
+  const clockForm=$('#clock-settings-form');
+  if(clockForm){
+    const tabs=[...document.querySelectorAll('[data-clock-tab]')];
+    const applyTab=tab=>{
+      clockForm.dataset.clockActiveTab=tab;
+      clockForm.querySelectorAll('[data-clock-tab-panel]').forEach(panel=>{panel.hidden=panel.dataset.clockTabPanel!==tab;});
+      tabs.forEach(button=>button.setAttribute('aria-selected',String(button.dataset.clockTab===tab)));
+    };
+    applyTab(clockForm.dataset.clockActiveTab||'style');
+  }
   const refresh=async()=>{
     const form=$('#clock-settings-form');if(!form)return;
     const data=new FormData(form),time=$('[data-clock-preview-time]'),preview=$('[data-clock-preview]');if(!time||!preview)return;
@@ -486,6 +500,18 @@ function bindGlobalEvents() {
     if(details instanceof HTMLDetailsElement&&details.dataset.collapsibleKey)writeStored(details.dataset.collapsibleKey,details.open);
   },true);
   document.addEventListener('click',event=>{
+    const clockTab=event.target.closest('[data-clock-tab]');
+    if(clockTab){
+      event.preventDefault();
+      const form=$('#clock-settings-form'),tab=clockTab.dataset.clockTab;
+      if(form&&['style','background','layout','effects','components'].includes(tab)){
+        writeStored('clock-studio-tab',tab);
+        form.dataset.clockActiveTab=tab;
+        form.querySelectorAll('[data-clock-tab-panel]').forEach(panel=>{panel.hidden=panel.dataset.clockTabPanel!==tab;});
+        document.querySelectorAll('[data-clock-tab]').forEach(button=>button.setAttribute('aria-selected',String(button===clockTab)));
+      }
+      return;
+    }
     const go=event.target.closest('[data-go]');
     if(go){event.preventDefault();if(go.closest('#layer-root'))closeModal(null);navigate(go.dataset.go);return;}
     const format=event.target.closest('[data-format]');
@@ -543,12 +569,12 @@ function bindGlobalEvents() {
     if(target.id==='whiteboard-background'){void whiteboardOperation('background',{background:target.value,page_id:whiteboardDocument?.active_page_id}).catch(error=>toast(error.message,'error'));return;}
     if(target.id==='knowledge-subject'||target.id==='knowledge-sort'){const params=parseLocation().params;navigate('knowledge',{...params,subject_id:$('#knowledge-subject')?.value||'',sort:$('#knowledge-sort')?.value||'updated',offset:''},{replace:true});return;}
     if(target.id==='media-tab-select'){navigate('media',{tab:target.value});return;}
-    if(target.matches('[data-clock-field]'))clockPreviewRefresh?.();
+    if(target.matches('[data-clock-field]')){markClockEditorDirty();clockPreviewRefresh?.();}
   });
   document.addEventListener('input',event=>{
     const target=event.target;
     if(target.id==='layout-name'){const editor=state.data.get('layout-editor');if(editor){editor.layout.name=target.value;editor.dirty=true;state.data.set('layout-editor',editor);}return;}
-    if(target.dataset.clockField){const editor=state.data.get('clock-editor');if(editor)editor.dirty=true;clockPreviewRefresh?.();return;}
+    if(target.dataset.clockField){markClockEditorDirty();clockPreviewRefresh?.();return;}
     if(target.dataset.layoutField){updateInformationWidgetField(target);const editor=state.data.get('layout-editor');const widget=editor?.layout.widgets?.find(item=>item.id===editor.selectedId);if(widget)syncLayoutWidgetPreview(widget);return;}
     if(target.id==='layout-preset'){const editor=state.data.get('layout-editor');if(editor){editor.layout.preset=target.value;editor.dirty=true;state.data.set('layout-editor',editor);}return;}
     if(target.id==='knowledge-query'){
@@ -610,6 +636,12 @@ async function saveDisplayPatch(patch, message='展示设置已保存；在线�
 
 const CLOCK_BOOLEAN_FIELDS=new Set(['desktop_clock_hour12','desktop_clock_seconds','desktop_clock_ampm','desktop_clock_date','desktop_clock_weekday','desktop_clock_flip_animation','desktop_clock_number_particles','desktop_clock_background_particles']);
 const CLOCK_IGNORED_FIELDS=new Set(['desktop_clock_layouts','desktop_clock_active_layout_id','desktop_clock_version']);
+function markClockEditorDirty(){
+  const editor=state.data.get('clock-editor');if(!editor)return;
+  editor.dirty=true;state.data.set('clock-editor',editor);
+  const saveRow=$('.clock-settings-save-row');if(saveRow)saveRow.hidden=false;
+  document.querySelectorAll('[data-clock-save-button]').forEach(button=>{button.hidden=false;});
+}
 function readClockEditorForm(){
   const editor=state.data.get('clock-editor'),form=$('#clock-settings-form');if(!editor||!form)return editor;
   const data=new FormData(form),config={...editor.layout.config};
@@ -630,7 +662,7 @@ function readClockEditorForm(){
   editor.layout.preset=$('#layout-preset')?.value||editor.layout.preset||'custom';
   editor.layout.config=config;editor.layout.wallpaper=wallpaper;editor.layout.updated_at=new Date().toISOString();
   editor.activeId=editor.layout.id||editor.activeId;editor.settings={...editor.settings,...config};
-  editor.dirty=true;state.data.set('clock-editor',editor);return editor;
+  editor.dirty=true;state.data.set('clock-editor',editor);const saveRow=$('.clock-settings-save-row');if(saveRow)saveRow.hidden=false;document.querySelectorAll('[data-clock-save-button]').forEach(button=>{button.hidden=false;});return editor;
 }
 async function persistClockEditor({render=true,notify=true}={}){
   const editor=readClockEditorForm();if(!editor)throw new Error('时钟编辑状态已失效，请重新打开。');
