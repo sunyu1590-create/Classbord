@@ -11,6 +11,13 @@ test('automation remains disabled by default and exposes only supported semantic
   assert.deepEqual(DISPLAY_AUTOMATION_TRIGGERS.map(item=>item.id),['time','date-time','course-start','course-end','announcement-published','knowledge-updated','timer-ended','network-online','idle']);
 });
 
+test('server snapshots replace stale local automation rules and retain terminal acknowledgements',()=>{
+  const scheduler=engine();scheduler.create({id:'old-rule',sceneId:'break',trigger:{type:'time',time:'09:00'}});
+  scheduler.replaceFromServer({revision:3,paused:true,holdUntil:'2026-12-04T01:00:00.000Z',rules:[{id:'new-rule',name:'服务端规则',sceneId:'teaching',enabled:true,trigger:{type:'knowledge-updated'},skipWhileWhiteboard:true}],history:[{executionId:'auto_01234567890123456789',ruleId:'new-rule',sceneId:'teaching',status:'applied',detail:'已执行',createdAt:now,finishedAt:'2026-12-04T00:01:00.000Z'}]});
+  assert.deepEqual(scheduler.list().map(rule=>rule.id),['new-rule']);assert.equal(scheduler.snapshot.paused,true);assert.equal(scheduler.snapshot.holdUntil,Date.parse('2026-12-04T01:00:00.000Z'));
+  assert.equal(scheduler.history()[0].status,'success');assert.equal(scheduler.history()[0].detail,'已执行');
+});
+
 test('time rules use the selected class timezone and execute once per scheduled minute',()=>{
   const scheduler=engine();const rule=scheduler.create({id:'morning',name:'早晨上课',sceneId:'teaching',enabled:true,trigger:{type:'time',time:'08:00',weekdays:[5]}});
   assert.equal(rule.enabled,true);

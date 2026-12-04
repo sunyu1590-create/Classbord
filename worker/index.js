@@ -13,6 +13,8 @@ const DISPLAY_OS_DEFAULT_CONFIG = Object.freeze({
   show_clock: true, show_class: true, startup_app: 'home', reading_layout: 'full', title_size: 64, body_size: 38
 });
 const DISPLAY_OS_APPS = new Set(['home','knowledge','information','courses','clock','whiteboard','media','timer','announcements']);
+const DISPLAY_AUTOMATION_TRIGGERS = new Set(['time','date-time','course-start','course-end','announcement-published','knowledge-updated','network-online','timer-ended','idle']);
+const DISPLAY_AUTOMATION_RUN_STATUSES = new Set(['pending','received','applied','failed','skipped','expired']);
 const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
   mode: 'standard', theme: 'dark', display_style: 'classic', display_transition_effect: 'fade', display_transition_duration: .36, display_motion_profile: 'adaptive', title_size: 58, body_size: 30, line_height: 1.7,
   library_visible: true, library_width: 23, show_brand: true, show_clock: true,
@@ -731,9 +733,15 @@ function validateAnnouncement(input, defaults = {}) {
 
 async function processAnnouncementSchedule(db) {
   const now = timestamp();
-  await run(db, `UPDATE classroom_announcements SET status='published',published_at=CASE WHEN published_at='' THEN ? ELSE published_at END,
-    publication_id=CASE WHEN publication_id='' THEN CAST(id AS TEXT)||':'||? ELSE publication_id END,updated_at=?
-    WHERE status='scheduled' AND scheduled_at<>'' AND scheduled_at<=? AND paused_at='' AND deleted_at=''`, now, now, now, now);
+  const due = await all(db, `SELECT id,title FROM classroom_announcements
+    WHERE status='scheduled' AND scheduled_at<>'' AND scheduled_at<=? AND paused_at='' AND deleted_at='' ORDER BY scheduled_at,id LIMIT 100`, now);
+  for (const announcement of due) {
+    const published = await run(db, `UPDATE classroom_announcements SET status='published',published_at=CASE WHEN published_at='' THEN ? ELSE published_at END,
+      publication_id=CASE WHEN publication_id='' THEN CAST(id AS TEXT)||':'||? ELSE publication_id END,updated_at=?
+      WHERE id=? AND status='scheduled' AND scheduled_at<>'' AND scheduled_at<=? AND paused_at='' AND deleted_at=''`,
+      now, now, now, announcement.id, now);
+    if (Number(published.meta?.changes || 0) > 0) await logAction(db, 'announcement.publish', announcement.id, { title:announcement.title, source:'schedule' });
+  }
   await run(db, "UPDATE classroom_announcements SET status='expired',updated_at=? WHERE status='published' AND expires_at<>'' AND expires_at<=? AND paused_at='' AND deleted_at=''", now, now);
   const durationCandidates = await all(db, `SELECT id,published_at,scheduled_at,display_duration_seconds FROM classroom_announcements
     WHERE status='published' AND display_duration_seconds>0 AND paused_at='' AND deleted_at=''`);
@@ -1039,6 +1047,175 @@ async function readDisplayOSSystem(db, terminalId) {
     system_revision: Number(row.system_revision || 0), applied_config_revision: Number(row.applied_config_revision || 0),
     last_error: String(row.last_error || ''), updated_at: row.updated_at || null
   } : { active_system: 'classic', desired_system: 'classic', system_revision: 0, applied_config_revision: 0, last_error: '', updated_at: null };
+}
+
+function normalizeDisplayAutomationRule(input) {
+  const allowed = new Set(['id','name','enabled','sceneId','trigger','skipWhileWhiteboard','skipWhileLocked','updatedAt','revision']);
+  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !allowed.has(key))) error(400, '自动化规则包含不支持的字段。');
+  const id = String(input.id || '');
+  const sceneId = String(input.sceneId || '');
+  if (!/^[A-Za-z0-9_-]{1,96}$/.test(id) || !/^[A-Za-z0-9_-]{1,96}$/.test(sceneId)) error(400, '自动化规则或场景标识无效。');
+  const trigger = input.trigger;
+  const triggerKeys = new Set(['type','time','date','weekdays','idleMinutes']);
+  if (!trigger || typeof trigger !== 'object' || Array.isArray(trigger) || Object.keys(trigger).some(key => !triggerKeys.has(key)) || !DISPLAY_AUTOMATION_TRIGGERS.has(trigger.type)) error(400, '自动化触发条件无效。');
+  const type = trigger.type;
+  const time = trigger.time === undefined ? '08:00' : trigger.time;
+  if (!validClockTime(time)) error(400, '自动化触发时间无效。');
+  const date = type === 'date-time' ? String(trigger.date || '') : '';
+  if (type === 'date-time' && !isValidDate(date)) error(400, '自动化日期无效。');
+  const weekdays = [...new Set((Array.isArray(trigger.weekdays) ? trigger.weekdays : []).map(Number).filter(day => Number.isInteger(day) && day >= 1 && day <= 7))].sort((a,b) => a-b);
+  const idleMinutes = Math.max(5, Math.min(240, Math.round(Number(trigger.idleMinutes) || 15)));
+  if (input.enabled !== undefined && typeof input.enabled !== 'boolean') error(400, '自动化启用状态无效。');
+  if (input.skipWhileWhiteboard !== undefined && typeof input.skipWhileWhiteboard !== 'boolean') error(400, '白板保护选项无效。');
+  if (input.skipWhileLocked !== undefined && typeof input.skipWhileLocked !== 'boolean') error(400, '教学锁定保护选项无效。');
+  return {
+    id,
+    name: String(input.name || '未命名规则').replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,48) || '未命名规则',
+    enabled: input.enabled === true,
+    sceneId,
+    trigger: { type, time, date, weekdays: weekdays.length ? weekdays : [1,2,3,4,5], idleMinutes },
+    skipWhileWhiteboard: input.skipWhileWhiteboard !== false,
+    skipWhileLocked: input.skipWhileLocked !== false,
+    updatedAt: Number.isFinite(Number(input.updatedAt)) ? Number(input.updatedAt) : Date.now()
+  };
+}
+
+function validateDisplayAutomationRules(value) {
+  if (!Array.isArray(value) || value.length > 100) error(400, '自动化规则必须为数组，最多保存 100 条。');
+  const rules = value.map(normalizeDisplayAutomationRule);
+  if (new Set(rules.map(rule => rule.id)).size !== rules.length) error(400, '自动化规则标识重复。');
+  return rules;
+}
+
+async function readDisplayAutomation(db, terminalId) {
+  const [storedState, storedRules, storedHistory] = await Promise.all([
+    first(db, 'SELECT revision,paused,hold_until,updated_at FROM display_os_automation_state WHERE terminal_id=?', terminalId),
+    all(db, 'SELECT rule_id,revision,enabled,rule_json,updated_at FROM display_os_automation_rules WHERE terminal_id=? ORDER BY updated_at,rule_id', terminalId),
+    all(db, 'SELECT execution_id,rule_id,rule_revision,idempotency_key,scene_id,status,detail,created_at,expires_at,received_at,finished_at FROM display_os_automation_runs WHERE terminal_id=? ORDER BY created_at DESC LIMIT 100', terminalId)
+  ]);
+  const rules = [];
+  for (const row of storedRules) {
+    const parsed = parseStoredJson(row.rule_json, null);
+    if (!parsed) continue;
+    try { rules.push({ ...normalizeDisplayAutomationRule(parsed), enabled: Boolean(Number(row.enabled)), revision: Number(row.revision || 1) }); } catch { /* Ignore corrupt legacy rows; a valid save replaces the rule set. */ }
+  }
+  return {
+    revision: Number(storedState?.revision || 0), paused: Boolean(Number(storedState?.paused || 0)), holdUntil: storedState?.hold_until || '',
+    updatedAt: storedState?.updated_at || null, rules,
+    history: storedHistory.map(row => ({ executionId:row.execution_id, ruleId:row.rule_id, ruleRevision:Number(row.rule_revision || 0), triggerKey:row.idempotency_key, sceneId:row.scene_id, status:row.status, detail:row.detail || '', createdAt:Date.parse(row.created_at) || 0, expiresAt:row.expires_at, receivedAt:row.received_at || '', finishedAt:row.finished_at || '' }))
+  };
+}
+
+async function saveDisplayAutomation(db, terminalId, body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !['base_revision','rules','paused','hold_until'].includes(key))) error(400, '自动化配置包含不支持的字段。');
+  const current = await readDisplayAutomation(db, terminalId);
+  const baseRevision = body.base_revision === undefined ? current.revision : Number(body.base_revision);
+  if (!Number.isSafeInteger(baseRevision) || baseRevision !== current.revision) error(409, '自动化规则已在其他页面更新，请重新读取后再保存。', { revision:current.revision });
+  const incomingRules = validateDisplayAutomationRules(body.rules);
+  if (body.paused !== undefined && typeof body.paused !== 'boolean') error(400, '自动化暂停状态无效。');
+  let holdUntil = body.hold_until === undefined ? current.holdUntil : String(body.hold_until || '');
+  if (holdUntil && (!Number.isFinite(Date.parse(holdUntil)) || Date.parse(holdUntil) > Date.now() + 30 * 24 * 60 * 60 * 1000)) error(400, '自动化保持时间无效；最多只能设置到 30 天内。');
+  if (holdUntil && Date.parse(holdUntil) <= Date.now()) holdUntil = '';
+  const revision = current.revision + 1;
+  const previousRules = new Map(current.rules.map(rule => [rule.id, rule]));
+  const comparable = value => JSON.stringify({ id:value.id, name:value.name, enabled:value.enabled, sceneId:value.sceneId, trigger:value.trigger,
+    skipWhileWhiteboard:value.skipWhileWhiteboard, skipWhileLocked:value.skipWhileLocked, updatedAt:value.updatedAt });
+  const rules = incomingRules.map(rule => {
+    const previous = previousRules.get(rule.id);
+    return { ...rule, revision: previous && comparable(previous) === comparable(rule) ? previous.revision : revision };
+  });
+  const now = timestamp();
+  const statements = [
+    db.prepare('DELETE FROM display_os_automation_rules WHERE terminal_id=?').bind(terminalId),
+    db.prepare(`INSERT INTO display_os_automation_state(terminal_id,revision,paused,hold_until,updated_at) VALUES(?,?,?,?,?)
+      ON CONFLICT(class_id,terminal_id) DO UPDATE SET revision=excluded.revision,paused=excluded.paused,hold_until=excluded.hold_until,updated_at=excluded.updated_at`)
+      .bind(terminalId, revision, body.paused === undefined ? Number(current.paused) : Number(body.paused), holdUntil, now),
+    ...rules.map(rule => db.prepare(`INSERT INTO display_os_automation_rules(terminal_id,rule_id,revision,enabled,rule_json,updated_at) VALUES(?,?,?,?,?,?)`)
+      .bind(terminalId, rule.id, rule.revision, Number(rule.enabled), JSON.stringify(rule), now)),
+    db.prepare(`DELETE FROM display_os_automation_runs WHERE terminal_id=? AND created_at<?`).bind(terminalId, new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString())
+  ];
+  await db.batch(statements);
+  await logAction(db, 'display-os.automation.save', terminalId, { revision, rules:rules.length, enabled:rules.filter(rule=>rule.enabled).length, paused:body.paused === undefined ? current.paused : body.paused });
+  return readDisplayAutomation(db, terminalId);
+}
+
+function displayAutomationEventType(action) {
+  if (action === 'announcement.publish' || action === 'announcement.create_publish') return 'announcement-published';
+  if (['entry.publish','entry.update','entry.restore','version.restore'].includes(action)) return 'knowledge-updated';
+  if (['display.timer.finished','display.countdown.finished','display.timer.end','display.countdown.end'].includes(action)) return 'timer-ended';
+  if (action === 'terminal.reconnected') return 'network-online';
+  return '';
+}
+
+async function evaluateDisplayAutomation(db, terminalId, nowMs = Date.now()) {
+  const [system, terminal, automation, display] = await Promise.all([
+    readDisplayOSSystem(db, terminalId),
+    first(db, "SELECT last_seen,interaction_state_json FROM display_terminals WHERE terminal_id=? AND terminal_kind='screen'", terminalId),
+    readDisplayAutomation(db, terminalId),
+    readDeviceDisplayState(db, terminalId)
+  ]);
+  const lastSeen = Date.parse(terminal?.last_seen || '');
+  if (system.active_system !== 'display-os' || system.desired_system !== 'display-os' || !Number.isFinite(lastSeen) || nowMs - lastSeen > 30_000) return automation;
+  if (automation.paused || (automation.holdUntil && Date.parse(automation.holdUntil) > nowMs)) return automation;
+  const enabledRules = automation.rules.filter(rule => rule.enabled);
+  if (!enabledRules.length) return automation;
+  let local;
+  try { local = localCalendarParts(new Date(nowMs), display.settings.time_zone || 'Asia/Shanghai'); }
+  catch { local = localCalendarParts(new Date(nowMs), 'UTC'); }
+  const needsCourses = enabledRules.some(rule => rule.trigger.type === 'course-start' || rule.trigger.type === 'course-end');
+  const needsEvents = enabledRules.some(rule => ['announcement-published','knowledge-updated','network-online','timer-ended'].includes(rule.trigger.type));
+  const [courses, recentLogs] = await Promise.all([
+    needsCourses ? coursesForDate(db, local.date, local.weekday) : Promise.resolve([]),
+    needsEvents ? all(db, 'SELECT id,action,created_at FROM system_logs WHERE created_at>=? ORDER BY id DESC LIMIT 120', new Date(nowMs - 120_000).toISOString()) : Promise.resolve([])
+  ]);
+  const events = recentLogs.map(row => ({ id:String(row.id), type:displayAutomationEventType(row.action), occurredAt:Date.parse(row.created_at) || 0 }))
+    .filter(event => event.type && event.occurredAt >= lastSeen && nowMs - event.occurredAt <= 120_000);
+  const interaction = parseStoredJson(terminal?.interaction_state_json, {});
+  const lastInteractionAt = Date.parse(interaction.last_activity_at || '');
+  const busyWhiteboard = interaction.whiteboard_state === 'LOCAL_ACTIVE' || interaction.whiteboard_state === 'REMOTE_ACTIVE';
+  const teachingLocked = interaction.teaching_locked === true;
+  const minute = local.time;
+  const seenEventTypes = new Set();
+  for (const rule of automation.rules) {
+    if (!rule.enabled) continue;
+    const type = rule.trigger.type;
+    const keys = [];
+    if (type === 'time' && rule.trigger.weekdays.includes(local.weekday) && rule.trigger.time === minute) keys.push(`time:${local.date}:${minute}`);
+    else if (type === 'date-time' && rule.trigger.date === local.date && rule.trigger.time === minute) keys.push(`date-time:${local.date}:${minute}`);
+    else if (type === 'course-start' || type === 'course-end') {
+      const field = type === 'course-start' ? 'start_time' : 'end_time';
+      for (const course of courses) if (course[field] === minute) keys.push(`${type}:${local.date}:${course.id || course.title}:${course[field]}`);
+    } else if (type === 'idle' && Number.isFinite(lastInteractionAt) && nowMs - lastInteractionAt >= rule.trigger.idleMinutes * 60_000) {
+      const quietStart = Math.floor(lastInteractionAt / 60_000) * 60_000;
+      keys.push(`idle:${quietStart}:${rule.trigger.idleMinutes}`);
+    } else {
+      for (const event of events) if (event.type === type) keys.push(`${type}:event:${event.id}`);
+    }
+    for (const triggerKey of keys.slice(0,5)) {
+      const idempotencyKey = `${rule.id}:${rule.revision || automation.revision}:${triggerKey}`.slice(0,240);
+      if (seenEventTypes.has(idempotencyKey)) continue;
+      seenEventTypes.add(idempotencyKey);
+      const guarded = (rule.skipWhileWhiteboard && busyWhiteboard) || (rule.skipWhileLocked && teachingLocked);
+      const detail = guarded ? (rule.skipWhileWhiteboard && busyWhiteboard ? '白板正在使用，已跳过自动切换。' : '教学锁定中，已跳过自动切换。') : '等待终端执行。';
+      const status = guarded ? 'skipped' : 'pending';
+      await run(db, `INSERT INTO display_os_automation_runs(execution_id,terminal_id,rule_id,rule_revision,idempotency_key,scene_id,status,detail,created_at,expires_at,received_at,finished_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(class_id,terminal_id,idempotency_key) DO NOTHING`,
+        `auto_${randomToken(18)}`, terminalId, rule.id, Number(rule.revision || automation.revision), idempotencyKey, rule.sceneId, status, detail,
+        new Date(nowMs).toISOString(), new Date(nowMs + 5 * 60_000).toISOString(), '', guarded ? new Date(nowMs).toISOString() : '');
+    }
+  }
+  await run(db, `UPDATE display_os_automation_runs SET status='expired',detail='触发已过期，未在有效期内执行。',finished_at=?
+    WHERE terminal_id=? AND status IN ('pending','received') AND expires_at<=?`, new Date(nowMs).toISOString(), terminalId, new Date(nowMs).toISOString());
+  return readDisplayAutomation(db, terminalId);
+}
+
+async function dispatchDisplayAutomation(db, terminalId, automation, nowMs = Date.now()) {
+  const now = new Date(nowMs).toISOString();
+  await run(db, `UPDATE display_os_automation_runs SET status='received',received_at=CASE WHEN received_at='' THEN ? ELSE received_at END,detail='已送达终端，等待执行结果。'
+    WHERE terminal_id=? AND status='pending' AND expires_at>?`, now, terminalId, now);
+  const deliveries = await all(db, `SELECT execution_id,rule_id,rule_revision,scene_id,status,detail,created_at,expires_at
+    FROM display_os_automation_runs WHERE terminal_id=? AND status='received' AND expires_at>? ORDER BY created_at,execution_id LIMIT 10`, terminalId, now);
+  return { ...automation, deliveries:deliveries.map(row => ({ executionId:row.execution_id,ruleId:row.rule_id,ruleRevision:Number(row.rule_revision || 0),sceneId:row.scene_id,status:row.status,detail:row.detail,createdAt:Date.parse(row.created_at)||0,expiresAt:row.expires_at })) };
 }
 
 function decodeDisplaySettings(raw) {
@@ -2489,6 +2666,34 @@ async function routeApi(request, env, url) {
     return json({ command, mode: settings.mode, settings }, 202, '本地操作已发送，等待大屏应用确认。', { 'Cache-Control': 'no-store' });
   }
 
+  if (path === '/api/display/automation' && (method === 'GET' || method === 'PUT')) {
+    const terminal = await resolveDisplayTerminal(request, rootDb);
+    if (method === 'GET') return json(await readDisplayAutomation(terminal.db, terminal.terminalId), 200, '终端自动化规则已读取。', { 'Cache-Control':'no-store' });
+    const body = await readJson(request);
+    const saved = await saveDisplayAutomation(terminal.db, terminal.terminalId, body);
+    return json(saved, 200, '自动化规则已保存到服务端。', { 'Cache-Control':'no-store' });
+  }
+
+  if (path === '/api/display/automation/ack' && method === 'POST') {
+    const terminal = await resolveDisplayTerminal(request, rootDb);
+    const body = await readJson(request);
+    const executionId = typeof body.execution_id === 'string' && /^auto_[A-Za-z0-9_-]{20,80}$/.test(body.execution_id) ? body.execution_id : '';
+    if (!executionId || !['applied','failed'].includes(body.status)) error(400, '自动化执行回执无效。');
+    const runRow = await first(terminal.db, 'SELECT status,expires_at FROM display_os_automation_runs WHERE execution_id=? AND terminal_id=?', executionId, terminal.terminalId);
+    if (!runRow) error(404, '找不到本终端的自动化执行记录。');
+    if (runRow.status === body.status) return json({ execution_id:executionId, status:runRow.status, replayed:true }, 200, '重复回执已安全确认。');
+    if (!['pending','received'].includes(runRow.status)) error(409, '自动化执行记录已经结束，不能覆盖原状态。', { status:runRow.status });
+    const now = timestamp();
+    if (Date.parse(runRow.expires_at) <= Date.now()) {
+      await run(terminal.db, "UPDATE display_os_automation_runs SET status='expired',detail='触发已过期，未在有效期内执行。',finished_at=? WHERE execution_id=? AND terminal_id=?", now, executionId, terminal.terminalId);
+      error(409, '自动化执行已超过有效时间。');
+    }
+    const detail = String(body.detail || '').replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,400);
+    await run(terminal.db, 'UPDATE display_os_automation_runs SET status=?,detail=?,finished_at=? WHERE execution_id=? AND terminal_id=? AND status IN (\'pending\',\'received\')', body.status, detail, now, executionId, terminal.terminalId);
+    await logAction(terminal.db, `display-os.automation.${body.status}`, executionId, { terminal_id:terminal.terminalId, detail });
+    return json({ execution_id:executionId, status:body.status, finished_at:now }, 200, '自动化执行结果已记录。', { 'Cache-Control':'no-store' });
+  }
+
   if (path === '/api/display/state' && method === 'GET') {
     const terminalId = request.headers.get('X-ClassNote-Terminal') || '';
     const previewClassId = request.headers.get('X-ClassNote-Preview-Class') || '';
@@ -2555,6 +2760,10 @@ async function routeApi(request, env, url) {
     state.local_date = local.date;
     state.display_os = displayOsConfig;
     state.display_system = displaySystem;
+    if (displayTerminalId && !previewClassId && displaySystem.active_system === 'display-os' && displaySystem.desired_system === 'display-os') {
+      const automation = await evaluateDisplayAutomation(db, displayTerminalId);
+      state.display_os_automation = await dispatchDisplayAutomation(db, displayTerminalId, automation);
+    }
     return json(state, 200, '大屏状态已同步。', { 'Cache-Control': 'no-store' });
   }
 
@@ -2625,8 +2834,10 @@ async function routeApi(request, env, url) {
       ? body.interaction_state : {};
     const interactionTools = new Set(['display','whiteboard','annotation','spotlight','magnifier','tools','timer','controls','library','media','pdf']);
     const interactionStatuses = new Set(['idle','running','paused','finished']);
-    const previousTerminal = await first(db, "SELECT interaction_state_json FROM display_terminals WHERE terminal_id=? AND terminal_kind='screen' ORDER BY last_seen DESC LIMIT 1", body.terminal_id);
+    const previousTerminal = await first(db, "SELECT last_seen,interaction_state_json FROM display_terminals WHERE terminal_id=? AND terminal_kind='screen' ORDER BY last_seen DESC LIMIT 1", body.terminal_id);
     const previousInteraction = parseStoredJson(previousTerminal?.interaction_state_json, {});
+    const previousLastSeen = Date.parse(previousTerminal?.last_seen || '');
+    const reconnected = Number.isFinite(previousLastSeen) && Date.now() - previousLastSeen > 30_000;
     const previousRemoteExpiry = Date.parse(previousInteraction.whiteboard_remote_expires_at || '');
     const remoteSessionActive = typeof previousInteraction.whiteboard_remote_session_id === 'string'
       && previousInteraction.whiteboard_remote_session_id.length >= 12 && Number.isFinite(previousRemoteExpiry) && previousRemoteExpiry > Date.now();
@@ -2645,6 +2856,16 @@ async function routeApi(request, env, url) {
       timer_status: interactionStatuses.has(reportedInteraction.timer_status) ? reportedInteraction.timer_status : 'idle',
       timer_type: typeof reportedInteraction.timer_type === 'string' && ['countdown','countup','focus','date','exam'].includes(reportedInteraction.timer_type) ? reportedInteraction.timer_type : 'countdown',
       timer_remaining_seconds: Number.isFinite(Number(reportedInteraction.timer_remaining_seconds)) ? Math.max(0, Math.min(31536000, Math.floor(Number(reportedInteraction.timer_remaining_seconds)))) : 0,
+      last_activity_at: (() => {
+        const reportedAt = Date.parse(reportedInteraction.last_activity_at || '');
+        const idleSeconds = Number(reportedInteraction.idle_seconds);
+        const previousAt = Date.parse(previousInteraction.last_activity_at || '');
+        if (Number.isFinite(reportedAt) && reportedAt <= Date.now() + 5_000 && Date.now() - reportedAt <= 86400_000) return new Date(Math.min(reportedAt, Date.now())).toISOString();
+        if (Number.isSafeInteger(idleSeconds) && idleSeconds >= 0 && idleSeconds <= 86400) return new Date(Date.now() - idleSeconds * 1000).toISOString();
+        return Number.isFinite(previousAt) ? new Date(previousAt).toISOString() : now;
+      })(),
+      teaching_locked: reportedInteraction.teaching_locked === true,
+      ...(reconnected ? { network_reconnected_at:now } : previousInteraction.network_reconnected_at ? { network_reconnected_at:previousInteraction.network_reconnected_at } : {}),
       image_zoom_active: reportedInteraction.image_zoom_active === true,
       image_zoom_scale: Number.isFinite(Number(reportedInteraction.image_zoom_scale)) ? Math.max(1, Math.min(8, Number(reportedInteraction.image_zoom_scale))) : 1,
       fullscreen: reportedInteraction.fullscreen === true,
@@ -2665,6 +2886,7 @@ async function routeApi(request, env, url) {
       body.terminal_id, terminalKind, terminalName, now, now, entryId, page, mode, state.config_revision, state.control.revision,
       resolution, userAgent, appliedConfigRevision, appliedControlRevision, safeUptime, safeLatency, JSON.stringify(interactionState));
     await run(rootDb, 'UPDATE class_devices SET terminal_name=?,last_seen=?,updated_at=? WHERE terminal_id=? AND status=\'bound\'', terminalName, now, now, body.terminal_id);
+    if (reconnected) await logAction(db, 'terminal.reconnected', body.terminal_id, { previous_last_seen:previousTerminal.last_seen });
     await run(db, `UPDATE display_commands SET status='received',received_at=COALESCE(received_at,?)
       WHERE status='pending' AND target_terminal_id=?
         AND ((command_type IN ('settings','countdown') AND revision<=?) OR (command_type='control' AND revision<=?))`,

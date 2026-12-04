@@ -1105,6 +1105,38 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(recoveredDisplayOs.response.status, 202, recoveredDisplayOs.text);
     const runningDisplayOs = await call('/api/display/heartbeat', { method:'POST', body:{ terminal_id:terminalId, terminal_token:terminalToken, terminal_name:'课堂大屏', system_id:'display-os', system_revision:recoveredDisplayOs.result.data.system_revision, display_os_config_revision:2, mode:'standard', page:1, kind:'screen' } });
     assert.equal(runningDisplayOs.result.data.active_system, 'display-os');
+    const automationHeaders={'X-ClassNote-Terminal':terminalId,'X-ClassNote-Terminal-Token':terminalToken};
+    assert.equal((await call('/api/display/automation',{extraHeaders:{'X-ClassNote-Terminal':terminalId}})).response.status,403,'automation rules require the paired terminal credential');
+    let automation=await call('/api/display/automation',{extraHeaders:automationHeaders});
+    assert.equal(automation.response.status,200,automation.text);assert.equal(automation.result.data.revision,0);
+    const automationRule={id:'knowledge-trigger',name:'知识更新切场景',enabled:true,sceneId:'teaching-scene',trigger:{type:'knowledge-updated',time:'08:00',date:'',weekdays:[1,2,3,4,5],idleMinutes:15},skipWhileWhiteboard:true,skipWhileLocked:true,updatedAt:Date.now()};
+    automation=await call('/api/display/automation',{method:'PUT',body:{base_revision:0,rules:[automationRule],paused:false,hold_until:''},extraHeaders:automationHeaders});
+    assert.equal(automation.response.status,200,automation.text);assert.equal(automation.result.data.revision,1);assert.equal(automation.result.data.rules[0].revision,1);
+    assert.equal((await call('/api/display/automation',{method:'PUT',body:{base_revision:0,rules:[automationRule]},extraHeaders:automationHeaders})).response.status,409,'stale automation updates are rejected');
+    assert.equal((await call('/api/display/automation',{method:'PUT',body:{base_revision:1,rules:[automationRule],unexpected:true},extraHeaders:automationHeaders})).response.status,400,'unknown automation fields are rejected');
+    sqlite.prepare("INSERT INTO system_logs(action,target,details,created_at) VALUES('entry.publish','test','{}',?)").run(new Date().toISOString());
+    let automationState=await call('/api/display/state',{extraHeaders:automationHeaders});
+    assert.equal(automationState.response.status,200,automationState.text);
+    let deliveries=automationState.result.data.display_os_automation.deliveries;
+    assert.equal(deliveries.length,1,'a real server event becomes a terminal-targeted automation delivery');
+    assert.equal(deliveries[0].sceneId,'teaching-scene');
+    const executionId=deliveries[0].executionId;
+    const appliedAck=await call('/api/display/automation/ack',{method:'POST',body:{execution_id:executionId,status:'applied',detail:'场景已切换'},extraHeaders:automationHeaders});
+    assert.equal(appliedAck.response.status,200,appliedAck.text);
+    assert.equal((await call('/api/display/automation/ack',{method:'POST',body:{execution_id:executionId,status:'applied'},extraHeaders:automationHeaders})).result.data.replayed,true,'duplicate terminal acknowledgements are idempotent');
+    automationState=await call('/api/display/state',{extraHeaders:automationHeaders});
+    assert.equal(automationState.result.data.display_os_automation.deliveries.length,0,'completed deliveries are not redelivered');
+    assert.equal(automationState.result.data.display_os_automation.history[0].status,'applied');
+    const deviceAutomation=await call('/api/display/automation',{extraHeaders:{'X-ClassNote-Terminal':remoteWhiteboardTerminalId,'X-ClassNote-Terminal-Token':remoteWhiteboardToken}});
+    assert.equal(deviceAutomation.response.status,200,deviceAutomation.text);assert.equal(deviceAutomation.result.data.rules.length,0,'automation rules are isolated per terminal');
+    const localBoardHeartbeat=await call('/api/display/heartbeat',{method:'POST',body:{terminal_id:terminalId,terminal_token:terminalToken,terminal_name:'课堂大屏',system_id:'display-os',system_revision:recoveredDisplayOs.result.data.system_revision,display_os_config_revision:2,mode:'whiteboard',page:1,kind:'screen',interaction_state:{whiteboard_active:true,whiteboard_local_active:true,teaching_locked:true,idle_seconds:600}}});
+    assert.equal(localBoardHeartbeat.response.status,200,localBoardHeartbeat.text);
+    const storedInteraction=JSON.parse(sqlite.prepare('SELECT interaction_state_json FROM display_terminals WHERE terminal_id=?').get(terminalId).interaction_state_json);
+    assert.equal(storedInteraction.teaching_locked,true);assert.ok(Date.parse(storedInteraction.last_activity_at));
+    sqlite.prepare("INSERT INTO system_logs(action,target,details,created_at) VALUES('entry.publish','board-test','{}',?)").run(new Date(Date.now()+10).toISOString());
+    const protectedAutomation=await call('/api/display/state',{extraHeaders:automationHeaders});
+    assert.equal(protectedAutomation.result.data.display_os_automation.deliveries.length,0,'whiteboard ownership skips an automation trigger');
+    assert.equal(protectedAutomation.result.data.display_os_automation.history[0].status,'skipped');
     const browserRecovery = await call('/api/display/heartbeat', { method:'POST', body:{ terminal_id:terminalId, terminal_token:terminalToken, terminal_name:'课堂大屏', system_id:'classic', system_revision:recoveredDisplayOs.result.data.system_revision, system_error:'Display OS crashed after launch', mode:'standard', page:1, kind:'screen' } });
     assert.equal(browserRecovery.response.status, 200, browserRecovery.text);
     assert.equal(browserRecovery.result.data.active_system, 'classic', 'the actual recovery runtime, not the failed OS, becomes active');
@@ -1232,7 +1264,10 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(result.result.data.terminal.name, '课堂大屏');
     assert.equal(result.result.data.terminal.resolution, '1920x1080');
     assert.equal(result.result.data.terminal.latency_ms, 38);
-    assert.deepEqual(result.result.data.terminal.interaction_state, {
+    const { last_activity_at:lastActivityAt, teaching_locked:teachingLocked, ...legacyInteractionState } = result.result.data.terminal.interaction_state;
+    assert.ok(Number.isFinite(Date.parse(lastActivityAt)), 'the terminal interaction snapshot stores a validated last-activity timestamp');
+    assert.equal(teachingLocked, false);
+    assert.deepEqual(legacyInteractionState, {
       active_tool: 'annotation', whiteboard_active: false, whiteboard_local_active: false, whiteboard_state: 'IDLE',
       whiteboard_remote_session_id: '', whiteboard_remote_expires_at: '', annotation_active: true, whiteboard_page: 3,
       whiteboard_pages: 5, whiteboard_sync: '已同步', timer_status: 'running', timer_type: 'countdown',

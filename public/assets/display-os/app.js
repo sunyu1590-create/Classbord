@@ -62,6 +62,7 @@ const windowManager = new DisplayWindowManager({
   viewport: () => ({ width: workspace.clientWidth || innerWidth, height: workspace.clientHeight || innerHeight })
 });
 let currentState = null;
+let displayOsBootReady = false;
 let entries = [];
 let entriesLoadedAt = 0;
 let knowledgeStatus = 'idle';
@@ -96,6 +97,13 @@ let splitDrag = null;
 let sceneManager = null;
 let automationEngine = null;
 let sceneScope = '';
+let automationServerRevision = -1;
+let automationSyncedSignature = '';
+let automationSyncedHistorySignature = '';
+let automationSyncDirty = false;
+let automationSyncBusy = false;
+let automationSyncPromise = Promise.resolve();
+let automationSyncErrorAt = 0;
 let sceneTab = 'scenes';
 let sceneEditor = null;
 let automationEditor = null;
@@ -104,7 +112,6 @@ let pendingSceneId = '';
 let currentSceneId = '';
 let focusMode = false;
 let focusPreferences = { doNotDisturb:false, teachingLocked:false, hideDock:false };
-let automationTimer = 0;
 let scenePreviewId = '';
 let sceneExecutionRevision = 0;
 let liveActivityOpen = false;
@@ -136,7 +143,8 @@ function sceneScopeKey(){
 }
 function ensureSceneSystem(){
   const scope=sceneScopeKey();if(sceneManager&&automationEngine&&sceneScope===scope)return;
-  sceneScope=scope;sceneManager=new DisplaySceneManager({key:`classnote.display-os.scenes.v1.${scope}`,apps});
+  sceneScope=scope;automationServerRevision=-1;automationSyncedSignature='';automationSyncedHistorySignature='';automationSyncDirty=false;automationSyncBusy=false;automationSyncPromise=Promise.resolve();automationSyncErrorAt=0;
+  sceneManager=new DisplaySceneManager({key:`classnote.display-os.scenes.v1.${scope}`,apps});
   automationEngine=new DisplayAutomationEngine({key:`classnote.display-os.automation.v1.${scope}`,sceneIds:()=>sceneManager?.list().map(item=>item.id)||[]});
   try{currentSceneId=localStorage.getItem(`classnote.display-os.active-scene.${scope}`)||'';focusMode=localStorage.getItem(`classnote.display-os.focus.${scope}`)==='true';focusPreferences=normalizeFocusPreferences(JSON.parse(localStorage.getItem(`classnote.display-os.focus-prefs.${scope}`)||'null'));}catch{currentSceneId='';focusMode=false;focusPreferences=normalizeFocusPreferences();}
   syncFocusState();
@@ -167,6 +175,122 @@ async function api(path, options = {}) {
     error.status = response.status; error.data = envelope?.data || null; throw error;
   }
   return Object.hasOwn(envelope || {}, 'data') ? envelope.data : envelope;
+}
+function automationServerPayload(){
+  const snapshot=automationEngine?.snapshot||{rules:[],paused:false,holdUntil:0};
+  return {
+    rules:(snapshot.rules||[]).map(rule=>({id:rule.id,name:rule.name,enabled:rule.enabled===true,sceneId:rule.sceneId,trigger:rule.trigger,
+      skipWhileWhiteboard:rule.skipWhileWhiteboard!==false,skipWhileLocked:rule.skipWhileLocked!==false,updatedAt:Number(rule.updatedAt)||Date.now()})),
+    paused:snapshot.paused===true,hold_until:Number(snapshot.holdUntil)>0?new Date(Number(snapshot.holdUntil)).toISOString():''
+  };
+}
+function automationPayloadSignature(payload=automationServerPayload()){return JSON.stringify(payload);}
+function automationLedgerKey(){return `classnote.display-os.automation-deliveries.v1.${sceneScope}`;}
+function readAutomationLedger(){try{const value=JSON.parse(localStorage.getItem(automationLedgerKey())||'{}');return value&&typeof value==='object'&&!Array.isArray(value)?value:{};}catch{return{};}}
+function writeAutomationLedger(value){
+  const entries=Object.entries(value).slice(-200);
+  try{localStorage.setItem(automationLedgerKey(),JSON.stringify(Object.fromEntries(entries)));}catch{/* The server keeps the authoritative run ledger. */}
+}
+async function acknowledgeAutomation(delivery,status,detail=''){
+  return api('/api/display/automation/ack',{method:'POST',body:{execution_id:delivery.executionId,status,detail}});
+}
+async function processAutomationDeliveries(deliveries=[]){
+  if(preview||embeddedApp||!automationEngine||!Array.isArray(deliveries))return;
+  const ledger=readAutomationLedger();
+  for(const delivery of deliveries){
+    const id=delivery?.executionId;
+    if(typeof id!=='string'||!/^auto_[A-Za-z0-9_-]{20,80}$/.test(id))continue;
+    const existing=ledger[id];
+    if(existing?.status==='running'){
+      const detail='终端在执行回执前重新加载，结果不确定；为避免重复切换场景，本次不重放。';
+      ledger[id]={status:'failed',detail,updatedAt:Date.now()};writeAutomationLedger(ledger);
+      try{await acknowledgeAutomation(delivery,'failed',detail);}catch{}
+      continue;
+    }
+    if(existing?.status==='applied'||existing?.status==='failed'){
+      try{await acknowledgeAutomation(delivery,existing.status,existing.detail||'重复投递已按本机执行记录确认。');}catch{}
+      continue;
+    }
+    if(Date.parse(delivery.expiresAt||'')<=Date.now())continue;
+    ledger[id]={status:'running',detail:'',updatedAt:Date.now()};writeAutomationLedger(ledger);
+    let status='applied',detail='';
+    try{
+      if(!sceneManager.get(delivery.sceneId))throw new Error('目标教学场景不存在于此终端，未执行。');
+      const result=await executeScene(delivery.sceneId,{source:'automation'});
+      if(!result?.ok)throw new Error(result?.cancelled?'场景切换被后续操作取代。':'终端没有完成场景切换。');
+      detail=`已执行“${sceneManager.get(delivery.sceneId)?.name||'教学场景'}”。`;
+    }catch(error){status='failed';detail=String(error?.message||'场景执行失败。').slice(0,400);}
+    ledger[id]={status,detail,updatedAt:Date.now()};writeAutomationLedger(ledger);
+    try{await acknowledgeAutomation(delivery,status,detail);}catch(error){
+      if(Date.now()-automationSyncErrorAt>30_000){automationSyncErrorAt=Date.now();setStatus(`自动化已在本机${status==='applied'?'执行':'失败'}，回执暂未送达，稍后重试。`,'error',5000);}
+    }
+    activityCenter.push({category:'automation',title:status==='applied'?'自动化已完成':'自动化执行失败',detail:`${delivery.ruleId} · ${detail}`,priority:status==='applied'?'normal':'important',dedupeKey:`automation:${id}`});
+  }
+  if(activeApp==='scenes'&&sceneTab==='automation'&&!automationEditor)renderScenes();
+  renderLiveActivities();
+}
+async function syncAutomationFromServer(remote,{initialize=false,deliver=displayOsBootReady}={}){
+  if(!remote||!automationEngine||preview||embeddedApp)return;
+  const revision=Math.max(0,Number(remote.revision)||0);
+  const local=automationEngine.snapshot;
+  const hasLegacy=local.rules.length>0||local.paused||Number(local.holdUntil)>0;
+  if(initialize&&revision===0&&hasLegacy){
+    automationServerRevision=0;automationSyncDirty=true;
+    await syncAutomationToServer({quiet:true});
+  }else if(!automationSyncDirty&&(automationServerRevision<0||revision>automationServerRevision)){
+    automationEngine.replaceFromServer(remote);
+    automationServerRevision=revision;
+    automationSyncedSignature=automationPayloadSignature();
+    automationSyncedHistorySignature=JSON.stringify(remote.history||[]);
+  }else if(automationServerRevision<0){
+    automationServerRevision=revision;
+    automationEngine.replaceFromServer(remote);
+    automationSyncedSignature=automationPayloadSignature();
+    automationSyncedHistorySignature=JSON.stringify(remote.history||[]);
+  }else if(!automationSyncDirty&&revision===automationServerRevision&&automationSyncedHistorySignature!==JSON.stringify(remote.history||[])){
+    automationEngine.replaceFromServer(remote);
+    automationSyncedSignature=automationPayloadSignature();
+    automationSyncedHistorySignature=JSON.stringify(remote.history||[]);
+  }
+  if(automationSyncDirty&&!automationSyncBusy)void syncAutomationToServer({quiet:true});
+  if(deliver)await processAutomationDeliveries(remote.deliveries||[]);
+}
+function syncAutomationToServer({quiet=false}={}){
+  if(preview||embeddedApp||!automationEngine)return Promise.resolve(false);
+  automationSyncDirty=true;
+  if(automationSyncBusy)return automationSyncPromise;
+  automationSyncBusy=true;
+  automationSyncPromise=(async()=>{
+    let savedAny=false;
+    while(automationSyncDirty){
+      automationSyncDirty=false;
+      const payload=automationServerPayload(),signature=automationPayloadSignature(payload);
+      if(signature===automationSyncedSignature)continue;
+      try{
+        const saved=await api('/api/display/automation',{method:'PUT',body:{...payload,base_revision:Math.max(0,automationServerRevision)}});
+        automationServerRevision=Number(saved.revision)||automationServerRevision+1;
+        automationSyncedSignature=signature;savedAny=true;
+        if(!quiet)setStatus('自动化规则已保存到服务端。','info',2200);
+      }catch(error){
+        if(error.status===409){
+          try{
+            const remote=await api('/api/display/automation');
+            const remoteSignature=automationPayloadSignature({rules:(remote.rules||[]).map(rule=>({id:rule.id,name:rule.name,enabled:rule.enabled===true,sceneId:rule.sceneId,trigger:rule.trigger,skipWhileWhiteboard:rule.skipWhileWhiteboard!==false,skipWhileLocked:rule.skipWhileLocked!==false,updatedAt:Number(rule.updatedAt)||0})),paused:remote.paused===true,hold_until:Date.parse(remote.holdUntil||'')>0?new Date(remote.holdUntil).toISOString():''});
+            automationServerRevision=Number(remote.revision)||0;
+            if(remoteSignature===signature){automationSyncedSignature=signature;}
+            else{automationEngine.replaceFromServer(remote);automationSyncedSignature=automationPayloadSignature();automationSyncedHistorySignature=JSON.stringify(remote.history||[]);if(!quiet)setStatus('自动化规则已在其他会话中更新，已载入服务端版本。','error',5000);}
+            automationSyncDirty=false;
+          }catch(readError){automationSyncDirty=true;if(!quiet)setStatus(`自动化规则冲突后无法读取服务端版本：${readError.message}`,'error',5000);}
+        }else{
+          automationSyncDirty=true;
+          if(!quiet&&Date.now()-automationSyncErrorAt>30_000){automationSyncErrorAt=Date.now();setStatus(`自动化尚未同步到服务端：${error.message}`,'error',5000);}
+        }
+        break;
+      }
+    }
+    return savedAny;
+  })().finally(()=>{automationSyncBusy=false;});
+  return automationSyncPromise;
 }
 function automationClockMs(){return Date.now()+(Date.now()-serverClockSyncedAt<5*60_000?serverClockOffsetMs:0);}
 function automationClock(){return new Date(automationClockMs());}
@@ -536,7 +660,7 @@ function captureSceneEditorState(){
 function renderScenes(){
   ensureSceneSystem();const tabs=`<div class="dos-scene-tabs" role="tablist" aria-label="场景和自动化"><button role="tab" data-action="scene-tab" data-value="scenes" aria-selected="${sceneTab==='scenes'}">教学场景</button><button role="tab" data-action="scene-tab" data-value="automation" aria-selected="${sceneTab==='automation'}">自动化规则</button></div>`;let content='';
   if(sceneTab==='scenes'){const all=sceneManager.list();content=sceneEditor?renderSceneEditor():`<div class="dos-scene-toolbar"><p>六个内置教学场景可直接运行或复制修改。配置按当前班级和此 Display OS 终端隔离。</p><button class="dos-action dos-action--primary" data-action="scene-create">新建场景</button></div><div class="dos-scene-list">${all.map((scene,index)=>sceneCard(scene,index,all)).join('')}</div>`;}
-  else{const snapshot=automationEngine.snapshot,hold=snapshot.holdUntil?new Date(snapshot.holdUntil):null,holdValue=hold&&!Number.isNaN(hold.valueOf())?`${hold.getFullYear()}-${String(hold.getMonth()+1).padStart(2,'0')}-${String(hold.getDate()).padStart(2,'0')}T${String(hold.getHours()).padStart(2,'0')}:${String(hold.getMinutes()).padStart(2,'0')}`:'';const history=automationEngine.history().slice(0,6);content=automationEditor?renderAutomationEditor():`<section class="dos-automation-policy"><div><strong>本机调度</strong><p>规则按班级时区在此终端运行；新规则默认关闭，离线不补播过期触发。</p></div><button class="dos-switch" role="switch" aria-checked="${!snapshot.paused}" data-action="automation-pause-toggle" aria-label="${snapshot.paused?'恢复':'暂停'}自动化"><span></span></button></section><section class="dos-automation-hold"><label>保持当前场景至本地时间 <input type="datetime-local" data-automation-hold value="${holdValue}"></label><button class="dos-action" data-action="automation-hold-save">${snapshot.holdUntil?'更新保持时间':'设置保持时间'}</button><button class="dos-action" data-action="automation-hold-clear" ${snapshot.holdUntil?'':'disabled'}>清除</button></section><div class="dos-scene-toolbar"><p>支持指定时间、课程开始/结束、计时结束和网络恢复。</p><button class="dos-action dos-action--primary" data-action="automation-create">新建规则</button></div>${automationEngine.list().length?`<div class="dos-automation-list">${automationEngine.list().map(automationCard).join('')}</div>`:'<div class="dos-scene-empty"><strong>还没有自动化规则</strong><span>新规则默认关闭；执行结果保存在本终端。</span></div>'}<section class="dos-automation-history"><h2>最近执行记录</h2>${history.length?history.map(item=>`<div class="dos-automation-history-row"><strong>${escapeHtml(item.ruleName)}</strong><span>${escapeHtml(sceneManager.get(item.sceneId)?.name||'已删除场景')}</span><time>${escapeHtml(new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(item.createdAt))}</time><em data-state="${escapeHtml(item.status)}">${item.status==='success'?'已完成':item.status==='failed'?'失败':item.status==='skipped'?'已跳过':'执行中'}</em>${item.detail?`<small>${escapeHtml(item.detail)}</small>`:''}</div>`).join(''):'<p>尚无执行记录。</p>'}</section>`;}
+  else{const snapshot=automationEngine.snapshot,hold=snapshot.holdUntil?new Date(snapshot.holdUntil):null,holdValue=hold&&!Number.isNaN(hold.valueOf())?`${hold.getFullYear()}-${String(hold.getMonth()+1).padStart(2,'0')}-${String(hold.getDate()).padStart(2,'0')}T${String(hold.getHours()).padStart(2,'0')}:${String(hold.getMinutes()).padStart(2,'0')}`:'';const history=automationEngine.history().slice(0,6);content=automationEditor?renderAutomationEditor():`<section class="dos-automation-policy"><div><strong>服务端自动化</strong><p>规则和执行记录由服务端保存；目标终端在线时接收，过期触发不会补播。</p></div><button class="dos-switch" role="switch" aria-checked="${!snapshot.paused}" data-action="automation-pause-toggle" aria-label="${snapshot.paused?'恢复':'暂停'}自动化"><span></span></button></section><section class="dos-automation-hold"><label>保持当前场景至本地时间 <input type="datetime-local" data-automation-hold value="${holdValue}"></label><button class="dos-action" data-action="automation-hold-save">${snapshot.holdUntil?'更新保持时间':'设置保持时间'}</button><button class="dos-action" data-action="automation-hold-clear" ${snapshot.holdUntil?'':'disabled'}>清除</button></section><div class="dos-scene-toolbar"><p>支持指定时间、课程开始/结束、计时结束和网络恢复。</p><button class="dos-action dos-action--primary" data-action="automation-create">新建规则</button></div>${automationEngine.list().length?`<div class="dos-automation-list">${automationEngine.list().map(automationCard).join('')}</div>`:'<div class="dos-scene-empty"><strong>还没有自动化规则</strong><span>新规则默认关闭；服务端会在符合条件时通知目标终端。</span></div>'}<section class="dos-automation-history"><h2>最近执行记录</h2>${history.length?history.map(item=>`<div class="dos-automation-history-row"><strong>${escapeHtml(item.ruleName)}</strong><span>${escapeHtml(sceneManager.get(item.sceneId)?.name||'已删除场景')}</span><time>${escapeHtml(new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(item.createdAt))}</time><em data-state="${escapeHtml(item.status)}">${item.status==='success'?'已完成':item.status==='failed'?'失败':item.status==='skipped'?'已跳过':'执行中'}</em>${item.detail?`<small>${escapeHtml(item.detail)}</small>`:''}</div>`).join(''):'<p>尚无执行记录。</p>'}</section>`;}
   primarySurface.innerHTML=`<section class="dos-app-view dos-scene-manager">${makeHeader('教学场景','组合 Display OS 应用、窗口与终端偏好')}${tabs}<div class="dos-scene-content">${content}</div></section>`;
 }
 
@@ -550,7 +674,7 @@ function syncFocusState(){
 }
 function persistFocusState(){try{localStorage.setItem(`classnote.display-os.focus.${sceneScope}`,String(focusMode));localStorage.setItem(`classnote.display-os.focus-prefs.${sceneScope}`,JSON.stringify(focusPreferences));}catch{/* Classroom focus remains available for this session when storage is unavailable. */}}
 function applyFocusPreference(value){focusMode=Boolean(value);syncFocusState();persistFocusState();}
-function updateFocusPreference(key,value){if(!['doNotDisturb','teachingLocked','hideDock'].includes(key))return;focusPreferences[key]=Boolean(value);syncFocusState();persistFocusState();}
+function updateFocusPreference(key,value){if(!['doNotDisturb','teachingLocked','hideDock'].includes(key))return;focusPreferences[key]=Boolean(value);syncFocusState();persistFocusState();if(key==='teachingLocked'&&!preview&&!embeddedApp)void sendHeartbeat();}
 function renderFocusCenter(){
   const switchRow=(key,label,detail,checked)=>`<button class="dos-focus-setting" data-action="focus-setting" data-setting="${key}" role="switch" aria-checked="${checked}"><span><strong>${label}</strong><small>${detail}</small></span><i aria-hidden="true"></i></button>`;
   overlayRoot.innerHTML=`<div class="dos-focus-backdrop" data-focus-backdrop><section class="dos-focus-center" role="dialog" aria-modal="true" aria-labelledby="dos-focus-title"><header><div><h2 id="dos-focus-title">课堂专注</h2><p>${focusMode?'专注模式已开启':'专注模式已关闭'} · 设置仅保存在此班级与本终端</p></div><button class="dos-icon-button" data-action="focus-close" aria-label="关闭">${icon('x')}</button></header><div class="dos-focus-settings">${switchRow('doNotDisturb','免打扰','普通提示暂不弹出；重要错误仍会显示。',focusPreferences.doNotDisturb)}${switchRow('teachingLocked','教学锁定','自动化场景切换会暂停，教师仍可手动操作。',focusPreferences.teachingLocked)}${switchRow('hideDock','隐藏 Dock','专注期间收起 Dock；顶部专注入口仍可退出。',focusPreferences.hideDock)}</div><footer><button class="dos-action ${focusMode?'':'dos-action--primary'}" data-action="focus-mode-toggle">${focusMode?'结束专注':'开始专注'}</button><button class="dos-action" data-action="focus-close">完成</button></footer></section></div>`;
@@ -597,14 +721,6 @@ function runSceneFromUi(sceneId){
   }
   void executeScene(sceneId).catch(error=>setStatus(`场景未运行：${error.message}`,'error',5000));
 }
-function automationEvents(events=[]){
-  ensureSceneSystem();if(preview||embeddedApp||!automationEngine)return;
-  const now=automationClockMs(),idleAt=lastInteractionAt+(now-Date.now());
-  const due=automationEngine.collectDue({now:new Date(now),timeZone:currentState?.settings?.time_zone||'Asia/Shanghai',courses:currentState?.courses||[],events,whiteboardActive:activeApp==='whiteboard',teachingLocked:document.body.dataset.teachingLocked==='true',lastInteractionAt:idleAt});
-  for(const item of due){void executeScene(item.sceneId,{source:'automation'}).then(result=>{if(!result?.ok)return;automationEngine.record(item.executionId,'success',`已在本机运行“${sceneManager.get(item.sceneId)?.name||'场景'}”。`);activityCenter.push({category:'automation',title:'自动化已完成',detail:`${item.ruleName} · ${result.layout}`});renderLiveActivities();}).catch(error=>{automationEngine.record(item.executionId,'failed',error.message);activityCenter.push({category:'automation',title:'自动化执行失败',detail:`${item.ruleName} · ${error.message}`,priority:'important'});renderLiveActivities();});}
-  renderLiveActivities();
-  if(activeApp==='scenes'&&sceneTab==='automation'&&!automationEditor)renderScenes();
-}
 function saveSceneFromForm(){
   const value=selector=>formValue(primarySurface.querySelector(`[data-scene-field="${selector}"]`),sceneEditor?.[selector]??'');
   const patch={name:value('name'),description:value('description'),appId:value('appId'),secondaryAppId:value('secondaryAppId')||null,layout:value('layout'),motionProfile:value('motionProfile'),focusMode:primarySurface.querySelector('[data-action="scene-focus-toggle"]')?.getAttribute('aria-checked')==='true'};
@@ -615,7 +731,7 @@ function saveAutomationFromForm(){
   const triggerType=value('trigger');const weekdays=[...primarySurface.querySelectorAll('[data-action="automation-weekday"][aria-pressed="true"]')].map(button=>Number(button.dataset.day));
   const date=value('date')||automationEditor?.trigger?.date||'';if(triggerType==='date-time'&&!/^\d{4}-\d{2}-\d{2}$/.test(date)){setStatus('请选择有效的执行日期。','error',3000);return;}
   const patch={name:value('name'),sceneId:value('sceneId'),enabled:primarySurface.querySelector('[data-action="automation-enabled-toggle"]')?.getAttribute('aria-checked')==='true',skipWhileWhiteboard:primarySurface.querySelector('[data-action="automation-whiteboard-toggle"]')?.getAttribute('aria-checked')==='true',trigger:{...automationEditor?.trigger,type:triggerType,time:value('time')||'08:00',date,idleMinutes:Number(value('idleMinutes')||automationEditor?.trigger?.idleMinutes||15),weekdays}};
-  try{if(automationEditor?.id)automationEngine.update(automationEditor.id,patch);else automationEngine.create(patch);automationEditor=null;renderScenes();setStatus('自动化规则已保存。','info',2500);}catch(error){setStatus(`规则未保存：${error.message}`,'error',4500);}
+  try{if(automationEditor?.id)automationEngine.update(automationEditor.id,patch);else automationEngine.create(patch);automationEditor=null;renderScenes();void syncAutomationToServer();}catch(error){setStatus(`规则未保存：${error.message}`,'error',4500);}
 }
 function handleScenesClick(event){
   const control=event.target.closest('[data-action]');if(!control)return false;const action=control.dataset.action,id=control.dataset.id;
@@ -628,7 +744,7 @@ function handleScenesClick(event){
   if(action==='scene-preview'){scenePreviewId=scenePreviewId===id?'':id;renderScenes();return true;}
   if(action==='scene-edit'){sceneEditor=sceneManager.get(id);openSceneChoice='';renderScenes();return true;}
   if(action==='scene-duplicate'){try{sceneManager.duplicate(id);renderScenes();setStatus('已复制教学场景。','info',2000);}catch(error){setStatus(error.message,'error',4000);}return true;}
-  if(action==='scene-delete'){try{sceneManager.remove(id);for(const rule of automationEngine.list())if(rule.sceneId===id)automationEngine.remove(rule.id);renderScenes();setStatus('场景及引用它的自动化规则已删除。','info',2500);}catch(error){setStatus(error.message,'error',4000);}return true;}
+  if(action==='scene-delete'){try{sceneManager.remove(id);let removedRule=false;for(const rule of automationEngine.list())if(rule.sceneId===id){automationEngine.remove(rule.id);removedRule=true;}renderScenes();if(removedRule)void syncAutomationToServer({quiet:true});setStatus('场景及引用它的自动化规则已删除。','info',2500);}catch(error){setStatus(error.message,'error',4000);}return true;}
   if(action==='scene-move-up'||action==='scene-move-down'){sceneManager.move(id,action==='scene-move-up'?-1:1);renderScenes();return true;}
   if(action==='scene-run'){runSceneFromUi(id);return true;}
   if(action==='automation-create'){automationEditor={id:'',name:'新自动化规则',enabled:false,sceneId:sceneManager.list()[0]?.id||'',trigger:{type:'time',time:'08:00',weekdays:[1,2,3,4,5]},skipWhileWhiteboard:true,skipWhileLocked:true};openSceneChoice='';renderScenes();return true;}
@@ -643,13 +759,13 @@ function handleScenesClick(event){
     openSceneChoice='';renderScenes();return true;
   }
   if(action==='automation-enabled-toggle'||action==='automation-whiteboard-toggle'){control.setAttribute('aria-checked',String(control.getAttribute('aria-checked')!=='true'));return true;}
-  if(action==='automation-pause-toggle'){automationEngine.setPaused(!automationEngine.snapshot.paused);renderScenes();return true;}
-  if(action==='automation-hold-save'){const value=primarySurface.querySelector('[data-automation-hold]')?.value||'';if(!value){setStatus('请选择保持当前场景的截止时间。','error',3000);return true;}automationEngine.setHoldUntil(value);renderScenes();setStatus('自动化将在指定时间前保持暂停。','info',2500);return true;}
-  if(action==='automation-hold-clear'){automationEngine.setHoldUntil('');renderScenes();setStatus('已清除自动化保持时间。','info',2000);return true;}
+  if(action==='automation-pause-toggle'){automationEngine.setPaused(!automationEngine.snapshot.paused);renderScenes();void syncAutomationToServer({quiet:true});return true;}
+  if(action==='automation-hold-save'){const value=primarySurface.querySelector('[data-automation-hold]')?.value||'';if(!value){setStatus('请选择保持当前场景的截止时间。','error',3000);return true;}automationEngine.setHoldUntil(value);renderScenes();void syncAutomationToServer({quiet:true});setStatus('自动化暂停时段已保存。','info',2500);return true;}
+  if(action==='automation-hold-clear'){automationEngine.setHoldUntil('');renderScenes();void syncAutomationToServer({quiet:true});setStatus('已清除自动化暂停时段。','info',2000);return true;}
   if(action==='automation-edit'){automationEditor=automationEngine.get(id);renderScenes();return true;}
-  if(action==='automation-toggle'){const rule=automationEngine.get(id);if(rule)automationEngine.update(id,{enabled:!rule.enabled});renderScenes();return true;}
-  if(action==='automation-duplicate'){try{automationEngine.duplicate(id);renderScenes();setStatus('已复制规则；复制件默认关闭。','info',2200);}catch(error){setStatus(error.message,'error',4000);}return true;}
-  if(action==='automation-delete'){automationEngine.remove(id);renderScenes();setStatus('自动化规则已删除。','info',2000);return true;}
+  if(action==='automation-toggle'){const rule=automationEngine.get(id);if(rule)automationEngine.update(id,{enabled:!rule.enabled});renderScenes();void syncAutomationToServer({quiet:true});return true;}
+  if(action==='automation-duplicate'){try{automationEngine.duplicate(id);renderScenes();void syncAutomationToServer({quiet:true});setStatus('已复制规则；复制件默认关闭。','info',2200);}catch(error){setStatus(error.message,'error',4000);}return true;}
+  if(action==='automation-delete'){automationEngine.remove(id);renderScenes();void syncAutomationToServer({quiet:true});setStatus('自动化规则已删除。','info',2000);return true;}
   if(action==='automation-preview'){const rule=automationEngine.get(id);if(rule)setStatus(`预览：${rule.name} · ${automationTriggerLabel(rule)} → ${sceneManager.get(rule.sceneId)?.name||'场景不存在'}。此操作不会执行。`,'info',5000);return true;}
   return false;
 }
@@ -1167,20 +1283,16 @@ async function closeToHome() { if(embeddedApp)return;if(activeApp==='whiteboard'
 async function loadKnowledge({force=false}={}){
   if(!force&&entriesLoadedAt&&Date.now()-entriesLoadedAt<60000)return true;
   knowledgeStatus='loading';
-  try{const wasLoaded=entriesLoadedAt>0,previousRevision=entriesRevision,result=await api('/api/knowledge');entries=Array.isArray(result)?result:[];entriesLoadedAt=Date.now();entriesRevision=JSON.stringify(entries.map(entry=>[entry.id,entry.date,entry.updated_at,entry.title]));knowledgeStatus='loaded';if(wasLoaded&&previousRevision!==entriesRevision){const occurredAt=automationClockMs(),revision=`${entries.length}-${occurredAt}`;queueMicrotask(()=>automationEvents([{type:'knowledge-updated',id:`knowledge-${revision}`,occurredAt}]));if(activeApp==='knowledge'){const oldScroll=primarySurface.scrollTop;renderKnowledge();primarySurface.scrollTop=oldScroll;}}return true;}
+  try{const wasLoaded=entriesLoadedAt>0,previousRevision=entriesRevision,result=await api('/api/knowledge');entries=Array.isArray(result)?result:[];entriesLoadedAt=Date.now();entriesRevision=JSON.stringify(entries.map(entry=>[entry.id,entry.date,entry.updated_at,entry.title]));knowledgeStatus='loaded';if(wasLoaded&&previousRevision!==entriesRevision&&activeApp==='knowledge'){const oldScroll=primarySurface.scrollTop;renderKnowledge();primarySurface.scrollTop=oldScroll;}return true;}
   catch(error){knowledgeStatus='error';setStatus(`知识内容暂时无法读取：${error.message}`,'error',5000);return false;}
 }
 async function refreshState({quiet=false}={}) {
   try {
     const remote=await api(`/api/display/state`);
-    const previousSettings=currentState?.settings||{},nextSettings=remote?.settings||{};
-    const previousAnnouncement=currentState?.announcement,hadState=Boolean(currentState);
-    const timerWasRunning=(previousSettings.countdown_status||previousSettings.timer_status)==='running';
     currentState=remote;lastServerAt=Date.now();applyConfig();
-    const announcement=remote?.announcement,announcementChanged=hadState&&announcement&&JSON.stringify([previousAnnouncement?.id,previousAnnouncement?.title,previousAnnouncement?.updated_at,previousAnnouncement?.published_at])!==JSON.stringify([announcement?.id,announcement?.title,announcement?.updated_at,announcement?.published_at]);
-    if(announcementChanged){const occurredAt=automationClockMs(),id=announcement.id||announcement.updated_at||announcement.published_at||announcement.title||occurredAt;queueMicrotask(()=>automationEvents([{type:'announcement-published',id:`announcement-${String(id).slice(0,120)}`,occurredAt}]));}
-    const timerNowFinished=(nextSettings.countdown_status||nextSettings.timer_status)==='finished';
-    if(timerWasRunning&&timerNowFinished){const eventTime=automationClockMs();queueMicrotask(()=>automationEvents([{type:'timer-ended',id:`timer-${nextSettings.countdown_end_at||nextSettings.countdown_started_at||eventTime}`,occurredAt:eventTime}]));}
+    if(!sceneManager||!automationEngine)ensureSceneSystem();
+    if(remote?.display_os_automation)await syncAutomationFromServer(remote.display_os_automation,{initialize:automationServerRevision<0,deliver:displayOsBootReady});
+    else if(automationSyncDirty&&!automationSyncBusy)void syncAutomationToServer({quiet:true});
     if (!preview) {
       const system=currentSystem();
       if(system.desired_system!=='display-os') { location.replace('/display.html'); return remote; }
@@ -1212,7 +1324,7 @@ async function sendHeartbeat() {
   heartbeatBusy=true;
   try{
     const state=currentSystem();
-    await api('/api/display/heartbeat',{method:'POST',body:{terminal_id:terminalId,terminal_token:terminalToken,kind:'screen',terminal_name:'ClassNote 教室大屏 · Display OS',system_id:'display-os',system_revision:Number(state.system_revision||0),display_os_config_revision:appliedConfigRevision,mode:appMode(activeApp),entry_id:selectedEntryId,page:1,resolution:`${screen.width}x${screen.height}`,user_agent:navigator.userAgent.slice(0,512),uptime_seconds:Math.floor((Date.now()-startedAt)/1000),received_config_revision:Number(currentState.config_revision||0),applied_config_revision:Number(currentState.config_revision||0),received_control_revision:Number(currentState.control?.revision||0),applied_control_revision:Number(currentState.control?.revision||0),interaction_state:{active_tool:activeApp==='whiteboard'?'whiteboard':'display',whiteboard_active:activeApp==='whiteboard',whiteboard_local_active:activeApp==='whiteboard',fullscreen:Boolean(document.fullscreenElement),local_controls_enabled:true}}});
+    await api('/api/display/heartbeat',{method:'POST',body:{terminal_id:terminalId,terminal_token:terminalToken,kind:'screen',terminal_name:'ClassNote 教室大屏 · Display OS',system_id:'display-os',system_revision:Number(state.system_revision||0),display_os_config_revision:appliedConfigRevision,mode:appMode(activeApp),entry_id:selectedEntryId,page:1,resolution:`${screen.width}x${screen.height}`,user_agent:navigator.userAgent.slice(0,512),uptime_seconds:Math.floor((Date.now()-startedAt)/1000),received_config_revision:Number(currentState.config_revision||0),applied_config_revision:Number(currentState.config_revision||0),received_control_revision:Number(currentState.control?.revision||0),applied_control_revision:Number(currentState.control?.revision||0),interaction_state:{active_tool:activeApp==='whiteboard'?'whiteboard':'display',whiteboard_active:activeApp==='whiteboard',whiteboard_local_active:activeApp==='whiteboard',fullscreen:Boolean(document.fullscreenElement),last_activity_at:new Date(lastInteractionAt).toISOString(),idle_seconds:Math.min(86400,Math.max(0,Math.floor((Date.now()-lastInteractionAt)/1000))),teaching_locked:document.body.dataset.teachingLocked==='true',local_controls_enabled:true}}});
   }catch(error){if(navigator.onLine)setStatus(`终端同步中断：${error.message}`,'error');}
   finally{heartbeatBusy=false;}
 }
@@ -1360,7 +1472,7 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
 document.addEventListener('fullscreenchange',renderLiveActivities);
 for(const activityEvent of ['pointerdown','pointermove','keydown','wheel','touchstart'])document.addEventListener(activityEvent,()=>{const now=Date.now();if(now-lastInteractionAt>=1000)lastInteractionAt=now;},{passive:true,capture:true});
 window.addEventListener('offline',()=>{activityCenter.push({category:'network',title:'网络连接已断开',detail:'本终端将继续显示已加载内容；依赖服务端的更新暂不可用。',priority:'important',dedupeKey:'network-offline'});if($('.dos-notification-list',overlayRoot))renderNotificationList();setStatus('网络连接已断开，正在使用已加载内容。','info',4500);});
-window.addEventListener('online',()=>{activityCenter.push({category:'network',title:'浏览器网络已恢复',detail:safeMode?'安全模式下不会启动后台同步。':'正在重新校验 ClassNote 服务状态。',dedupeKey:'network-online'});if($('.dos-notification-list',overlayRoot))renderNotificationList();if(!safeMode)void refreshState({quiet:true}).then(sendHeartbeat).then(()=>{const occurredAt=automationClockMs();automationEvents([{type:'network-online',id:`online-${occurredAt}`,occurredAt}]);}).catch(()=>{});});
+window.addEventListener('online',()=>{activityCenter.push({category:'network',title:'浏览器网络已恢复',detail:safeMode?'安全模式下不会启动后台同步。':'正在重新校验 ClassNote 服务状态。',dedupeKey:'network-online'});if($('.dos-notification-list',overlayRoot))renderNotificationList();if(!safeMode)void refreshState({quiet:true}).then(sendHeartbeat).catch(()=>{});});
 window.addEventListener('resize',applyWindowLayout,{passive:true});
 liveActivityRoot?.addEventListener('click',event=>{
   const control=event.target.closest('[data-action]');if(!control)return;
@@ -1399,7 +1511,8 @@ async function boot(){
     window.dispatchEvent(new Event('classnote-display-os-ready'));
     updateClock();
     if(safeMode)setStatus('安全模式已启用：仅开放桌面、设置与诊断；未清除本地偏好。','info');
-    if(!preview&&!embeddedApp&&!safeMode){await sendHeartbeat();intervalId=window.setInterval(async()=>{try{await refreshState({quiet:true});await sendHeartbeat();}catch{}},5000);automationTimer=window.setInterval(()=>automationEvents([]),15000);}
+    displayOsBootReady=true;
+    if(!preview&&!embeddedApp&&!safeMode){await sendHeartbeat();await syncAutomationFromServer(currentState?.display_os_automation);intervalId=window.setInterval(async()=>{try{await refreshState({quiet:true});await sendHeartbeat();}catch{}},5000);}
   }catch(error){
     if(error.status===409&&error.data?.pairing_required&&!preview&&!embeddedApp){await beginPairing();return;}
     setStatus(`Display OS 启动失败：${error.message}`,'error');
@@ -1432,7 +1545,6 @@ document.addEventListener('visibilitychange',syncClockTicker);
 syncClockTicker();
 window.addEventListener('pagehide',()=>{
   window.clearInterval(intervalId);
-  window.clearInterval(automationTimer);
   window.clearInterval(clockIntervalId);
   if(activeApp==='whiteboard'){
     // A normal fetch is cancelled as the page is torn down, which can leave a

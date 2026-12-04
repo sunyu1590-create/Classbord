@@ -40,6 +40,20 @@ export class DisplayAutomationEngine{
   get(id){const rule=this.state.rules.find(item=>item.id===id);return rule?structuredClone(rule):null;}
   subscribe(listener){if(typeof listener!=='function')return()=>{};this.listeners.add(listener);return()=>this.listeners.delete(listener);}
   #commit(){const sceneIds=new Set(this.sceneIds());this.state.rules=this.state.rules.map(rule=>normalizeRule(rule,sceneIds)).filter(Boolean).slice(0,MAX_RULES);this.state.history=this.state.history.slice(0,MAX_HISTORY);this.state.dedupeKeys=[...new Set(this.state.dedupeKeys)].slice(-MAX_DEDUPE_KEYS);try{this.storage?.setItem(this.key,JSON.stringify(this.state));}catch{/* Local scheduling remains usable in this session if storage is full. */}const snapshot=this.snapshot;for(const listener of this.listeners){try{listener(snapshot);}catch{/* A view cannot block scheduler state. */}}return snapshot;}
+  replaceFromServer(snapshot={}){
+    const sceneIds=new Set(this.sceneIds());
+    const rules=(Array.isArray(snapshot.rules)?snapshot.rules:[]).map(rule=>normalizeRule(rule,sceneIds)).filter(Boolean).slice(0,MAX_RULES);
+    const names=new Map(rules.map(rule=>[rule.id,rule.name]));
+    const statusMap={applied:'success',failed:'failed',skipped:'skipped',expired:'failed',pending:'pending',received:'pending'};
+    const history=(Array.isArray(snapshot.history)?snapshot.history:[]).filter(item=>item&&safeId(item.executionId)).map(item=>({
+      executionId:item.executionId,ruleId:safeId(item.ruleId)?item.ruleId:'unknown',ruleName:clean(item.ruleName||names.get(item.ruleId)||item.ruleId||'自动化规则',48),
+      sceneId:safeId(item.sceneId)?item.sceneId:'unknown',trigger:clean(item.trigger||'',40),status:statusMap[item.status]||'failed',detail:clean(item.detail,400),
+      createdAt:Number(item.createdAt)||0,finishedAt:item.finishedAt?Date.parse(item.finishedAt)||0:0
+    })).slice(0,MAX_HISTORY);
+    const holdUntil=Date.parse(snapshot.holdUntil||'');
+    this.state={version:1,rules,paused:snapshot.paused===true,holdUntil:Number.isFinite(holdUntil)?holdUntil:0,history,dedupeKeys:[]};
+    return this.#commit();
+  }
   create(input={}){if(this.state.rules.length>=MAX_RULES)throw new Error('自动化规则数量已达到上限。');const id=safeId(input.id)?input.id:`rule_${globalThis.crypto?.randomUUID?.().replaceAll('-','')||Math.random().toString(36).slice(2)}`;if(this.state.rules.some(rule=>rule.id===id))throw new Error('规则标识已存在。');const rule=normalizeRule({...input,id,updatedAt:this.now()},new Set(this.sceneIds()));if(!rule)throw new Error('规则触发条件或目标场景无效。');this.state.rules.push(rule);this.#commit();return structuredClone(rule);}
   update(id,patch={}){const index=this.state.rules.findIndex(rule=>rule.id===id);if(index<0)throw new RangeError('找不到自动化规则。');const next=normalizeRule({...this.state.rules[index],...patch,trigger:{...this.state.rules[index].trigger,...(patch.trigger||{})},id,updatedAt:this.now()},new Set(this.sceneIds()));if(!next)throw new Error('自动化规则无效。');this.state.rules[index]=next;this.#commit();return structuredClone(next);}
   duplicate(id){const source=this.get(id);if(!source)throw new RangeError('找不到自动化规则。');return this.create({...source,id:undefined,name:`${source.name} 副本`,enabled:false});}
