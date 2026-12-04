@@ -901,7 +901,7 @@ function batchDisplayStyle(style) {
 
 async function doKnowledgePublish(form) {
   const data=new FormData(form);
-  const body={date:data.get('date'),title:String(data.get('title')||'').trim(),content:String(data.get('content')||''),subject_id:data.get('subject_id')||'',tag_ids:data.getAll('tag_ids')};
+  const body={date:data.get('date'),title:String(data.get('title')||'').trim(),content:String(data.get('content')||''),tag_ids:data.getAll('tag_ids')};
   const id=data.get('id');
   if(!body.title)throw new Error('请输入知识点标题。');
   const scheduledId=data.get('scheduled_id');
@@ -913,7 +913,7 @@ async function doKnowledgePublish(form) {
     catch(error){toast(`知识点已发布，但草稿清理失败：${error.message}`,'error',6000);}
   }
   toast(id?'知识点已保存。':'知识点已发布。');
-  navigate('knowledge');
+  navigate('knowledge',{view:'published'});
   return result;
 }
 
@@ -961,7 +961,7 @@ function renderMarkdownPreview() {
 function previewEditorEntry() {
   const form=$('#knowledge-form');if(!form)return;
   const data=new FormData(form),title=String(data.get('title')||'').trim()||'未命名知识点',date=String(data.get('date')||'');
-  openModal({title:'知识点预览',body:`<div class="surface surface-pad"><div class="inline-meta"><span>${esc(date||'未设置日期')}</span><span>${esc(form.elements.subject_id?.selectedOptions?.[0]?.textContent||'未分类')}</span></div><h2 id="editor-preview-title">${esc(title)}</h2><div class="markdown-preview"></div></div>`,actions:`<button type="button" class="button" data-modal-close>返回编辑</button>`,wide:true,label:'知识点内容预览'});
+  openModal({title:'知识点预览',body:`<div class="surface surface-pad"><div class="inline-meta"><span>${esc(date||'未设置日期')}</span></div><h2 id="editor-preview-title">${esc(title)}</h2><div class="markdown-preview"></div></div>`,actions:`<button type="button" class="button" data-modal-close>返回编辑</button>`,wide:true,label:'知识点内容预览'});
   renderMarkdownPreview();
 }
 
@@ -991,7 +991,7 @@ async function saveDraftFromEditor() {
   const form=$('#knowledge-form'); if(!form)return;
   const data=new FormData(form); const date=String(data.get('date')||'');
   if(!date){toast('请先选择记录日期。','error');return;}
-  try { await api(`/api/admin/drafts/${encodeURIComponent(date)}`,{method:'PUT',body:{title:String(data.get('title')||''),content:String(data.get('content')||''),subject_id:data.get('subject_id')||'',tag_ids:data.getAll('tag_ids')}}); toast('草稿已保存。'); }
+  try { await api(`/api/admin/drafts/${encodeURIComponent(date)}`,{method:'PUT',body:{title:String(data.get('title')||''),content:String(data.get('content')||''),tag_ids:data.getAll('tag_ids')}}); toast('草稿已保存。'); }
   catch(error){toast(error.message,'error',5000);}
 }
 
@@ -1001,7 +1001,7 @@ function scheduleEditorEntry() {
   const scheduledId=content.get('scheduled_id');const existing=state.data.get('editing-entry');
   openForm('设置定时发布',[field('发布时间','publish_at',scheduledId&&existing?.publish_at?new Date(existing.publish_at).toISOString().slice(0,16):'',{type:'datetime-local',required:true}),field('记录日期','date',content.get('date')||dateToday(),{type:'hidden'})],async data=>{
     const publishAt=toIso(data.publish_at);if(!publishAt||Date.parse(publishAt)<=Date.now())throw new Error('请选择未来的发布时间。');
-    const body={date:String(content.get('date')||''),title:String(content.get('title')||'').trim(),content:String(content.get('content')||''),subject_id:content.get('subject_id')||'',tag_ids:content.getAll('tag_ids'),publish_at:publishAt};
+    const body={date:String(content.get('date')||''),title:String(content.get('title')||'').trim(),content:String(content.get('content')||''),tag_ids:content.getAll('tag_ids'),publish_at:publishAt};
     await api(scheduledId?`/api/admin/scheduled/${encodeURIComponent(scheduledId)}`:'/api/admin/scheduled',{method:scheduledId?'PUT':'POST',body});
     toast('已加入定时发布。');navigate('scheduled');
   },'安排发布');
@@ -1037,7 +1037,7 @@ async function handleAction(action, target) {
   if (routes[action]) { navigate(action); return; }
   switch(action) {
     case 'back': back(); break;
-    case 'go-knowledge': navigate('knowledge'); break;
+    case 'go-knowledge': navigate('knowledge',{view:'published'}); break;
     case 'go-display': navigate('display'); break;
     case 'open-search': navigate('search'); setTimeout(()=>$('#global-query')?.focus(),80); break;
     case 'quick-create': quickCreate(); break;
@@ -1370,9 +1370,9 @@ async function handleAction(action, target) {
     case 'knowledge-filters': {
       const params=parseLocation().params;
       const metadata=state.data.get('knowledge-metadata')||{};
-      openForm('筛选知识点',[field('学科','subject_id',params.subject_id||'',{type:'select',choices:[{value:'',label:'全部学科'},...(metadata.subjects||[]).map(item=>({value:item.id,label:item.name}))]}),field('排序方式','sort',params.sort||'updated',{type:'select',choices:[{value:'updated',label:'最近更新'},{value:'date',label:'日期从新到旧'},{value:'oldest',label:'最早创建'},{value:'title',label:'标题'}]}),field('起始日期','from',params.from||'',{type:'date',dateRangePart:'start'}),field('结束日期','to',params.to||'',{type:'date',dateRangePart:'end'}),field('标签 ID','tag_id',params.tag_id||''),field('仅收藏','favorite',params.favorite==='1',{type:'checkbox'}),field('仅置顶','pinned',params.pinned==='1',{type:'checkbox'})],async d=>{navigate('knowledge',{...params,subject_id:d.subject_id||'',sort:d.sort||'updated',from:d.from||'',to:d.to||'',tag_id:d.tag_id||'',favorite:checkedModal(d,'favorite')?'1':'',pinned:checkedModal(d,'pinned')?'1':'',offset:''},{replace:true});});break;
+      openForm('筛选知识点',[field('学科','subject_id',params.subject_id||'',{type:'select',choices:[{value:'',label:'全部学科'},...(metadata.subjects||[]).map(item=>({value:item.id,label:item.name}))]}),field('排序方式','sort',params.sort||'updated',{type:'select',choices:[{value:'updated',label:'最近更新'},{value:'date',label:'日期从新到旧'},{value:'oldest',label:'最早创建'},{value:'title',label:'标题'}]}),field('起始日期','from',params.from||'',{type:'date',dateRangePart:'start'}),field('结束日期','to',params.to||'',{type:'date',dateRangePart:'end'}),field('标签 ID','tag_id',params.tag_id||''),field('仅收藏','favorite',params.favorite==='1',{type:'checkbox'}),field('仅置顶','pinned',params.pinned==='1',{type:'checkbox'})],async d=>{navigate('knowledge',{...params,view:'published',subject_id:d.subject_id||'',sort:d.sort||'updated',from:d.from||'',to:d.to||'',tag_id:d.tag_id||'',favorite:checkedModal(d,'favorite')?'1':'',pinned:checkedModal(d,'pinned')?'1':'',offset:''},{replace:true});});break;
     }
-    case 'knowledge-more': {const params=parseLocation().params;navigate('knowledge',{...params,offset:target.dataset.offset||'40'},{replace:true});break;}
+    case 'knowledge-more': {const params=parseLocation().params;navigate('knowledge',{...params,view:'published',offset:target.dataset.offset||'40'},{replace:true});break;}
     default: if(action.startsWith('go-')&&routes[action.slice(3)])navigate(action.slice(3));else if(routes[action])navigate(action);else toast('此操作暂未配置。','info');
   }
 }

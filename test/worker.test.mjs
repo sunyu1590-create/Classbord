@@ -965,6 +965,8 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     const createdTag = await call('/api/admin/knowledge/tags', { method: 'POST', body: { name: '回归导数', color: '#5E8BC5' }, cookie, csrf });
     assert.equal(createdTag.response.status, 201);
     const tagId = createdTag.result.data.id;
+    const knowledgeCountsBefore = (await call('/api/admin/knowledge/counts')).result.data;
+    assert.equal((await call('/api/admin/knowledge/counts', { anonymous:true })).response.status, 401, 'knowledge category counts require an authenticated administrator');
     result = await call('/api/admin/knowledge/metadata');
     assert.equal(result.result.data.subjects.some(item => item.id === subjectId), true);
     assert.equal(result.result.data.tags.some(item => item.id === tagId), true);
@@ -974,16 +976,24 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     await call('/api/admin/drafts/2026-10-01', {
       method: 'PUT', body: { title: 'Draft before publish updated', content: 'Updated draft body.', subject_id: subjectId, tag_ids: [tagId] }, cookie, csrf
     });
+    await call('/api/admin/drafts/2026-10-01', {
+      method: 'PUT', body: { title: 'Draft before publish updated again', content: 'Updated without category fields.' }, cookie, csrf
+    });
     const savedDraft = (await call('/api/admin/drafts/2026-10-01')).result.data;
-    assert.equal(savedDraft.title, 'Draft before publish updated');
+    assert.equal(savedDraft.title, 'Draft before publish updated again');
     assert.equal(savedDraft.subject_id, subjectId);
     assert.deepEqual(savedDraft.tag_ids, [tagId]);
+    let knowledgeCounts = (await call('/api/admin/knowledge/counts')).result.data;
+    assert.equal(knowledgeCounts.drafts, knowledgeCountsBefore.drafts + 1);
+    assert.equal(knowledgeCounts.published, knowledgeCountsBefore.published);
 
     result = await call('/api/admin/entries', {
       method: 'POST', body: { date: '2026-10-01', title: 'Fractions', content: 'A published note about 导数.', subject_id: subjectId, tag_ids: [tagId], request_id: 'publish-request-0000000001' }, cookie, csrf
     });
     assert.equal(result.response.status, 201);
     const entryId = result.result.data.id;
+    knowledgeCounts = (await call('/api/admin/knowledge/counts')).result.data;
+    assert.equal(knowledgeCounts.published, knowledgeCountsBefore.published + 1);
     result = await call('/api/admin/entries', {
       method: 'POST', body: { date: '2026-10-01', title: 'Fractions', content: 'A published note about 导数.', subject_id: subjectId, tag_ids: [tagId], request_id: 'publish-request-0000000001' }, cookie, csrf
     });
@@ -1462,6 +1472,8 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     const scheduleId = result.result.data.id;
     result = await call(`/api/admin/scheduled/${scheduleId}`, { method: 'PUT', body: { date: '2026-11-15', title: 'Updated schedule', content: 'Later', subject_id: subjectId, tag_ids: [tagId], publish_at: publishAt }, cookie, csrf });
     assert.equal(result.response.status, 200);
+    result = await call(`/api/admin/scheduled/${scheduleId}`, { method: 'PUT', body: { date: '2026-11-15', title: 'Updated schedule without legacy category fields', content: 'Later', publish_at: publishAt }, cookie, csrf });
+    assert.equal(result.response.status, 200);
     assert.equal(result.result.data.subject_id, subjectId);
     assert.deepEqual(result.result.data.tag_ids, [tagId]);
     assert.equal((await call('/api/knowledge')).result.data.some(entry => entry.date === '2026-11-15'), false);
@@ -1482,15 +1494,19 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     result = await call('/api/knowledge');
     assert.deepEqual(result.result.data.map(entry => entry.id), [entryId]);
 
-    await call(`/api/admin/entries/${entryId}`, {
+    result = await call(`/api/admin/entries/${entryId}`, {
       method: 'PUT', body: { date: '2026-10-01', title: 'Fractions revised', content: 'A new version.' }, cookie, csrf
     });
+    assert.equal(result.response.status, 200);
+    assert.equal(sqlite.prepare('SELECT subject_id FROM knowledge_entries WHERE id=?').get(entryId).subject_id, subjectId, 'editing without the legacy subject field preserves the existing subject');
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM knowledge_entry_tags WHERE entry_id=? AND tag_id=?').get(entryId, tagId).count, 1, 'editing without tag fields preserves existing tags');
     result = await call(`/api/admin/entries/${entryId}/versions`);
     assert.equal(result.result.data.length, 2);
     const original = result.result.data.find(version => version.version_number === 1);
     result = await call(`/api/admin/entries/${entryId}/versions/${original.id}/restore`, { method: 'POST', body: {}, cookie, csrf });
     assert.equal(result.result.data.version, 3);
 
+    const countsBeforeTrash = (await call('/api/admin/knowledge/counts')).result.data;
     await call(`/api/admin/entries/${entryId}`, { method: 'DELETE', body: {}, cookie, csrf });
     result = await call('/api/knowledge');
     assert.deepEqual(result.result.data, []);
@@ -1498,6 +1514,9 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.deepEqual(result.result.data, []);
     result = await call('/api/admin/trash');
     assert.equal(result.result.data[0].id, entryId);
+    knowledgeCounts = (await call('/api/admin/knowledge/counts')).result.data;
+    assert.equal(knowledgeCounts.trash, countsBeforeTrash.trash + 1);
+    assert.equal(knowledgeCounts.published, countsBeforeTrash.published - 1);
     await call(`/api/admin/trash/${entryId}/restore`, { method: 'POST', body: {}, cookie, csrf });
     result = await call('/api/knowledge');
     assert.equal(result.result.data[0].id, entryId);

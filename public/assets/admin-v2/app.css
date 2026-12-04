@@ -120,6 +120,16 @@ svg.cn-icon { display: block; width: 20px; height: 20px; min-width: 20px; min-he
 .filter-count { position: absolute; top: 2px; right: 0; display: grid; width: 17px; height: 17px; place-items: center; border-radius: 50%; background: var(--cn-blue); color: #fff; font-size: 10px; font-weight: 650; }
 .knowledge-subnav { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 10px 0 12px; }
 .knowledge-result-count { color: var(--cn-muted); font-size: 12px; }
+.knowledge-category-grid { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; width:min(100%,760px); }
+.knowledge-category { display:grid; grid-template-columns:40px minmax(0,1fr) auto 18px; align-items:center; gap:12px; min-width:0; min-height:64px; padding:9px 14px; border:1px solid var(--cn-line); border-radius:14px; background:var(--cn-surface); color:var(--cn-text); text-align:left; cursor:pointer; transition:background-color var(--cn-motion-fast),border-color var(--cn-motion-fast),transform var(--cn-motion-fast); }
+.knowledge-category:hover { border-color:color-mix(in srgb,var(--cn-blue) 35%,var(--cn-line)); background:var(--cn-surface-2); }
+.knowledge-category:active { transform:scale(.99); }
+.knowledge-category__icon { display:grid; width:36px; height:36px; place-items:center; border-radius:11px; background:var(--cn-surface-2); color:var(--cn-blue); }
+.knowledge-category__icon .cn-icon { width:20px; height:20px; }
+.knowledge-category__label { min-width:0; font-size:15px; font-weight:580; }
+.knowledge-category__count { color:var(--cn-muted); font-size:14px; font-variant-numeric:tabular-nums; font-weight:550; }
+.knowledge-category__chevron { width:16px; height:16px; color:var(--cn-subtle); }
+.knowledge-category-grid + .empty-state,.knowledge-category-grid + .error-state { width:min(100%,760px); }
 .grouped-list { overflow: hidden; border: 1px solid var(--cn-line); border-radius: var(--cn-radius-lg); background: var(--cn-surface); }
 .list-row { display: grid; min-width: 0; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 12px; padding: 12px 14px; border-bottom: 1px solid var(--cn-line); }
 .list-row:last-child { border-bottom: 0; }
@@ -465,6 +475,7 @@ svg.cn-icon { display: block; width: 20px; height: 20px; min-width: 20px; min-he
 
 /* Tablet and desktop use the same content system with a persistent settings-like rail. */
 @media (min-width: 720px) {
+  .knowledge-category-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .page-root { padding: 104px 28px 48px; }
   .page-heading { margin-bottom: 24px; }
   .screen-and-brief { grid-template-columns: minmax(0,1.35fr) minmax(280px,.9fr); gap: 18px; align-items: start; }

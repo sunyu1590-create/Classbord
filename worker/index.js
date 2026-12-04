@@ -5708,8 +5708,10 @@ async function routeApi(request, env, url) {
       if (record.status !== 'pending' && record.status !== 'conflict') error(409, '该知识点已发布，无法修改。');
       const body = await readJson(request);
       const value = validateEntry(body, true);
-      const subjectId = await ensureSubject(db, activeClassId, normalizeKnowledgeId(body.subject_id, '学科'));
-      const tagIds = normalizeTagIds(body.tag_ids) ?? [];
+      const subjectId = body.subject_id === undefined
+        ? String(record.subject_id || '')
+        : await ensureSubject(db, activeClassId, normalizeKnowledgeId(body.subject_id, '学科'));
+      const tagIds = normalizeTagIds(body.tag_ids) ?? storedTagIds(record.tag_ids_json);
       await validateTagIds(db, activeClassId, tagIds);
       if (typeof body.publish_at !== 'string' || !Number.isFinite(Date.parse(body.publish_at)) ||
         new Date(body.publish_at).toISOString() !== body.publish_at || body.publish_at <= timestamp()) error(400, '请选择未来的发布时间。');
@@ -5775,6 +5777,20 @@ async function routeApi(request, env, url) {
       all(db, 'SELECT id,name,color,created_at,updated_at FROM knowledge_tags WHERE class_id=? ORDER BY lower(name),id', activeClassId)
     ]);
     return json({ subjects, tags });
+  }
+  if (path === '/api/admin/knowledge/counts' && method === 'GET') {
+    const [published, drafts, scheduled, trash] = await Promise.all([
+      first(db, "SELECT COUNT(*) AS count FROM knowledge_entries WHERE class_id=? AND status='published'", activeClassId),
+      first(db, 'SELECT COUNT(*) AS count FROM knowledge_drafts WHERE class_id=?', activeClassId),
+      first(db, "SELECT COUNT(*) AS count FROM scheduled_entries WHERE class_id=? AND status IN ('pending','conflict')", activeClassId),
+      first(db, "SELECT COUNT(*) AS count FROM knowledge_entries WHERE class_id=? AND status='trash'", activeClassId)
+    ]);
+    return json({
+      published: Number(published?.count || 0),
+      drafts: Number(drafts?.count || 0),
+      scheduled: Number(scheduled?.count || 0),
+      trash: Number(trash?.count || 0)
+    }, 200, '知识库分类数量已读取。', { 'Cache-Control': 'no-store' });
   }
   if (path === '/api/admin/knowledge/batch' && method === 'POST') {
     const body = await readJson(request);
@@ -6122,8 +6138,11 @@ async function routeApi(request, env, url) {
     if (method === 'PUT') {
       const body = await readJson(request);
       const value = validateEntry({ date, title: body.title ?? '', content: body.content ?? '' });
-      const subjectId = await ensureSubject(db, activeClassId, normalizeKnowledgeId(body.subject_id, '学科'));
-      const tagIds = normalizeTagIds(body.tag_ids) ?? [];
+      const existingDraft = await first(db, 'SELECT subject_id,tag_ids_json FROM knowledge_drafts WHERE class_id=? AND date=?', activeClassId, date);
+      const subjectId = body.subject_id === undefined
+        ? String(existingDraft?.subject_id || '')
+        : await ensureSubject(db, activeClassId, normalizeKnowledgeId(body.subject_id, '学科'));
+      const tagIds = normalizeTagIds(body.tag_ids) ?? storedTagIds(existingDraft?.tag_ids_json);
       await validateTagIds(db, activeClassId, tagIds);
       const updated = timestamp();
       await run(db, `INSERT INTO knowledge_drafts(date,title,content,updated_at,subject_id,tag_ids_json) VALUES(?,?,?,?,?,?)

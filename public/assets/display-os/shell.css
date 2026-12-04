@@ -203,6 +203,17 @@ body[data-embedded="true"] .dos-primary-surface{inset:0;overflow:auto;padding:12
 
 /* Phase 2 reader: one content source with three terminal-local layouts. */
 .dos-reader-workspace{width:min(1280px,100%);max-height:100%;min-height:0;display:flex;flex-direction:column;gap:14px;overflow:auto}
+.dos-reader-workspace--full,.dos-reader-workspace--editorial{position:relative;width:100%;max-width:none;height:100%;max-height:none;min-height:0;gap:0;padding:0;overflow:auto;overscroll-behavior:contain}
+.dos-reader-controls{position:sticky;z-index:12;top:0;align-self:flex-end;display:grid;justify-items:end;gap:8px;width:100%;padding:0 2px;margin-bottom:0;pointer-events:none}
+.dos-reader-controls>.dos-icon-button,.dos-reader-tools-panel{pointer-events:auto}
+.dos-reader-controls>.dos-icon-button{border:1px solid var(--line);background:var(--surface);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);box-shadow:0 4px 16px rgba(0,0,0,.1)}
+.dos-reader-tools-panel{display:grid;gap:9px;width:min(380px,calc(100vw - 32px));padding:11px;border:1px solid var(--line);border-radius:18px;background:var(--surface);-webkit-backdrop-filter:blur(var(--glass-blur));backdrop-filter:blur(var(--glass-blur));box-shadow:var(--shadow);animation:dos-enter 160ms cubic-bezier(.22,1,.36,1) both}
+.dos-reader-tools-panel>.dos-action{justify-content:center}
+.dos-reader-sidebar-tools{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:44px}
+.dos-reader-sidebar-tools>strong{font-size:14px;font-weight:600}
+.dos-reader-sidebar-tools .dos-action{min-height:38px;padding:7px 10px;font-size:12px}
+.dos-reader-workspace--empty{align-items:center;justify-content:center}
+.dos-reader-workspace--empty .dos-surface{width:min(560px,100%)}
 .dos-reader-toolbar{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px}
 .dos-reader-toolbar .dos-app-heading{margin:0;grid-column:1/-1}
 .dos-reader-back{justify-self:start}
@@ -227,7 +238,8 @@ body[data-theme="dark"] .dos-reader-search>span:first-child img{filter:invert(1)
 .dos-reader-sidebar .dos-app-heading{margin:0}
 .dos-reader-sidebar .dos-reader-history{flex:1;min-height:0}
 .dos-reader-main{min-width:0;min-height:0;overflow:auto;padding:0 clamp(4px,2vw,20px)}
-.dos-reader-page{width:min(100%,1100px);margin:0 auto;padding:8px 0 22px;overflow-wrap:anywhere;animation:dos-enter 200ms cubic-bezier(.22,1,.36,1) both}
+.dos-reader-page{width:min(100%,1500px);margin:0 auto;padding:8px 0 22px;overflow-wrap:anywhere;animation:dos-enter 200ms cubic-bezier(.22,1,.36,1) both}
+.dos-reader-workspace--full>.dos-reader-page,.dos-reader-workspace--editorial>.dos-reader-page{width:100%;max-width:none;min-height:calc(100% - 52px);padding:0 clamp(12px,2.4vw,42px) clamp(18px,3vh,36px)}
 .dos-reader-meta{display:flex;align-items:center;flex-wrap:wrap;gap:9px 14px;margin:4px 0 16px;color:var(--muted);font-size:13px}
 .dos-reader-page h1{margin:0 0 20px;font-size:clamp(28px,var(--content-title),64px);font-weight:600;line-height:1.2;letter-spacing:-.035em;overflow-wrap:anywhere}
 .dos-reader-content{color:var(--text);font-size:clamp(20px,var(--content-body),48px);line-height:1.55;white-space:normal}
@@ -249,7 +261,7 @@ body[data-theme="dark"] .dos-reader-search>span:first-child img{filter:invert(1)
 .dos-reader-content a{color:var(--accent)}
 .dos-reader-content .math-block{max-width:100%;overflow:auto;padding:8px 0}
 .dos-reader-content .katex-display{max-width:100%;overflow:auto;margin:.5em 0}
-@media(max-width:700px){.dos-reader-workspace--dual{display:flex;gap:10px;overflow:auto}.dos-reader-sidebar{max-height:36%;flex:0 0 auto}.dos-reader-main{flex:1;overflow:auto}.dos-reader-toolbar{grid-template-columns:minmax(0,1fr);gap:9px}.dos-reader-layouts{width:max-content;max-width:100%;overflow:auto}.dos-reader-page h1{font-size:clamp(27px,8vw,44px)}.dos-reader-content{font-size:clamp(18px,5vw,28px)}.dos-reader-entry{padding:12px 14px}}
+@media(max-width:700px){.dos-reader-workspace--dual{display:flex;gap:10px;overflow:auto}.dos-reader-sidebar{max-height:36%;flex:0 0 auto}.dos-reader-main{flex:1;overflow:auto}.dos-reader-toolbar{grid-template-columns:minmax(0,1fr);gap:9px}.dos-reader-layouts{width:max-content;max-width:100%;overflow:auto}.dos-reader-page h1{font-size:clamp(27px,8vw,44px)}.dos-reader-content{font-size:clamp(18px,5vw,28px)}.dos-reader-entry{padding:12px 14px}.dos-reader-workspace--full,.dos-reader-workspace--editorial{width:100%;padding:0}.dos-reader-workspace--full>.dos-reader-page,.dos-reader-workspace--editorial>.dos-reader-page{padding:0 4px 16px}.dos-reader-controls{padding-right:0}.dos-reader-tools-panel{width:min(360px,calc(100vw - 24px))}}
 
 /* Phase 2 whiteboard: independent controls, page history, and session-local canvas. */
 .dos-board[data-background="white"]{background:#fff}

@@ -69,6 +69,8 @@ let renderedInformationSignature = '';
 let activeApp = 'home';
 let selectedEntryId = null;
 let knowledgeQuery = '';
+let knowledgeToolsOpen = false;
+let knowledgeHistoryOpen = false;
 let selectedMediaIndex = 0;
 let mediaPlayback = { mediaId:'', error:'', endedAt:0, lastUpdateAt:0 };
 let intervalId = 0;
@@ -541,6 +543,20 @@ function currentReadingLayout() {
   const preferred = (() => { try { return localStorage.getItem(`classnote.display-os.reading-layout.${terminalId}`); } catch { return ''; } })();
   return ['full','dual','editorial'].includes(preferred) ? preferred : (['full','dual','editorial'].includes(config().reading_layout) ? config().reading_layout : 'full');
 }
+function defaultKnowledgeEntry() {
+  const controlledId = String(currentState?.control?.entry_id || '');
+  if (controlledId) {
+    const controlled = entries.find(entry => String(entry.id) === controlledId);
+    if (controlled) return controlled;
+  }
+  const savedId = (() => { try { return localStorage.getItem(knowledgeSelectionKey()) || ''; } catch { return ''; } })();
+  if (savedId) {
+    const saved = entries.find(entry => String(entry.id) === savedId);
+    if (saved) return saved;
+  }
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone:'Asia/Shanghai' }).format(new Date());
+  return entries.find(entry => String(entry.date || '').slice(0,10) === today) || entries[0] || null;
+}
 function matchingKnowledgeEntries() {
   const query = knowledgeQuery.trim().toLocaleLowerCase();
   if (!query) return entries;
@@ -555,28 +571,39 @@ function renderKnowledgeBody(entry, layout) {
     ? window.createClassNoteMarkdown().render(String(entry.content || ''))
     : `<p>${escapeHtml(entry.content || '').replace(/\n/g,'<br>')}</p>`;
   const index = entries.findIndex(item => String(item.id) === String(entry.id));
-  return `<article class="dos-reader-page dos-reader-page--${layout}" data-entry-id="${escapeHtml(entry.id)}"><header class="dos-reader-meta"><span>${escapeHtml(entry.subject || '知识点')}</span><time>${escapeHtml(dateString(entry.date))}</time><span>${Math.max(index,0)+1} / ${entries.length}</span></header><h1>${escapeHtml(entry.title || '未命名知识点')}</h1><div class="dos-reader-content markdown-body">${html}</div><nav class="dos-article-nav" aria-label="知识点翻页"><button class="dos-action" data-action="entry-prev" ${entries.length<2?'disabled':''}>上一条</button><button class="dos-action" data-action="entry-next" ${entries.length<2?'disabled':''}>下一条</button></nav></article>`;
+  const subject=typeof entry.subject==='string'?entry.subject:entry.subject?.name||'';
+  return `<article class="dos-reader-page dos-reader-page--${layout}" data-entry-id="${escapeHtml(entry.id)}"><header class="dos-reader-meta">${subject?`<span>${escapeHtml(subject)}</span>`:''}<time>${escapeHtml(dateString(entry.date))}</time><span>${Math.max(index,0)+1} / ${entries.length}</span></header><h1>${escapeHtml(entry.title || '未命名知识点')}</h1><div class="dos-reader-content markdown-body">${html}</div><nav class="dos-article-nav" aria-label="知识点翻页"><button class="dos-action" data-action="entry-prev" ${entries.length<2?'disabled':''}>上一条</button><button class="dos-action" data-action="entry-next" ${entries.length<2?'disabled':''}>下一条</button></nav></article>`;
 }
 function renderKnowledge() {
-  const selected = entries.find(entry => String(entry.id) === String(selectedEntryId));
+  let selected = entries.find(entry => String(entry.id) === String(selectedEntryId));
+  if (!selected && !knowledgeHistoryOpen && entries.length) {
+    selected = defaultKnowledgeEntry();
+    selectedEntryId = selected ? String(selected.id) : null;
+    saveKnowledgeSelection(selectedEntryId);
+  }
   const layout = currentReadingLayout();
   const list = renderKnowledgeList(matchingKnowledgeEntries(), selected?.id);
   const layoutControl = `<div class="dos-reader-layouts" role="group" aria-label="阅读布局">${[['full','全幅'],['dual','双栏'],['editorial','编辑式']].map(([id,label])=>`<button data-reading-layout="${id}" aria-pressed="${layout===id}">${label}</button>`).join('')}</div>`;
   const search = `<label class="dos-reader-search"><span>${icon('search')}</span><input data-knowledge-search type="search" value="${escapeHtml(knowledgeQuery)}" placeholder="搜索标题、正文或日期" aria-label="搜索知识记录"><span class="dos-reader-count">${matchingKnowledgeEntries().length} 条</span></label>`;
-  const back = selected && layout !== 'dual' ? `<button class="dos-action dos-reader-back" data-action="knowledge-list">${icon('arrow-left')} 全部知识点</button>` : '';
-  if (selected && layout === 'dual') {
-    primarySurface.innerHTML = `<section class="dos-app-view dos-reader-workspace dos-reader-workspace--dual" data-reading-layout="dual"><aside class="dos-reader-sidebar">${makeHeader('知识展示',`${entries.length} 条正式记录`)}${search}${layoutControl}${list}</aside><main class="dos-reader-main">${renderKnowledgeBody(selected,layout)}</main></section>`;
+  if (!entries.length) {
+    primarySurface.innerHTML = `<section class="dos-app-view dos-reader-workspace dos-reader-workspace--empty"><div class="dos-surface dos-empty">当前班级还没有正式知识记录。</div></section>`;
+    finishPrimaryRender();
+    return;
+  }
+  if (selected && layout === 'dual' && !knowledgeHistoryOpen) {
+    primarySurface.innerHTML = `<section class="dos-app-view dos-reader-workspace dos-reader-workspace--dual" data-reading-layout="dual"><aside class="dos-reader-sidebar"><div class="dos-reader-sidebar-tools"><strong>历史记录</strong><button class="dos-action" data-action="knowledge-list">关闭历史</button></div>${search}${layoutControl}${list}</aside><main class="dos-reader-main">${renderKnowledgeBody(selected,layout)}</main></section>`;
     finishPrimaryRender();
     restoreKnowledgePosition(selected);
     return;
   }
-  if (selected) {
-    primarySurface.innerHTML = `<section class="dos-app-view dos-reader-workspace dos-reader-workspace--${layout}" data-reading-layout="${layout}"><div class="dos-reader-toolbar">${back}${search}${layoutControl}</div>${renderKnowledgeBody(selected,layout)}</section>`;
+  if (selected && !knowledgeHistoryOpen) {
+    const tools = knowledgeToolsOpen ? `<div class="dos-reader-tools-panel"><button class="dos-action" data-action="knowledge-history">浏览历史记录 · ${entries.length}</button>${search}${layoutControl}</div>` : '';
+    primarySurface.innerHTML = `<section class="dos-app-view dos-reader-workspace dos-reader-workspace--${layout}" data-reading-layout="${layout}"><div class="dos-reader-controls"><button class="dos-icon-button" data-action="knowledge-tools" aria-label="知识展示工具" aria-expanded="${knowledgeToolsOpen}">${icon('ellipsis')}</button>${tools}</div>${renderKnowledgeBody(selected,layout)}</section>`;
     finishPrimaryRender();
     restoreKnowledgePosition(selected);
     return;
   }
-  primarySurface.innerHTML = `<section class="dos-app-view dos-reader-workspace dos-reader-workspace--list" data-reading-layout="${layout}"><div class="dos-reader-toolbar">${makeHeader('知识展示',`${entries.length} 条正式记录`)}${search}${layoutControl}</div>${list}</section>`;
+  primarySurface.innerHTML = `<section class="dos-app-view dos-reader-workspace dos-reader-workspace--list" data-reading-layout="${layout}"><div class="dos-reader-toolbar"><button class="dos-action dos-reader-back" data-action="knowledge-list">${icon('arrow-left')} 返回内容</button>${search}${layoutControl}</div>${list}</section>`;
   finishPrimaryRender();
 }
 function knowledgeSelectionKey(){return `classnote.display-os.reading-entry.${terminalId}`;}
@@ -587,7 +614,7 @@ function restoreKnowledgePosition(entry){
   try{const saved=JSON.parse(localStorage.getItem(knowledgePositionKey(entry))||'null');if(!saved||saved.version!==String(entry.updated_at||entry.created_at||''))return;requestAnimationFrame(()=>{if(node.isConnected)node.scrollTop=Math.max(0,Number(saved.top)||0);});}catch{}
 }
 function persistKnowledgePosition(){
-  if(activeApp!=='knowledge'||!selectedEntryId)return;
+  if(activeApp!=='knowledge'||!selectedEntryId||knowledgeHistoryOpen)return;
   const entry=entries.find(item=>String(item.id)===String(selectedEntryId));
   const node=currentReadingLayout()==='dual'?$('.dos-reader-main'):$('.dos-reader-workspace');
   if(!entry||!node)return;
@@ -1612,7 +1639,8 @@ async function openApp(id) {
   if(id==='knowledge'||id==='information') await loadKnowledge({force:true});
   if(revision!==appOpenRevision)return;
   if(id==='knowledge'){
-    try{const saved=localStorage.getItem(knowledgeSelectionKey())||'';selectedEntryId=entries.some(entry=>String(entry.id)===saved)?saved:null;}catch{}
+    const initial=defaultKnowledgeEntry();selectedEntryId=initial?String(initial.id):null;knowledgeHistoryOpen=false;knowledgeToolsOpen=false;
+    if(selectedEntryId)saveKnowledgeSelection(selectedEntryId);
   }
   if(['information','courses','announcements','timer','media'].includes(id)) await refreshState({quiet:true});
   if(revision!==appOpenRevision)return;
@@ -1696,7 +1724,7 @@ workspace.addEventListener('click',event=>{
   if(activeApp==='scenes'&&handleScenesClick(event))return;
   const readingLayout=event.target.closest('button[data-reading-layout]')?.dataset.readingLayout;
   if(readingLayout&&['full','dual','editorial'].includes(readingLayout)){try{localStorage.setItem(`classnote.display-os.reading-layout.${terminalId}`,readingLayout);}catch{}renderKnowledge();return;}
-  const entry=event.target.closest('button[data-entry-id]');if(entry){selectedEntryId=entry.dataset.entryId;saveKnowledgeSelection(selectedEntryId);renderKnowledge();return;}
+  const entry=event.target.closest('button[data-entry-id]');if(entry){selectedEntryId=entry.dataset.entryId;knowledgeHistoryOpen=false;knowledgeToolsOpen=false;saveKnowledgeSelection(selectedEntryId);renderKnowledge();return;}
   const penType=event.target.closest('[data-board-pen-type]')?.dataset.boardPenType;
   if(penType&&boardContext){const prefs=readBoardPreferences();prefs.penType=penType;boardContext.penType=penType;boardContext.tool='pen';saveBoardPreferences();closeBoardPanels();syncBoardToolbar();return;}
   const shapeType=event.target.closest('button[data-board-shape]')?.dataset.boardShape;
@@ -1707,7 +1735,9 @@ workspace.addEventListener('click',event=>{
   if(background&&BOARD_BACKGROUNDS.includes(background)&&boardContext){boardContext.page.background=background;const prefs=readBoardPreferences();prefs.background=background;if(background==='dark'&&['#202124','#1c1c1e','#000000'].includes(prefs.color.toLowerCase()))prefs.color='#ffffff';if(background!=='dark'&&prefs.color.toLowerCase()==='#ffffff')prefs.color='#202124';boardContext.color=prefs.color;saveBoardPreferences();$('#dos-board').dataset.background=background;$('#dos-board-toolbar [data-action="board-pen"] i')?.style.setProperty('--swatch',prefs.color);$('#dos-board-settings-panel').querySelectorAll('[data-board-color]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.boardColor.toLowerCase()===prefs.color.toLowerCase())));$('#dos-board-settings-panel').querySelectorAll('[data-board-background]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.boardBackground===background)));return;}
   const actionControl=event.target.closest('[data-action]');const action=actionControl?.dataset.action;if(!action)return;
   if(action==='home'){void closeToHome();return;}if(action==='launcher'){if(!embeddedApp)openWindowManager();return;}
-  if(action==='knowledge-list'){selectedEntryId=null;saveKnowledgeSelection('');renderKnowledge();return;}
+  if(action==='knowledge-tools'){knowledgeToolsOpen=!knowledgeToolsOpen;renderKnowledge();return;}
+  if(action==='knowledge-history'){knowledgeHistoryOpen=true;knowledgeToolsOpen=false;renderKnowledge();return;}
+  if(action==='knowledge-list'){knowledgeHistoryOpen=false;knowledgeToolsOpen=false;if(currentReadingLayout()==='dual'){try{localStorage.setItem(`classnote.display-os.reading-layout.${terminalId}`,'full');}catch{}}renderKnowledge();return;}
   if(action==='entry-prev'||action==='entry-next'){stepKnowledgeEntry(action==='entry-next'?1:-1);return;}
   if(action==='media-prev'||action==='media-next'){const items=currentState?.media_queue||[];selectedMediaIndex=(selectedMediaIndex+(action==='media-next'?1:-1)+items.length)%items.length;mediaPlayback={mediaId:'',error:'',endedAt:0,lastUpdateAt:0};renderMedia();return;}
   if(action==='media-retry'){const video=$('video[data-dos-media]',primarySurface);mediaPlayback.error='';selectorMediaRetry(video);return;}
