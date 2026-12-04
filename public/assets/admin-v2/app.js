@@ -559,6 +559,14 @@ function bindGlobalEvents() {
       void saveDisplayPatch({theme:data.get('theme'),display_transition_effect:data.get('display_transition_effect'),display_motion_profile:data.get('display_motion_profile'),display_transition_duration:Number(data.get('display_transition_duration')),title_size:Number(data.get('title_size')),body_size:Number(data.get('body_size')),page_interval:data.has('page_interval')?Number(data.get('page_interval')):Number(current.page_interval)||12,show_clock:data.has('show_clock'),auto_page_turn:data.has('auto_page_turn')});
       return;
     }
+    if(formId==='display-os-config-form'){
+      event.preventDefault();
+      if(!form.reportValidity())return;
+      const data=new FormData(form),current=state.data.get('display-os-config')||{};
+      const settings={theme:data.get('theme'),topbar_style:data.get('topbar_style'),dock_position:data.get('dock_position'),startup_app:data.get('startup_app'),title_size:Number(data.get('title_size')),body_size:Number(data.get('body_size')),show_clock:data.has('show_clock'),show_class:data.has('show_class'),dock_auto_hide:data.has('dock_auto_hide')};
+      void api('/api/admin/display-os/config',{method:'PUT',body:{settings,base_revision:Number(current.revision||0)}}).then(result=>{state.data.set('display-os-config',result);toast(result.scope==='terminal'?'Display OS 设置已保存；等待该终端应用。':'Display OS 班级默认设置已保存。');return renderCurrent({preserveScroll:true});}).catch(error=>toast(error.message,'error',5000));
+      return;
+    }
     if(formId==='clock-settings-form'){event.preventDefault();void persistClockEditor().catch(error=>toast(error.message,'error',5000));return;}
     if(formId==='timer-form'){event.preventDefault();const data=new FormData(form),seconds=Math.max(30,Number(data.get('duration_minutes')||45)*60);void api('/api/admin/display/timer',{method:'POST',body:{action:'start',timer_type:data.get('timer_type'),display_mode:data.get('timer_display_mode'),title:data.get('timer_title')||'',duration_seconds:seconds}}).then(result=>{toast(result.command?'计时命令已提交，等待目标终端回执。':'计时配置已保存到班级默认设置。','info');return renderCurrent({preserveScroll:true});}).catch(error=>toast(error.message,'error'));return;}
   });
@@ -1034,6 +1042,20 @@ async function handleAction(action, target) {
     case 'refresh-display': await renderCurrent({preserveScroll:true}); break;
     case 'set-mode': await saveDisplayPatch({mode:target.dataset.value},'展示模式已保存；等待目标终端确认。'); break;
     case 'set-display-style': await saveDisplayPatch({display_style:target.dataset.value},'大屏视觉风格已保存；等待目标终端确认。'); break;
+    case 'set-display-system': {
+      if(!state.targetId){toast('请先选择要切换系统的终端。','error');break;}
+      const desired=target.dataset.value;
+      try{
+        const current=await api('/api/admin/display-os/system');
+        if(current.active_system===desired&&current.desired_system===desired){toast(`${desired==='display-os'?'Display OS':'Classic OS'} 已在该终端运行。`);break;}
+        const online=current.online===true;
+        if(!await confirmAction(online?'切换大屏运行系统':'保存离线系统切换',`${current.active_system==='display-os'?'Display OS':'Classic OS'} → ${desired==='display-os'?'Display OS':'Classic OS'}。${online?'终端会在完成初始化后回报实际运行状态。':'终端当前离线；请求会保留到下次连接。'}`,'继续'))break;
+        const result=await api('/api/admin/display-os/system',{method:'PUT',body:{system_id:desired,base_revision:Number(current.system_revision||0)}});
+        toast(result.status==='offline-pending'?'终端离线，切换待其重连后执行。':'切换请求已发送，等待终端确认。','info',5000);
+        await renderCurrent({preserveScroll:true});
+      }catch(error){toast(error.message,'error',5000);}
+      break;
+    }
     case 'batch-display-style': batchDisplayStyle(target.dataset.value); break;
     case 'switch-class': {
       const row=state.classes.find(x=>x.class_id===id);if(!row)return;

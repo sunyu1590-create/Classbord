@@ -45,6 +45,8 @@
   let settings = { ...defaults };
   let stateRevision = -1;
   let controlRevision = -1;
+  let displaySystemRevision = 0;
+  let forceClassicRecovery = new URLSearchParams(location.search).get('recover') === 'classic';
   let source = 'history';
   let entries = [];
   let allEntries = [];
@@ -2411,6 +2413,8 @@
     const activeTool=document.body.dataset.displayMode==='whiteboard'?'whiteboard':annotationModeActive?'annotation':$('#display-spotlight-layer')&&!$('#display-spotlight-layer').hidden?'spotlight':$('#display-magnifier')&&!$('#display-magnifier').hidden?'magnifier':document.body.classList.contains('tools-open')?$('#classroom-tools-panel')?.dataset.view||'tools':'display';
     return {
       terminal_id: terminalId, terminal_token: terminalToken, kind: 'screen', terminal_name: 'ClassNote 教室大屏',
+      system_id: 'classic', system_revision: displaySystemRevision,
+      system_error: forceClassicRecovery ? 'Local Classic OS recovery requested after Display OS startup failure.' : '',
       entry_id: selectedId, page: selectedPage, mode: document.body.dataset.displayMode || 'standard',
       interaction_state: {
         active_tool: activeTool, whiteboard_active: document.body.dataset.displayMode==='whiteboard', annotation_active: annotationModeActive,
@@ -2494,6 +2498,17 @@
     try {
       const remote = await getJSON(`/api/display/state?whiteboard_revision=${encodeURIComponent(remoteWhiteboardRevision)}`);
       displayStateLoadFailed=false;hasLoadedDisplayState=true;
+      if (terminalKind !== 'preview') {
+        const desiredSystem = remote.display_system?.desired_system === 'display-os' ? 'display-os' : 'classic';
+        displaySystemRevision = Math.max(0, Number(remote.display_system?.system_revision) || 0);
+        if (desiredSystem !== 'classic' && !forceClassicRecovery) { location.replace('/display-os.html'); return; }
+        if (forceClassicRecovery && desiredSystem === 'classic' && remote.display_system?.active_system === 'classic') {
+          forceClassicRecovery = false;
+          const recoveryUrl = new URL(location.href); recoveryUrl.searchParams.delete('recover');
+          history.replaceState(history.state, '', recoveryUrl);
+        }
+        sendHeartbeat();
+      }
       courses = Array.isArray(remote.courses) ? remote.courses : [];
       weekCourses = Array.isArray(remote.week_courses) ? remote.week_courses : [];
       tasks = Array.isArray(remote.tasks) ? remote.tasks : [];

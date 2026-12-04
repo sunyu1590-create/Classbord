@@ -8,6 +8,11 @@ const SESSION_COOKIE = 'classnote.sid';
 const SESSION_TTL = 14 * 24 * 60 * 60;
 const backupOperations = new Map();
 const encoder = new TextEncoder();
+const DISPLAY_OS_DEFAULT_CONFIG = Object.freeze({
+  schema_version: 1, theme: 'light', topbar_style: 'minimal', dock_position: 'bottom', dock_auto_hide: false,
+  show_clock: true, show_class: true, startup_app: 'home', reading_layout: 'full', title_size: 64, body_size: 38
+});
+const DISPLAY_OS_APPS = new Set(['home','knowledge','information','courses','clock','whiteboard','media','timer','announcements']);
 const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
   mode: 'standard', theme: 'dark', display_style: 'classic', display_transition_effect: 'fade', display_transition_duration: .36, display_motion_profile: 'adaptive', title_size: 58, body_size: 30, line_height: 1.7,
   library_visible: true, library_width: 23, show_brand: true, show_clock: true,
@@ -987,6 +992,53 @@ function validateDisplaySettings(input, current = DEFAULT_DISPLAY_SETTINGS) {
     next.desktop_clock_custom_font_id = input.desktop_clock_custom_font_id;
   }
   return next;
+}
+
+function validateDisplayOSConfig(input, current = DISPLAY_OS_DEFAULT_CONFIG) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) error(400, 'Display OS 配置格式无效。');
+  const next = { ...DISPLAY_OS_DEFAULT_CONFIG, ...current };
+  const enums = {
+    theme: ['light','dark'], topbar_style: ['minimal','pill','separated'], dock_position: ['bottom','left'],
+    startup_app: [...DISPLAY_OS_APPS], reading_layout: ['full','dual','editorial']
+  };
+  for (const [key, choices] of Object.entries(enums)) {
+    if (input[key] === undefined) continue;
+    if (!choices.includes(input[key])) error(400, `Display OS 配置 ${key} 无效。`);
+    next[key] = input[key];
+  }
+  for (const key of ['dock_auto_hide','show_clock','show_class']) {
+    if (input[key] === undefined) continue;
+    if (typeof input[key] !== 'boolean') error(400, `Display OS 配置 ${key} 必须为布尔值。`);
+    next[key] = input[key];
+  }
+  for (const [key, min, max] of [['title_size',32,96],['body_size',22,64]]) {
+    if (input[key] === undefined) continue;
+    const value = Number(input[key]);
+    if (!Number.isInteger(value) || value < min || value > max) error(400, `Display OS 配置 ${key} 超出范围。`);
+    next[key] = value;
+  }
+  next.schema_version = 1;
+  return next;
+}
+
+async function readDisplayOSConfig(db, terminalId = null) {
+  if (terminalId) {
+    const device = await first(db, 'SELECT scope_key,schema_version,revision,config_json,updated_at FROM display_os_configs WHERE scope_key=?', terminalId);
+    if (device) return { settings: validateDisplayOSConfig(parseStoredJson(device.config_json, {})), schema_version: Number(device.schema_version || 1), revision: Number(device.revision || 1), updated_at: device.updated_at || null, scope: 'terminal' };
+  }
+  const shared = await first(db, "SELECT scope_key,schema_version,revision,config_json,updated_at FROM display_os_configs WHERE scope_key='default'");
+  if (!shared) return { settings: { ...DISPLAY_OS_DEFAULT_CONFIG }, schema_version: 1, revision: 0, updated_at: null, scope: 'default' };
+  return { settings: validateDisplayOSConfig(parseStoredJson(shared.config_json, {})), schema_version: Number(shared.schema_version || 1), revision: Number(shared.revision || 1), updated_at: shared.updated_at || null, scope: 'default' };
+}
+
+async function readDisplayOSSystem(db, terminalId) {
+  const row = terminalId ? await first(db, 'SELECT active_system,desired_system,system_revision,applied_config_revision,last_error,updated_at FROM display_os_systems WHERE terminal_id=?', terminalId) : null;
+  return row ? {
+    active_system: row.active_system === 'display-os' ? 'display-os' : 'classic',
+    desired_system: row.desired_system === 'display-os' ? 'display-os' : 'classic',
+    system_revision: Number(row.system_revision || 0), applied_config_revision: Number(row.applied_config_revision || 0),
+    last_error: String(row.last_error || ''), updated_at: row.updated_at || null
+  } : { active_system: 'classic', desired_system: 'classic', system_revision: 0, applied_config_revision: 0, last_error: '', updated_at: null };
 }
 
 function decodeDisplaySettings(raw) {
@@ -2462,6 +2514,10 @@ async function routeApi(request, env, url) {
       terminalBinding ? first(rootDb, 'SELECT wallpaper_id,settings_json,updated_at FROM device_wallpaper_overrides WHERE terminal_id=? AND class_id=?', displayTerminalId, wallpaperClassId) : Promise.resolve(null),
       first(rootDb, 'SELECT class_id,name FROM classes WHERE class_id=?', wallpaperClassId)
     ]);
+    const [displayOsConfig, displaySystem] = await Promise.all([
+      readDisplayOSConfig(db, displayTerminalId),
+      readDisplayOSSystem(db, displayTerminalId)
+    ]);
     let mediaQueue = displayTerminalId ? await all(db, `SELECT q.id,q.media_id,q.position,q.duration_seconds,q.fit,q.start_page,q.start_at_seconds,q.playback_mode,q.pdf_auto_page_seconds,q.video_end_behavior,q.return_mode,a.kind,a.filename,a.content_type,a.bytes
       FROM display_device_media_queue q JOIN media_assets a ON a.id=q.media_id
       WHERE q.terminal_id=? AND a.deleted_at IS NULL ORDER BY q.position`, displayTerminalId) : [];
@@ -2497,6 +2553,8 @@ async function routeApi(request, env, url) {
       is_device_override: Boolean(deviceWallpaper)
     };
     state.local_date = local.date;
+    state.display_os = displayOsConfig;
+    state.display_system = displaySystem;
     return json(state, 200, '大屏状态已同步。', { 'Cache-Control': 'no-store' });
   }
 
@@ -2523,6 +2581,29 @@ async function routeApi(request, env, url) {
     db = classDb(rootDb, displayClassId);
     await settleExpiredCountdown(db, body.terminal_id);
     const state = await readDeviceDisplayState(db, body.terminal_id);
+    let systemState = await readDisplayOSSystem(db, body.terminal_id);
+    const reportedSystem = ['classic','display-os'].includes(body.system_id) ? body.system_id : null;
+    const reportedSystemRevision = Number(body.system_revision);
+    const reportedOsConfigRevision = Number(body.display_os_config_revision);
+    const systemError = typeof body.system_error === 'string' ? body.system_error.trim().slice(0,240) : '';
+    if (reportedSystem && Number.isSafeInteger(reportedSystemRevision) && reportedSystemRevision === systemState.system_revision) {
+      if (systemError && reportedSystem !== systemState.desired_system) {
+        const restoredRevision = systemState.system_revision + 1;
+        await run(db, `INSERT INTO display_os_systems(terminal_id,active_system,desired_system,system_revision,applied_config_revision,last_error,updated_at)
+          VALUES(?,?,?,?,?,?,?) ON CONFLICT(class_id,terminal_id) DO UPDATE SET active_system=excluded.active_system,desired_system=excluded.desired_system,
+          system_revision=excluded.system_revision,last_error=excluded.last_error,updated_at=excluded.updated_at`,
+          body.terminal_id, reportedSystem, reportedSystem, restoredRevision, systemState.applied_config_revision, systemError, timestamp());
+      } else if (reportedSystem === systemState.desired_system) {
+        const config = await readDisplayOSConfig(db, body.terminal_id);
+        const appliedConfigRevision = reportedSystem === 'display-os' && Number.isSafeInteger(reportedOsConfigRevision)
+          ? Math.max(0, Math.min(config.revision, reportedOsConfigRevision)) : systemState.applied_config_revision;
+        await run(db, `INSERT INTO display_os_systems(terminal_id,active_system,desired_system,system_revision,applied_config_revision,last_error,updated_at)
+          VALUES(?,?,?,?,?,'',?) ON CONFLICT(class_id,terminal_id) DO UPDATE SET active_system=excluded.active_system,
+          desired_system=excluded.desired_system,applied_config_revision=excluded.applied_config_revision,last_error='',updated_at=excluded.updated_at`,
+          body.terminal_id, reportedSystem, systemState.desired_system, systemState.system_revision, appliedConfigRevision, timestamp());
+      }
+      systemState = await readDisplayOSSystem(db, body.terminal_id);
+    }
     const modes = ['standard', 'immersive', 'desktop_clock', 'countdown', 'information', 'media', 'whiteboard'];
     const mode = modes.includes(body.mode) ? body.mode : state.settings.mode;
     const now = timestamp();
@@ -2594,7 +2675,9 @@ async function routeApi(request, env, url) {
       now, now, body.terminal_id, appliedConfigRevision, appliedControlRevision);
     return json({ registered: true, terminal_id: body.terminal_id, last_seen: now, server_time: now,
       config_revision: state.config_revision, control_revision: state.control.revision,
-      applied_config_revision: appliedConfigRevision, applied_control_revision: appliedControlRevision },
+      applied_config_revision: appliedConfigRevision, applied_control_revision: appliedControlRevision,
+      active_system: systemState.active_system, desired_system: systemState.desired_system, system_revision: systemState.system_revision,
+      display_os_config_revision: systemState.applied_config_revision, system_error: systemState.last_error },
     200, '大屏状态已上报。', { 'Cache-Control': 'no-store' });
   }
 
@@ -2920,6 +3003,75 @@ async function routeApi(request, env, url) {
   // Remote operations are always explicitly scoped to the selected terminal.
   // No target means save class defaults without creating a device command.
   const getDisplayTargetId = async () => selectedDisplayTargetId(request, rootDb, requestedClassId);
+
+  if (path === '/api/admin/display-os/config' && method === 'GET') {
+    const targetTerminalId = await getDisplayTargetId();
+    return json({ ...(await readDisplayOSConfig(db, targetTerminalId)), target_terminal_id: targetTerminalId }, 200, 'Display OS 配置已读取。', { 'Cache-Control': 'no-store' });
+  }
+  if (path === '/api/admin/display-os/config' && method === 'PUT') {
+    const targetTerminalId = await getDisplayTargetId();
+    const body = await readJson(request);
+    const scopeKey = targetTerminalId || 'default';
+    const previous = await readDisplayOSConfig(db, targetTerminalId);
+    const baseRevision = body.base_revision == null ? previous.revision : Number(body.base_revision);
+    if (!Number.isSafeInteger(baseRevision) || baseRevision !== previous.revision) error(409, 'Display OS 配置已在其他页面更新，请重新读取后再保存。', { revision: previous.revision });
+    const settings = validateDisplayOSConfig(body.settings || body, previous.settings);
+    const nextRevision = previous.revision + 1;
+    const now = timestamp();
+    await run(db, `INSERT INTO display_os_configs(scope_key,schema_version,revision,config_json,updated_at) VALUES(?,1,?,?,?)
+      ON CONFLICT(class_id,scope_key) DO UPDATE SET schema_version=1,revision=excluded.revision,config_json=excluded.config_json,updated_at=excluded.updated_at`,
+      scopeKey, nextRevision, JSON.stringify(settings), now);
+    if (targetTerminalId) {
+      const system = await readDisplayOSSystem(db, targetTerminalId);
+      await run(db, `INSERT INTO display_os_systems(terminal_id,active_system,desired_system,system_revision,applied_config_revision,last_error,updated_at)
+        VALUES(?,?,?,?,?,'',?) ON CONFLICT(class_id,terminal_id) DO UPDATE SET updated_at=excluded.updated_at`,
+        targetTerminalId, system.active_system, system.desired_system, system.system_revision, system.applied_config_revision, now);
+    }
+    await logAction(db, 'display-os.config', targetTerminalId, { scope: targetTerminalId ? 'terminal' : 'class', revision: nextRevision });
+    return json({ settings, schema_version: 1, revision: nextRevision, updated_at: now, scope: targetTerminalId ? 'terminal' : 'default', target_terminal_id: targetTerminalId }, 200,
+      targetTerminalId ? 'Display OS 配置已保存；终端确认应用后会更新状态。' : 'Display OS 班级默认配置已保存。');
+  }
+  if (path === '/api/admin/display-os/system' && method === 'GET') {
+    const targetTerminalId = await getDisplayTargetId();
+    if (!targetTerminalId) return json({ target_terminal_id: null, active_system: 'classic', desired_system: 'classic', system_revision: 0, status: 'unselected', last_error: '' }, 200, '请先选择一个终端。');
+    const [system, terminal] = await Promise.all([
+      readDisplayOSSystem(db, targetTerminalId),
+      first(db, 'SELECT last_seen,interaction_state_json FROM display_terminals WHERE terminal_id=? AND terminal_kind=\'screen\'', targetTerminalId)
+    ]);
+    const age = terminal?.last_seen ? Math.max(0, (Date.now() - Date.parse(terminal.last_seen)) / 1000) : Number.POSITIVE_INFINITY;
+    const online = Number.isFinite(age) && age <= 30;
+    const state = system.active_system === system.desired_system ? 'active' : online ? 'switching' : 'offline-pending';
+    return json({ ...system, target_terminal_id: targetTerminalId, online, last_seen: terminal?.last_seen || null, status: state }, 200, '终端运行系统状态已读取。', { 'Cache-Control': 'no-store' });
+  }
+  if (path === '/api/admin/display-os/system' && method === 'PUT') {
+    const targetTerminalId = await getDisplayTargetId();
+    if (!targetTerminalId) error(409, '请先选择要切换系统的终端。');
+    const body = await readJson(request);
+    const desired = body.system_id;
+    if (!['classic','display-os'].includes(desired)) error(400, '目标运行系统无效。');
+    const now = timestamp();
+    const current = await readDisplayOSSystem(db, targetTerminalId);
+    if (body.base_revision !== undefined && Number(body.base_revision) !== current.system_revision) error(409, '终端系统状态已变化，请重新读取后再操作。', { system_revision: current.system_revision });
+    const terminal = await first(db, 'SELECT last_seen,interaction_state_json FROM display_terminals WHERE terminal_id=? AND terminal_kind=\'screen\'', targetTerminalId);
+    const interaction = parseStoredJson(terminal?.interaction_state_json, {});
+    const remoteExpiry = Date.parse(interaction.whiteboard_remote_expires_at || '');
+    const whiteboardBusy = interaction.whiteboard_state === 'LOCAL_ACTIVE' || (interaction.whiteboard_state === 'REMOTE_ACTIVE' && Number.isFinite(remoteExpiry) && remoteExpiry > Date.now());
+    if (desired !== current.active_system && whiteboardBusy) error(409, '白板会话正在使用中，请先安全退出白板后再切换系统。');
+    if (desired === current.desired_system) {
+      const age = terminal?.last_seen ? Math.max(0, (Date.now() - Date.parse(terminal.last_seen)) / 1000) : Number.POSITIVE_INFINITY;
+      return json({ ...current, target_terminal_id: targetTerminalId, online: age <= 30, status: current.active_system === desired ? 'active' : age <= 30 ? 'switching' : 'offline-pending' }, 200, '目标运行系统没有变化。');
+    }
+    const nextRevision = current.system_revision + 1;
+    await run(db, `INSERT INTO display_os_systems(terminal_id,active_system,desired_system,system_revision,applied_config_revision,last_error,updated_at)
+      VALUES(?,?,?,?,?,'',?) ON CONFLICT(class_id,terminal_id) DO UPDATE SET desired_system=excluded.desired_system,
+      system_revision=excluded.system_revision,last_error='',updated_at=excluded.updated_at`,
+      targetTerminalId, current.active_system, desired, nextRevision, current.applied_config_revision, now);
+    await logAction(db, 'display-os.switch.request', targetTerminalId, { from: current.active_system, to: desired, revision: nextRevision });
+    const age = terminal?.last_seen ? Math.max(0, (Date.now() - Date.parse(terminal.last_seen)) / 1000) : Number.POSITIVE_INFINITY;
+    const online = Number.isFinite(age) && age <= 30;
+    return json({ ...current, desired_system: desired, system_revision: nextRevision, target_terminal_id: targetTerminalId, online, status: online ? 'switching' : 'offline-pending', last_error: '' }, 202,
+      online ? '系统切换已发送，等待终端实际确认。' : '终端当前离线；切换请求已保存，重连后再执行。', { 'Cache-Control': 'no-store' });
+  }
 
   const adminClockFontRoute = path.match(/^\/api\/admin\/desktop-clock\/fonts(?:\/([A-Za-z0-9_-]{16,80}))?$/);
   if (adminClockFontRoute) {
@@ -5251,13 +5403,14 @@ function assetPath(pathname) {
   if (pathname === '/') return '/display.html';
   if (pathname === '/admin' || pathname === '/admin/') return '/admin.html';
   if (pathname === '/display' || pathname === '/display/') return '/display.html';
+  if (pathname === '/display-os' || pathname === '/display-os/') return '/display-os.html';
   return pathname;
 }
 
 function serveAsset(request, pathname) {
   const asset = ASSETS[pathname];
   if (!asset) return new Response('Not found', { status: 404, headers: responseHeaders({ 'Content-Type': 'text/plain; charset=utf-8' }) });
-  const previewFramePolicy = pathname === '/display.html' ? {
+  const previewFramePolicy = ['/display.html','/display-os.html'].includes(pathname) ? {
     'X-Frame-Options': 'SAMEORIGIN',
     'Content-Security-Policy': "default-src 'self'; base-uri 'self'; connect-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'self'; img-src 'self' data:; media-src 'self'; object-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'"
   } : {};
