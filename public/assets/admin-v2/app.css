@@ -579,3 +579,15 @@ svg.cn-icon { display: block; width: 20px; height: 20px; min-width: 20px; min-he
 @media (orientation: landscape) and (max-height: 520px) and (max-width: 900px) {
   .whiteboard-drawing-toolbar { bottom: 64px; }
 }
+
+/* Display OS app controls are gated by the capabilities reported by the selected terminal. */
+.display-os-runtime-summary { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; margin:0 0 14px; color:var(--cn-muted); font-size:13px; }
+.display-os-app-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,132px),1fr)); gap:8px; }
+.display-os-app-launch { display:flex; min-width:0; min-height:88px; flex-direction:column; align-items:flex-start; justify-content:center; gap:5px; padding:12px; border:1px solid var(--cn-line); border-radius:14px; background:var(--cn-surface); color:var(--cn-text); text-align:left; cursor:pointer; transition:background-color 160ms ease,border-color 160ms ease,transform 160ms ease,opacity 160ms ease; }
+.display-os-app-launch:hover:not(:disabled) { border-color:color-mix(in srgb,var(--cn-blue) 40%,var(--cn-line)); background:var(--cn-surface-2); }
+.display-os-app-launch:active:not(:disabled) { transform:scale(.985); }
+.display-os-app-launch:disabled { cursor:not-allowed; opacity:.52; }
+.display-os-app-launch > span { display:grid; width:28px; height:28px; place-items:center; color:var(--cn-blue); }
+.display-os-app-launch > strong { overflow:hidden; max-width:100%; font-size:14px; font-weight:600; text-overflow:ellipsis; white-space:nowrap; }
+.display-os-app-launch > small { color:var(--cn-muted); font-size:11px; line-height:1.3; }
+@media (prefers-reduced-motion:reduce) { .display-os-app-launch { transition:none; } }

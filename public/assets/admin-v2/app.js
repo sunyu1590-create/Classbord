@@ -5,6 +5,7 @@ import { renderRoute, rowAction, option, dateToday, statusLabel, weekdays, error
 import { openModal, closeModal, confirmAction, toast } from './components.js';
 import { installControlKit, enhanceControls, openColorPicker } from './control-kit.js';
 
+const displayOSRunStatusLabel = value => ({ pending:'等待终端确认', received:'终端已接收', applied:'终端已执行', failed:'执行失败', skipped:'已跳过', expired:'已超时', cancelled:'已取消' }[String(value||'').toLowerCase()] || '状态未知');
 const primaryRouteNames = new Set(['overview','knowledge','display','features']);
 let renderEpoch = 0;
 let navigationListenerInstalled = false;
@@ -1006,6 +1007,31 @@ function scheduleEditorEntry() {
   },'安排发布');
 }
 
+async function monitorDisplayOSAppExecution(executionId, terminalId, classId, appName) {
+  for(let attempt=0;attempt<6;attempt++){
+    await new Promise(resolve=>window.setTimeout(resolve,1500));
+    if(state.targetId!==terminalId||state.classId!==classId)return;
+    try{
+      const result=await api(`/api/admin/display-os/apps?execution_id=${encodeURIComponent(executionId)}`,{headers:{'X-ClassNote-Target-Terminal':terminalId}});
+      const execution=result.execution;
+      if(!execution)break;
+      if(['applied','failed','expired','cancelled'].includes(execution.status)){
+        if(execution.status==='applied')toast(`${appName}已由终端打开。`);
+        else toast(`${appName}操作${displayOSRunStatusLabel(execution.status)}${execution.detail?`：${execution.detail}`:''}`,'error',5000);
+        if(state.route==='display')await renderCurrent({preserveScroll:true});
+        return;
+      }
+    }catch(error){
+      if(attempt===5)toast(`未能读取${appName}的终端回执：${error.message}`,'error',5000);
+      return;
+    }
+  }
+  if(state.targetId===terminalId&&state.classId===classId){
+    toast(`${appName}命令仍在等待终端执行确认；没有把服务端接收误报为成功。`,'info',5000);
+    if(state.route==='display')await renderCurrent({preserveScroll:true});
+  }
+}
+
 async function handleAction(action, target) {
   const id=target?.dataset.id||'';
   if (routes[action]) { navigate(action); return; }
@@ -1162,8 +1188,24 @@ async function handleAction(action, target) {
         const data=await api(`/api/admin/display-automation?terminal_id=${encodeURIComponent(id)}`);
         const names=new Map((data.rules||[]).map(rule=>[rule.id,rule.name]));
         const rows=(data.history||[]).slice(0,30);
-        openModal({title:`运行历史 · ${data.terminal?.terminal_name||'教室大屏'}`,wide:true,body:rows.length?`<div class="grouped-list">${rows.map(item=>`<div class="setting-row"><div><strong>${esc(names.get(item.ruleId)||item.ruleId)}</strong><small>${esc(item.triggerType||'触发')}${item.detail?` · ${esc(item.detail)}`:''}${item.actions?.length?` · ${Number(item.actions.length)} 个动作`:''}</small></div>${chip(statusLabel(item.status),item.status==='applied'?'green':item.status==='failed'?'red':item.status==='skipped'?'orange':'orange')}<time>${item.createdAt?esc(new Date(item.createdAt).toLocaleString('zh-CN')):'时间未知'}</time></div>`).join('')}</div>`:'<div class="empty-state"><strong>暂无执行记录</strong><span>规则触发后会在这里显示服务端下发的执行状态。</span></div>',actions:'<button type="button" class="button" data-modal-close>关闭</button>'});
+        openModal({title:`运行历史 · ${data.terminal?.terminal_name||'教室大屏'}`,wide:true,body:rows.length?`<div class="grouped-list">${rows.map(item=>`<div class="setting-row"><div><strong>${esc(names.get(item.ruleId)||item.ruleId)}</strong><small>${esc(item.triggerType||'触发')}${item.detail?` · ${esc(item.detail)}`:''}${item.actions?.length?` · ${Number(item.actions.length)} 个动作`:''}</small></div>${chip(displayOSRunStatusLabel(item.status),item.status==='applied'?'green':item.status==='failed'||item.status==='expired'?'red':item.status==='skipped'?'orange':'orange')}<time>${item.createdAt?esc(new Date(item.createdAt).toLocaleString('zh-CN')):'时间未知'}</time></div>`).join('')}</div>`:'<div class="empty-state"><strong>暂无执行记录</strong><span>规则触发后会在这里显示服务端下发的执行状态。</span></div>',actions:'<button type="button" class="button" data-modal-close>关闭</button>'});
       }catch(error){toast(error.message,'error',5000);}
+      break;
+    }
+    case 'open-display-os-app': {
+      const appId=target?.dataset.appId||'';
+      const appButton=target?.closest('button');
+      const appNames={home:'桌面',knowledge:'知识展示',information:'综合信息',courses:'课程表',clock:'桌面时钟',whiteboard:'电子白板',media:'媒体播放器',timer:'课堂计时',announcements:'班级公告',scenes:'教学场景',diagnostics:'系统诊断',settings:'系统设置'};
+      if(!state.targetId){toast('请先选择目标终端。','error');break;}
+      if(!appId){toast('没有选择有效的 Display OS 应用。','error');break;}
+      const terminalId=state.targetId,classId=state.classId,appName=appNames[appId]||'应用';
+      if(appButton)appButton.disabled=true;
+      try{
+        const result=await api('/api/admin/display-os/apps',{method:'POST',body:{app_id:appId,request_id:crypto.randomUUID().replaceAll('-','')}});
+        if(result.status==='already-active'){toast(`${appName}已在目标终端运行。`);break;}
+        toast(`已向${result.terminal_name||'目标终端'}发送${appName}操作，等待实机回执。`,'info',3500);
+        if(result.execution_id)void monitorDisplayOSAppExecution(result.execution_id,terminalId,classId,appName);
+      }catch(error){toast(error.message,'error',5000);if(appButton)appButton.disabled=false;}
       break;
     }
     case 'automation-copy': {

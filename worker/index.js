@@ -13,6 +13,25 @@ const DISPLAY_OS_DEFAULT_CONFIG = Object.freeze({
   show_clock: true, show_class: true, startup_app: 'home', reading_layout: 'full', title_size: 64, body_size: 38
 });
 const DISPLAY_OS_APPS = new Set(['home','knowledge','information','courses','clock','whiteboard','media','timer','announcements']);
+const DISPLAY_OS_REGISTERED_APPS = new Set([...DISPLAY_OS_APPS,'scenes','diagnostics','settings']);
+const DISPLAY_OS_APP_CATALOG = Object.freeze([
+  { id:'home', name:'桌面', windowable:false },
+  { id:'knowledge', name:'知识展示', windowable:true },
+  { id:'information', name:'综合信息', windowable:true },
+  { id:'courses', name:'课程表', windowable:true },
+  { id:'clock', name:'桌面时钟', windowable:true },
+  { id:'whiteboard', name:'电子白板', windowable:false, exclusiveSurface:true },
+  { id:'media', name:'媒体播放器', windowable:true, mediaExclusive:true },
+  { id:'timer', name:'课堂计时', windowable:true },
+  { id:'announcements', name:'班级公告', windowable:true },
+  { id:'scenes', name:'教学场景', windowable:true },
+  { id:'diagnostics', name:'系统诊断', windowable:true },
+  { id:'settings', name:'系统设置', windowable:false }
+]);
+const DISPLAY_OS_RUNTIME_CAPABILITIES = new Set([
+  'apps.open','apps.return-home','windows.multiwindow','windows.side-by-side','windows.stacked',
+  'windows.floating','windows.picture-in-picture','windows.focus','windows.minimize','windows.close'
+]);
 const DISPLAY_AUTOMATION_TRIGGERS = new Set(['time','date-time','course-start','course-end','announcement-published','knowledge-updated','network-online','timer-ended','idle']);
 const DISPLAY_AUTOMATION_RUN_STATUSES = new Set(['pending','received','applied','failed','skipped','expired']);
 const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
@@ -1056,6 +1075,32 @@ async function readDisplayOSSystem(db, terminalId) {
     system_revision: Number(row.system_revision || 0), applied_config_revision: Number(row.applied_config_revision || 0),
     last_error: String(row.last_error || ''), updated_at: row.updated_at || null
   } : { active_system: 'classic', desired_system: 'classic', system_revision: 0, applied_config_revision: 0, last_error: '', updated_at: null };
+}
+
+function normalizeDisplayOSRuntime(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const appById = new Map(DISPLAY_OS_APP_CATALOG.map(app => [app.id, app]));
+  const appIds = [...new Set((Array.isArray(input.app_ids) ? input.app_ids : [])
+    .map(value => String(value || '')).filter(value => appById.has(value)))].slice(0, DISPLAY_OS_APP_CATALOG.length);
+  const capabilities = [...new Set((Array.isArray(input.capabilities) ? input.capabilities : [])
+    .map(value => String(value || '')).filter(value => DISPLAY_OS_RUNTIME_CAPABILITIES.has(value)))].slice(0, DISPLAY_OS_RUNTIME_CAPABILITIES.size);
+  const protocol = Number(input.protocol_version);
+  const reportedAt = typeof input.reported_at === 'string' && Number.isFinite(Date.parse(input.reported_at))
+    ? new Date(Date.parse(input.reported_at)).toISOString() : timestamp();
+  return {
+    protocol_version: Number.isSafeInteger(protocol) && protocol > 0 && protocol <= 100 ? protocol : null,
+    system_version: String(input.system_version || '').replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 40),
+    build_id: String(input.build_id || '').replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 80),
+    app_ids: appIds,
+    capabilities,
+    reported_at: reportedAt
+  };
+}
+
+function displayOSRuntimeFromInteraction(interaction) {
+  const runtime = interaction?.display_os_runtime;
+  if (!runtime || typeof runtime !== 'object' || Array.isArray(runtime)) return null;
+  return normalizeDisplayOSRuntime(runtime);
 }
 
 const DISPLAY_AUTOMATION_ACTION_TYPES = new Set(['scene','app','notification','focus','timer']);
@@ -3235,6 +3280,9 @@ async function routeApi(request, env, url) {
     const remoteSessionActive = typeof previousInteraction.whiteboard_remote_session_id === 'string'
       && previousInteraction.whiteboard_remote_session_id.length >= 12 && Number.isFinite(previousRemoteExpiry) && previousRemoteExpiry > Date.now();
     const whiteboardLocalActive = reportedInteraction.whiteboard_active === true && reportedInteraction.whiteboard_local_active === true;
+    const displayOsRuntime = reportedSystem === 'display-os'
+      ? normalizeDisplayOSRuntime(body.display_os_runtime)
+      : reportedSystem === 'classic' ? null : previousInteraction.display_os_runtime || null;
     const interactionState = {
       active_tool: interactionTools.has(reportedInteraction.active_tool) ? reportedInteraction.active_tool : 'display',
       whiteboard_active: reportedInteraction.whiteboard_active === true,
@@ -3258,7 +3306,7 @@ async function routeApi(request, env, url) {
         return Number.isFinite(previousAt) ? new Date(previousAt).toISOString() : now;
       })(),
       teaching_locked: reportedInteraction.teaching_locked === true,
-      active_app: DISPLAY_OS_APPS.has(reportedInteraction.active_app) ? reportedInteraction.active_app : 'home',
+      active_app: DISPLAY_OS_REGISTERED_APPS.has(reportedInteraction.active_app) ? reportedInteraction.active_app : 'home',
       do_not_disturb: reportedInteraction.do_not_disturb === true,
       focus_mode: reportedInteraction.focus_mode === true,
       manual_scene_at: (() => {
@@ -3270,7 +3318,8 @@ async function routeApi(request, env, url) {
       image_zoom_scale: Number.isFinite(Number(reportedInteraction.image_zoom_scale)) ? Math.max(1, Math.min(8, Number(reportedInteraction.image_zoom_scale))) : 1,
       fullscreen: reportedInteraction.fullscreen === true,
       toolbar_visible: reportedInteraction.toolbar_visible === true,
-      local_controls_enabled: reportedInteraction.local_controls_enabled !== false
+      local_controls_enabled: reportedInteraction.local_controls_enabled !== false,
+      ...(displayOsRuntime || Object.hasOwn(previousInteraction, 'display_os_runtime') ? { display_os_runtime: displayOsRuntime } : {})
     };
     await run(db, `INSERT INTO display_terminals(
         terminal_id,terminal_kind,terminal_name,first_seen,last_seen,entry_id,current_page,mode,config_revision,control_revision,
@@ -3663,7 +3712,9 @@ async function routeApi(request, env, url) {
     const age = terminal?.last_seen ? Math.max(0, (Date.now() - Date.parse(terminal.last_seen)) / 1000) : Number.POSITIVE_INFINITY;
     const online = Number.isFinite(age) && age <= 30;
     const state = system.active_system === system.desired_system ? 'active' : online ? 'switching' : 'offline-pending';
-    return json({ ...system, target_terminal_id: targetTerminalId, online, last_seen: terminal?.last_seen || null, status: state }, 200, '终端运行系统状态已读取。', { 'Cache-Control': 'no-store' });
+    const interaction = parseStoredJson(terminal?.interaction_state_json, {});
+    const runtime = system.active_system === 'display-os' ? displayOSRuntimeFromInteraction(interaction) : null;
+    return json({ ...system, target_terminal_id: targetTerminalId, online, last_seen: terminal?.last_seen || null, status: state, runtime, current_app: DISPLAY_OS_REGISTERED_APPS.has(interaction.active_app) ? interaction.active_app : 'home' }, 200, '终端运行系统状态已读取。', { 'Cache-Control': 'no-store' });
   }
   if (path === '/api/admin/display-os/system' && method === 'PUT') {
     const targetTerminalId = await getDisplayTargetId();
@@ -3693,6 +3744,74 @@ async function routeApi(request, env, url) {
     const online = Number.isFinite(age) && age <= 30;
     return json({ ...current, desired_system: desired, system_revision: nextRevision, target_terminal_id: targetTerminalId, online, status: online ? 'switching' : 'offline-pending', last_error: '' }, 202,
       online ? '系统切换已发送，等待终端实际确认。' : '终端当前离线；切换请求已保存，重连后再执行。', { 'Cache-Control': 'no-store' });
+  }
+
+  if (path === '/api/admin/display-os/apps' && method === 'GET') {
+    const targetTerminalId = await getDisplayTargetId();
+    const terminal = targetTerminalId ? await first(db, `SELECT terminal_id,terminal_name,last_seen,interaction_state_json
+      FROM display_terminals WHERE terminal_kind='screen' AND terminal_id=?`, targetTerminalId) : null;
+    const system = targetTerminalId ? await readDisplayOSSystem(db, targetTerminalId) : { active_system:'classic', desired_system:'classic' };
+    const interaction = parseStoredJson(terminal?.interaction_state_json, {});
+    const runtime = system.active_system === 'display-os' ? displayOSRuntimeFromInteraction(interaction) : null;
+    const age = terminal?.last_seen ? Math.max(0, (Date.now() - Date.parse(terminal.last_seen)) / 1000) : Number.POSITIVE_INFINITY;
+    const online = Number.isFinite(age) && age <= 30;
+    const requestedExecutionId = new URL(request.url).searchParams.get('execution_id') || '';
+    if (requestedExecutionId && !/^auto_[A-Za-z0-9_-]{20,80}$/.test(requestedExecutionId)) error(400, '应用任务标识无效。');
+    const history = terminal ? await all(db, `SELECT execution_id,status,detail,created_at,finished_at,actions_json
+      FROM display_os_automation_runs WHERE terminal_id=? AND trigger_type='remote-app' ORDER BY created_at DESC LIMIT 8`, targetTerminalId) : [];
+    const execution = requestedExecutionId && terminal ? await first(db, `SELECT execution_id,status,detail,created_at,finished_at,actions_json
+      FROM display_os_automation_runs WHERE terminal_id=? AND execution_id=? AND trigger_type='remote-app'`, targetTerminalId, requestedExecutionId) : null;
+    const remoteOpen = runtime?.capabilities.includes('apps.open') === true;
+    const returnHome = runtime?.capabilities.includes('apps.return-home') === true;
+    return json({
+      target_terminal_id: targetTerminalId,
+      terminal: terminal ? { id:terminal.terminal_id, name:terminal.terminal_name || '教室大屏', online, last_seen:terminal.last_seen || null } : null,
+      active_system: system.active_system, desired_system: system.desired_system,
+      current_app: DISPLAY_OS_REGISTERED_APPS.has(interaction.active_app) ? interaction.active_app : null,
+      runtime,
+      apps: DISPLAY_OS_APP_CATALOG.map(app => ({ ...app, installed:Boolean(runtime?.app_ids.includes(app.id)), remotely_openable:app.id === 'home' ? returnHome : remoteOpen && Boolean(runtime?.app_ids.includes(app.id)) })),
+      history: history.map(row => ({ ...row, actions:parseStoredJson(row.actions_json, []) })),
+      execution: execution ? { ...execution, actions:parseStoredJson(execution.actions_json, []) } : null
+    }, 200, 'Display OS 应用清单及终端能力已读取。', { 'Cache-Control':'no-store' });
+  }
+  if (path === '/api/admin/display-os/apps' && method === 'POST') {
+    const targetTerminalId = await getDisplayTargetId();
+    if (!targetTerminalId) error(409, '请先选择要控制的终端；应用命令不会广播到整个班级。');
+    const body = await readJson(request);
+    if (Object.keys(body).some(key => !['app_id','request_id'].includes(key))) error(400, '应用控制请求包含不支持的字段。');
+    const appId = String(body.app_id || '');
+    if (!DISPLAY_OS_REGISTERED_APPS.has(appId)) error(400, '目标应用不在 Display OS 注册清单中。');
+    const system = await readDisplayOSSystem(db, targetTerminalId);
+    if (system.active_system !== 'display-os' || system.desired_system !== 'display-os') error(409, '目标终端当前没有运行 Display OS。');
+    const terminal = await first(db, `SELECT terminal_name,last_seen,interaction_state_json FROM display_terminals
+      WHERE terminal_kind='screen' AND terminal_id=?`, targetTerminalId);
+    const lastSeen = Date.parse(terminal?.last_seen || '');
+    if (!Number.isFinite(lastSeen) || Date.now() - lastSeen > 30_000) error(409, '目标终端离线或连接不稳定，无法即时打开应用。');
+    const interaction = parseStoredJson(terminal.interaction_state_json, {});
+    if (interaction.local_controls_enabled === false) error(409, '目标终端已关闭远程控制，无法打开应用。');
+    const runtime = displayOSRuntimeFromInteraction(interaction);
+    if (!runtime?.protocol_version) error(409, '终端尚未上报 Display OS 协议版本；请先更新并重新连接终端。');
+    if (!runtime.app_ids.includes(appId)) error(409, '目标应用未在该终端的运行清单中注册。');
+    const requiredCapability = appId === 'home' ? 'apps.return-home' : 'apps.open';
+    if (!runtime.capabilities.includes(requiredCapability)) error(409, '该终端没有报告支持此远程应用操作。');
+    const currentApp = DISPLAY_OS_REGISTERED_APPS.has(interaction.active_app) ? interaction.active_app : 'home';
+    if (currentApp === appId) return json({ status:'already-active', execution_id:null, target_terminal_id:targetTerminalId, current_app:currentApp }, 200, '目标应用已在前台运行。');
+    const remoteExpiry = Date.parse(interaction.whiteboard_remote_expires_at || '');
+    const whiteboardBusy = interaction.whiteboard_state === 'LOCAL_ACTIVE' || (interaction.whiteboard_state === 'REMOTE_ACTIVE' && Number.isFinite(remoteExpiry) && remoteExpiry > Date.now());
+    if (whiteboardBusy && appId !== 'whiteboard') error(409, '白板正在使用中，请先结束当前白板会话再切换应用。');
+    const requestId = typeof body.request_id === 'string' && /^[A-Za-z0-9_-]{12,80}$/.test(body.request_id) ? body.request_id : randomToken(18);
+    const idempotencyKey = `remote-app:${requestId}`;
+    const existing = await first(db, 'SELECT execution_id,status,detail,created_at,expires_at FROM display_os_automation_runs WHERE terminal_id=? AND idempotency_key=?', targetTerminalId, idempotencyKey);
+    if (existing) return json({ ...existing, target_terminal_id:targetTerminalId, replayed:true }, 200, '该应用操作已排队，返回原任务状态。', { 'Cache-Control':'no-store' });
+    const executionId = `auto_${randomToken(18)}`;
+    const now = timestamp();
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    const actions = [{ type:'app', appId }];
+    await run(db, `INSERT INTO display_os_automation_runs(execution_id,terminal_id,rule_id,rule_revision,idempotency_key,scene_id,status,detail,actions_json,trigger_type,priority,created_at,expires_at,received_at,finished_at)
+      VALUES(?,?,?,?,?,?,'pending','管理端请求打开 Display OS 应用，等待终端确认。',?,'remote-app',9,?,?, '', '')`,
+      executionId, targetTerminalId, 'remote-app', 1, idempotencyKey, '', JSON.stringify(actions), now, expiresAt);
+    await logAction(db, 'display-os.app.open.request', executionId, { terminal_id:targetTerminalId, app_id:appId });
+    return json({ execution_id:executionId, target_terminal_id:targetTerminalId, terminal_name:terminal.terminal_name || '教室大屏', app_id:appId, status:'pending', created_at:now, expires_at:expiresAt }, 202, '应用命令已发送；终端完成操作后会回报真实结果。', { 'Cache-Control':'no-store' });
   }
 
   const snapshotRoute = path.match(/^\/api\/admin\/display-os\/snapshots(?:\/([A-Za-z0-9_-]{8,80}))?(?:\/(apply|diff))?$/);
@@ -5306,6 +5425,9 @@ async function routeApi(request, env, url) {
     const syncStatus = !terminal || onlineState === 'offline' ? 'offline'
       : state.config_revision > appliedConfigRevision || state.control.revision > appliedControlRevision || Boolean(pendingCommand) ? 'waiting'
         : 'applied';
+    const terminalInteraction = parseStoredJson(terminal?.interaction_state_json, {});
+    const displayOsRuntime = displayOSRuntimeFromInteraction(terminalInteraction);
+    delete terminalInteraction.display_os_runtime;
     return json({
       online: onlineState === 'online', online_state: onlineState, age_seconds: ageSeconds,
       last_seen: lastSeen, first_seen: terminal?.first_seen || null,
@@ -5313,7 +5435,8 @@ async function routeApi(request, env, url) {
         id: terminal.terminal_id, name: terminal.terminal_name || '教室大屏', resolution: terminal.resolution || null,
         user_agent: terminal.user_agent || null, uptime_seconds: Number(terminal.uptime_seconds || 0), latency_ms: terminal.latency_ms == null ? null : Number(terminal.latency_ms),
         applied_config_revision: appliedConfigRevision, applied_control_revision: appliedControlRevision,
-        interaction_state: parseStoredJson(terminal.interaction_state_json, {})
+        display_os_runtime: displayOsRuntime,
+        interaction_state: terminalInteraction
       } : null,
       entry_id: terminal?.entry_id == null ? null : Number(terminal.entry_id), page: Number(terminal?.current_page || 1),
       mode: terminal?.mode || null, sync_status: syncStatus,
