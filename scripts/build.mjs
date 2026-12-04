@@ -79,6 +79,13 @@ for (const file of await listFiles(publicDir)) {
   const urlPath = `/${file.split(path.sep).join('/')}`;
   const contentType = mimeTypes[path.extname(file).toLowerCase()] || 'application/octet-stream';
   const binary = contentType.startsWith('font/');
+  if (!binary && /\.(?:m?js)$/i.test(file)) {
+    const source = contents.toString('utf8');
+    contents = Buffer.from(source.replace(/((?:\bfrom\s*|\bimport\s*(?:\(\s*)?)['"])(\.{1,2}\/[^'"]+)(['"])/g, (match, prefix, specifier, suffix) => {
+      if (/(?:\?|&)v=/.test(specifier)) return match;
+      return `${prefix}${specifier}${specifier.includes('?') ? '&' : '?'}v=${encodeURIComponent(buildId)}${suffix}`;
+    }));
+  }
   if (!binary && path.extname(file).toLowerCase() === '.html') {
     contents = Buffer.from(contents.toString('utf8')
       .replaceAll('__CLASSNOTE_VERSION__', packageJson.version)

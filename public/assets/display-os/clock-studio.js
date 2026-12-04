@@ -29,7 +29,7 @@ export function normalizeClockPreferences(value = {}) {
     showAnnouncement:Boolean(source.showAnnouncement),
     showCountdown:Boolean(source.showCountdown),
     size:clamp(source.size,72,240,150),
-    weight:clamp(source.weight,200,700,300),
+    weight:clamp(source.weight,200,700,400),
     spacing:clamp(source.spacing,-8,12,-3)
   };
 }

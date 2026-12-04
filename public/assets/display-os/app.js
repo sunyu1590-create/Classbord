@@ -1,14 +1,10 @@
 import { DisplayWindowManager } from './window-manager.js';
 import { DISPLAY_MOTION_EFFECTS, DISPLAY_MOTION_PROFILES, DisplayMotionController } from './motion-engine.js';
 import { ACTIVITY_CATEGORIES, ActivityCenter } from './activity-center.js';
-import qrcode from '/vendor/qrcode-generator.mjs';
-import { defaultInformationWidgets, informationWidgetGeometry, informationWidgetModel } from './information-widgets.js';
-import { CLOCK_EFFECTS, CLOCK_STYLES, CLOCK_TABS, formatClockDate, formatClockValue, normalizeClockPreferences } from './clock-studio.js';
 import { DisplaySceneManager } from './scene-manager.js';
 import { DISPLAY_AUTOMATION_TRIGGERS, DisplayAutomationEngine } from './automation-engine.js';
 import { DisplayAnnouncementCenter, DISPLAY_ANNOUNCEMENT_STYLES } from './announcement-center.js';
 import { buildLiveActivities, filterLiveActivities, normalizeLiveActivityPreferences } from './live-activities.js';
-import { applyDisplaySettingsSnapshot, createDisplaySettingsSnapshot, exportDisplaySettingsSnapshot, validateDisplaySettingsSnapshot } from './settings-snapshot.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const workspace = $('#dos-workspace');
@@ -89,6 +85,7 @@ let boardPageIndex = 0;
 let boardPreferences = null;
 let clockPreferences = null;
 let clockEditorTab = 'style';
+let clockEditorOpen = false;
 let pairCode = '';
 let dockHideTimer = 0;
 let dockTemporarilyVisible = false;
@@ -128,6 +125,32 @@ let diagnosticServerError = '';
 let importedSettingsSnapshot = null;
 const buildVersion = document.querySelector('meta[name="classnote-version"]')?.content || '未知';
 const buildTime = document.querySelector('meta[name="classnote-build"]')?.content || '';
+const buildAssetId = document.querySelector('meta[name="classnote-build-id"]')?.content || buildTime;
+const lazyModulePromises = new Map();
+let informationWidgetsRuntime = null;
+let clockStudioRuntime = null;
+let settingsSnapshotRuntime = null;
+let qrcodeRuntime = null;
+function lazyModuleUrl(source){
+  const url=new URL(source,import.meta.url);
+  if(buildAssetId)url.searchParams.set('v',buildAssetId);
+  return url.href;
+}
+function loadLazyModule(key,source){
+  if(!lazyModulePromises.has(key)){
+    const pending=import(lazyModuleUrl(source)).catch(error=>{lazyModulePromises.delete(key);throw error;});
+    lazyModulePromises.set(key,pending);
+  }
+  return lazyModulePromises.get(key);
+}
+async function ensureAppRuntime(appId){
+  const loads=[];
+  if(['information','clock'].includes(appId))loads.push(loadLazyModule('information-widgets','./information-widgets.js').then(value=>{informationWidgetsRuntime=value;}));
+  if(appId==='information')loads.push(loadLazyModule('qrcode','/vendor/qrcode-generator.mjs').then(value=>{qrcodeRuntime=value.default;}));
+  if(appId==='clock')loads.push(loadLazyModule('clock-studio','./clock-studio.js').then(value=>{clockStudioRuntime=value;}));
+  if(appId==='settings')loads.push(loadLazyModule('settings-snapshot','./settings-snapshot.js').then(value=>{settingsSnapshotRuntime=value;}));
+  await Promise.all(loads);
+}
 const announcementCenter = new DisplayAnnouncementCenter();
 const announcementHost = document.createElement('div');
 announcementHost.id = 'dos-announcement-host';
@@ -504,8 +527,15 @@ function renderLiveActivities(){
 }
 function tile(item) { return `<button class="dos-app-tile" data-open-app="${item.id}"><span class="dos-app-icon">${icon(item.icon)}</span><span>${escapeHtml(item.name)}</span></button>`; }
 function makeHeader(title, subtitle = '') { return `<header class="dos-app-heading"><div><h1>${escapeHtml(title)}</h1>${subtitle ? `<p>${escapeHtml(subtitle)}</p>` : ''}</div>${preview ? '<span class="dos-readonly-tag">只读预览</span>' : ''}</header>`; }
+function finishPrimaryRender() {
+  const primary = primarySurface.firstElementChild;
+  primary?.classList.add('dos-primary-window');
+  applyWindowLayout();
+  return primary;
+}
 function renderHome() {
   primarySurface.innerHTML = `<section class="dos-home"><div class="dos-home-heading"><h1>ClassNote</h1><p>${escapeHtml(currentState?.class_info?.name || '教室教学工作区')} · ${escapeHtml(new Intl.DateTimeFormat('zh-CN',{dateStyle:'full'}).format(new Date()))}</p></div><div class="dos-app-grid">${apps.filter(item => !['home','settings'].includes(item.id)).map(tile).join('')}<button class="dos-app-tile dos-launcher-tile" data-action="launcher"><span class="dos-app-icon">${icon('layout-grid')}</span><span>多任务</span></button></div></section>`;
+  finishPrimaryRender();
 }
 function currentReadingLayout() {
   const preferred = (() => { try { return localStorage.getItem(`classnote.display-os.reading-layout.${terminalId}`); } catch { return ''; } })();
@@ -536,15 +566,18 @@ function renderKnowledge() {
   const back = selected && layout !== 'dual' ? `<button class="dos-action dos-reader-back" data-action="knowledge-list">${icon('arrow-left')} 全部知识点</button>` : '';
   if (selected && layout === 'dual') {
     primarySurface.innerHTML = `<section class="dos-app-view dos-reader-workspace dos-reader-workspace--dual" data-reading-layout="dual"><aside class="dos-reader-sidebar">${makeHeader('知识展示',`${entries.length} 条正式记录`)}${search}${layoutControl}${list}</aside><main class="dos-reader-main">${renderKnowledgeBody(selected,layout)}</main></section>`;
+    finishPrimaryRender();
     restoreKnowledgePosition(selected);
     return;
   }
   if (selected) {
     primarySurface.innerHTML = `<section class="dos-app-view dos-reader-workspace dos-reader-workspace--${layout}" data-reading-layout="${layout}"><div class="dos-reader-toolbar">${back}${search}${layoutControl}</div>${renderKnowledgeBody(selected,layout)}</section>`;
+    finishPrimaryRender();
     restoreKnowledgePosition(selected);
     return;
   }
   primarySurface.innerHTML = `<section class="dos-app-view dos-reader-workspace dos-reader-workspace--list" data-reading-layout="${layout}"><div class="dos-reader-toolbar">${makeHeader('知识展示',`${entries.length} 条正式记录`)}${search}${layoutControl}</div>${list}</section>`;
+  finishPrimaryRender();
 }
 function knowledgeSelectionKey(){return `classnote.display-os.reading-entry.${terminalId}`;}
 function knowledgePositionKey(entry){return `classnote.display-os.reading-position.${terminalId}.${encodeURIComponent(String(entry.id))}`;}
@@ -569,8 +602,9 @@ function stepKnowledgeEntry(delta){
 function renderInformation() {
   const state = currentState || {};
   const savedLayout = Array.isArray(state.information_layout?.widgets) ? state.information_layout : null;
-  const widgets = savedLayout ? savedLayout.widgets.filter(widget => widget?.visible !== false) : defaultInformationWidgets();
+  const widgets = savedLayout ? savedLayout.widgets.filter(widget => widget?.visible !== false) : informationWidgetsRuntime.defaultInformationWidgets();
   primarySurface.innerHTML = `<section class="dos-app-view dos-information-app">${makeHeader('综合信息',state.class_info?.name || '当前班级')}<div class="dos-information-canvas" id="dos-information-canvas" data-layout="${escapeHtml(savedLayout?.preset || 'default')}" aria-label="综合信息布局"></div></section>`;
+  finishPrimaryRender();
   const canvas = $('#dos-information-canvas');
   if (!widgets.length) {
     canvas.append(Object.assign(document.createElement('div'),{className:'dos-information-empty',textContent:'此终端尚未配置可显示的信息组件。'}));
@@ -585,11 +619,11 @@ function informationSignature(state=currentState||{}) {
   return JSON.stringify([state.information_layout||null,state.courses||[],state.week_courses||[],state.tasks||[],state.announcement||null,state.weather||null,state.class_info?.name||'',entriesRevision,knowledgeStatus]);
 }
 function renderInformationWidget(widget,state=currentState||{}) {
-  const model = informationWidgetModel(widget,{state,entries,now:new Date(),knowledgeStatus});
+  const model = informationWidgetsRuntime.informationWidgetModel(widget,{state,entries,now:new Date(),knowledgeStatus});
   const node=document.createElement('article');
   node.className=`dos-information-widget dos-information-widget--${escapeHtml(model.type)}`;
   node.dataset.widgetId=String(widget.id||'');node.dataset.widgetType=model.type;
-  Object.assign(node.style,informationWidgetGeometry(widget));
+  Object.assign(node.style,informationWidgetsRuntime.informationWidgetGeometry(widget));
   const style=widget.style_config||{};
   if(style.show_background===false)node.dataset.transparent='true';
   if(/^#[0-9A-F]{6}$/i.test(style.background||''))node.style.backgroundColor=style.background;
@@ -652,7 +686,7 @@ function renderInformationWidgetBody(body,model,widget) {
   }
   if(model.kind==='qr') {
     if(!model.value){text('p','尚未设置二维码内容。','dos-information-empty-copy');return;}
-    try{const qr=qrcode(0,'M');qr.addData(model.value);qr.make();const image=document.createElement('img');image.className='dos-information-qr';image.alt=model.title||'二维码';image.src=qr.createDataURL(4,8);body.append(image);}catch{text('p','二维码内容暂时无法生成。','dos-information-empty-copy');}return;
+    try{const qr=qrcodeRuntime(0,'M');qr.addData(model.value);qr.make();const image=document.createElement('img');image.className='dos-information-qr';image.alt=model.title||'二维码';image.src=qr.createDataURL(4,8);body.append(image);}catch{text('p','二维码内容暂时无法生成。','dos-information-empty-copy');}return;
   }
   if(model.kind==='weather') {
     if(!model.weather){text('p',model.empty,'dos-information-empty-copy');return;}
@@ -668,9 +702,9 @@ function updateInformationLiveValues(){
   const now=new Date();
   for(const value of $('#dos-information-canvas')?.querySelectorAll('[data-widget-live]')||[]){
     const widget=value.closest('[data-widget-id]');if(!widget)continue;
-    const data=(currentState?.information_layout?.widgets||defaultInformationWidgets()).find(item=>String(item.id||'')===widget.dataset.widgetId);
+    const data=(currentState?.information_layout?.widgets||informationWidgetsRuntime.defaultInformationWidgets()).find(item=>String(item.id||'')===widget.dataset.widgetId);
     if(!data)continue;
-    const model=informationWidgetModel(data,{state:currentState||{},entries,now,knowledgeStatus});
+    const model=informationWidgetsRuntime.informationWidgetModel(data,{state:currentState||{},entries,now,knowledgeStatus});
     if(model.live==='clock'||model.live==='date'||model.live==='countdown')value.textContent=model.value;
   }
   const clockParts=new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone:currentState?.settings?.time_zone||'Asia/Shanghai'}).formatToParts(now);
@@ -679,8 +713,8 @@ function updateInformationLiveValues(){
   if(minute!==lastInformationCourseMinute){
     lastInformationCourseMinute=minute;
     for(const widget of $('#dos-information-canvas')?.querySelectorAll('[data-widget-type="course"]')||[]){
-      const definition=(currentState?.information_layout?.widgets||defaultInformationWidgets()).find(item=>String(item.id||'')===widget.dataset.widgetId);
-      if(definition&&definition.settings?.view!=='week')renderInformationWidgetBody(widget.querySelector('[data-widget-body]'),informationWidgetModel(definition,{state:currentState||{},entries,now,knowledgeStatus}),definition);
+      const definition=(currentState?.information_layout?.widgets||informationWidgetsRuntime.defaultInformationWidgets()).find(item=>String(item.id||'')===widget.dataset.widgetId);
+      if(definition&&definition.settings?.view!=='week')renderInformationWidgetBody(widget.querySelector('[data-widget-body]'),informationWidgetsRuntime.informationWidgetModel(definition,{state:currentState||{},entries,now,knowledgeStatus}),definition);
     }
   }
 }
@@ -689,35 +723,37 @@ function renderCourses() {
   const weekday = new Date().getDay() || 7;
   const rows = week.filter(item => Number(item.weekday) === weekday).sort((a,b)=>String(a.start_time).localeCompare(String(b.start_time)));
   primarySurface.innerHTML = `<section class="dos-app-view">${makeHeader('课程表',`星期${['一','二','三','四','五','六','日'][weekday-1]} · ${dateString(currentState?.local_date)}`)}<div class="dos-course-list">${rows.length ? rows.map((item,index) => `<article class="dos-course-row" data-current="${currentState?.courses?.some(course=>String(course.id)===String(item.id))?'true':'false'}"><div class="dos-course-index">${String(index+1).padStart(2,'0')}</div><div class="dos-course-main"><h2>${escapeHtml(item.title)}</h2>${item.notes?`<p>${escapeHtml(item.notes)}</p>`:''}</div><time>${escapeHtml(item.start_time)}–${escapeHtml(item.end_time)}</time></article>`).join('') : '<div class="dos-surface dos-empty">今天没有课程安排。</div>'}</div><details class="dos-week-details"><summary>查看完整周课程</summary><div class="dos-week-grid">${[1,2,3,4,5,6,7].map(day=>`<section><h3>星期${['一','二','三','四','五','六','日'][day-1]}</h3>${week.filter(item=>Number(item.weekday)===day).sort((a,b)=>String(a.start_time).localeCompare(String(b.start_time))).map(item=>`<p><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(item.start_time)}–${escapeHtml(item.end_time)}</span></p>`).join('') || '<small>无课程</small>'}</section>`).join('')}</div></details></section>`;
+  finishPrimaryRender();
 }
 function renderClock() {
   const preferences=readClockPreferences();
-  primarySurface.innerHTML = `<section class="dos-app-view dos-clock-studio">${makeHeader('桌面时钟','Display OS 本终端偏好')}<div class="dos-clock-studio-grid"><div class="dos-clock-preview" id="dos-clock-preview" aria-label="时钟预览"><div class="dos-clock-analog" aria-hidden="true"><i class="dos-clock-hand dos-clock-hand--hour" id="dos-clock-hour-hand"></i><i class="dos-clock-hand dos-clock-hand--minute" id="dos-clock-minute-hand"></i><i class="dos-clock-hand dos-clock-hand--second" id="dos-clock-second-hand"></i><i class="dos-clock-pivot"></i><span>12</span><span>3</span><span>6</span><span>9</span></div><div class="dos-clock-readout"><div id="dos-clock-date" class="dos-clock-date"></div><div id="dos-clock-value" class="dos-clock-value" aria-live="off"></div><div id="dos-clock-next-course" class="dos-clock-detail" hidden></div><div id="dos-clock-announcement" class="dos-clock-detail" hidden></div><div id="dos-clock-countdown" class="dos-clock-detail" hidden></div></div></div><section class="dos-clock-editor" aria-label="时钟自定义"><div class="dos-clock-tabs" role="tablist" aria-label="时钟设置分类">${CLOCK_TABS.map(([id,label])=>`<button role="tab" id="dos-clock-tab-${id}" aria-selected="${clockEditorTab===id}" data-action="clock-tab" data-tab="${id}">${label}</button>`).join('')}</div><div class="dos-clock-editor-panel" id="dos-clock-editor-panel" role="tabpanel" aria-labelledby="dos-clock-tab-${clockEditorTab}"></div></section></div></section>`;
-  renderClockEditor();applyClockPreferences();updateClock();
+  primarySurface.innerHTML = `<section class="dos-app-view dos-clock-studio" data-editor-open="${clockEditorOpen}">${clockEditorOpen?makeHeader('桌面时钟','Display OS 本终端偏好'):''}<div class="dos-clock-studio-grid"><div class="dos-clock-preview" id="dos-clock-preview" aria-label="桌面时钟">${clockEditorOpen?'':`<button class="dos-clock-editor-trigger" data-action="clock-editor-toggle" aria-expanded="false" aria-controls="dos-clock-editor">自定义时钟</button>`}<div class="dos-clock-analog" aria-hidden="true"><i class="dos-clock-hand dos-clock-hand--hour" id="dos-clock-hour-hand"></i><i class="dos-clock-hand dos-clock-hand--minute" id="dos-clock-minute-hand"></i><i class="dos-clock-hand dos-clock-hand--second" id="dos-clock-second-hand"></i><i class="dos-clock-pivot"></i><span>12</span><span>3</span><span>6</span><span>9</span></div><div class="dos-clock-readout"><div id="dos-clock-date" class="dos-clock-date"></div><div id="dos-clock-value" class="dos-clock-value" aria-live="off"></div><div id="dos-clock-next-course" class="dos-clock-detail" hidden></div><div id="dos-clock-announcement" class="dos-clock-detail" hidden></div><div id="dos-clock-countdown" class="dos-clock-detail" hidden></div></div></div><section class="dos-clock-editor" id="dos-clock-editor" aria-label="时钟自定义" ${clockEditorOpen?'':'hidden'}><div class="dos-clock-editor-heading"><strong>自定义时钟</strong><button class="dos-clock-editor-close" data-action="clock-editor-toggle" aria-label="关闭时钟自定义">${icon('x')}</button></div><div class="dos-clock-tabs" role="tablist" aria-label="时钟设置分类">${clockStudioRuntime.CLOCK_TABS.map(([id,label])=>`<button role="tab" id="dos-clock-tab-${id}" aria-selected="${clockEditorTab===id}" data-action="clock-tab" data-tab="${id}">${label}</button>`).join('')}</div><div class="dos-clock-editor-panel" id="dos-clock-editor-panel" role="tabpanel" aria-labelledby="dos-clock-tab-${clockEditorTab}"></div></section></div></section>`;
+  finishPrimaryRender();
+  if(clockEditorOpen)renderClockEditor();applyClockPreferences();updateClock();
 }
-function readClockPreferences(){if(clockPreferences)return clockPreferences;let saved={};try{saved=JSON.parse(localStorage.getItem(`classnote.display-os.clock.${terminalId}`)||'{}')||{};}catch{}const layouts=Array.isArray(saved.layouts)?saved.layouts.slice(0,20).filter(item=>item&&typeof item==='object'&&typeof item.id==='string').map(item=>({id:item.id.slice(0,80),name:String(item.name||'时钟布局').slice(0,32),settings:normalizeClockPreferences(item.settings)})):[];clockPreferences={...normalizeClockPreferences(saved),activeLayoutId:layouts.some(item=>item.id===saved.activeLayoutId)?saved.activeLayoutId:'',layouts};return clockPreferences;}
-function clockPreferenceSnapshot(){const prefs=readClockPreferences();return normalizeClockPreferences(prefs);}
+function readClockPreferences(){if(clockPreferences)return clockPreferences;let saved={};try{saved=JSON.parse(localStorage.getItem(`classnote.display-os.clock.${terminalId}`)||'{}')||{};}catch{}const layouts=Array.isArray(saved.layouts)?saved.layouts.slice(0,20).filter(item=>item&&typeof item==='object'&&typeof item.id==='string').map(item=>({id:item.id.slice(0,80),name:String(item.name||'时钟布局').slice(0,32),settings:clockStudioRuntime.normalizeClockPreferences(item.settings)})):[];clockPreferences={...clockStudioRuntime.normalizeClockPreferences(saved),activeLayoutId:layouts.some(item=>item.id===saved.activeLayoutId)?saved.activeLayoutId:'',layouts};return clockPreferences;}
+function clockPreferenceSnapshot(){const prefs=readClockPreferences();return clockStudioRuntime.normalizeClockPreferences(prefs);}
 function saveClockPreferences(){const prefs=readClockPreferences();if(prefs.activeLayoutId){const active=prefs.layouts.find(item=>item.id===prefs.activeLayoutId);if(active)active.settings=clockPreferenceSnapshot();}try{localStorage.setItem(`classnote.display-os.clock.${terminalId}`,JSON.stringify({...clockPreferenceSnapshot(),activeLayoutId:prefs.activeLayoutId,layouts:prefs.layouts}));return true;}catch{return false;}}
 function renderClockEditor(){const host=$('#dos-clock-editor-panel');if(!host)return;const prefs=readClockPreferences(),layouts=prefs.layouts,selected=layouts.find(item=>item.id===prefs.activeLayoutId);document.querySelectorAll('.dos-clock-tabs [data-tab]').forEach(button=>button.setAttribute('aria-selected',String(button.dataset.tab===clockEditorTab)));host.setAttribute('aria-labelledby',`dos-clock-tab-${clockEditorTab}`);const selectedButtons=(items,key,active)=>items.map(([id,label])=>`<button class="dos-clock-choice" data-action="${key}" data-value="${id}" aria-pressed="${active===id}">${label}</button>`).join('');
-  if(clockEditorTab==='style')host.innerHTML=`<div class="dos-clock-choice-grid">${selectedButtons(CLOCK_STYLES,'clock-style',prefs.style)}</div>`;
+  if(clockEditorTab==='style')host.innerHTML=`<div class="dos-clock-choice-grid">${selectedButtons(clockStudioRuntime.CLOCK_STYLES,'clock-style',prefs.style)}</div>`;
   else if(clockEditorTab==='background')host.innerHTML=`<div class="dos-clock-choice-grid">${selectedButtons([['light','浅色'],['dark','深色'],['warm','暖白'],['blue','浅蓝'],['green','柔绿'],['wallpaper','自定义壁纸']],'clock-background',prefs.background)}</div><div class="dos-clock-wallpaper-actions"><button class="dos-clock-choice" data-action="clock-wallpaper-open">选择本地图片</button><button class="dos-clock-choice" data-action="clock-wallpaper-clear" ${prefs.wallpaper?'':'disabled'}>移除壁纸</button><small>仅保存在当前教室终端，本地图片上限 2 MB。</small><input hidden type="file" accept="image/png,image/jpeg,image/webp" data-clock-wallpaper-file></div>`;
   else if(clockEditorTab==='layout')host.innerHTML=`<div class="dos-clock-range-row"><label for="dos-clock-size">数字字号</label><input id="dos-clock-size" type="range" min="72" max="240" step="2" value="${prefs.size}" data-clock-setting="size"><output>${prefs.size}px</output></div><div class="dos-clock-range-row"><label for="dos-clock-weight">字重</label><input id="dos-clock-weight" type="range" min="200" max="700" step="100" value="${prefs.weight}" data-clock-setting="weight"><output>${prefs.weight}</output></div><div class="dos-clock-range-row"><label for="dos-clock-spacing">字距</label><input id="dos-clock-spacing" type="range" min="-8" max="12" step="1" value="${prefs.spacing}" data-clock-setting="spacing"><output>${prefs.spacing}px</output></div><div class="dos-clock-choice-grid">${selectedButtons([['24','24 小时'],['12','12 小时']],'clock-hour-cycle',prefs.hourCycle)}</div><div class="dos-clock-layout-manager"><h3>保存的布局</h3>${layouts.length?layouts.map(item=>`<div class="dos-clock-layout-row"><button class="dos-clock-layout-name" data-action="clock-layout-select" data-id="${escapeHtml(item.id)}" aria-pressed="${selected?.id===item.id}">${escapeHtml(item.name)}</button><button data-action="clock-layout-copy" data-id="${escapeHtml(item.id)}" aria-label="复制 ${escapeHtml(item.name)}">${icon('copy')}</button><button data-action="clock-layout-delete" data-id="${escapeHtml(item.id)}" aria-label="删除 ${escapeHtml(item.name)}">${icon('trash-2')}</button></div>`).join(''):'<p>尚无保存布局。</p>'}<div class="dos-clock-layout-actions"><input type="text" maxlength="32" placeholder="布局名称" aria-label="布局名称" data-clock-layout-name value="${escapeHtml(selected?.name||'')}"><button data-action="clock-layout-save">${selected?'更新布局':'新建布局'}</button>${selected?'<button data-action="clock-layout-rename">重命名</button>':''}<button data-action="clock-layout-reset">恢复默认</button></div></div>`;
-  else if(clockEditorTab==='effect')host.innerHTML=`<div class="dos-clock-choice-grid">${selectedButtons(CLOCK_EFFECTS,'clock-effect',prefs.effect)}</div><p class="dos-clock-help">切换样式与动画互相独立，效果按系统时间更新，不累计计时误差。</p>`;
+  else if(clockEditorTab==='effect')host.innerHTML=`<div class="dos-clock-choice-grid">${selectedButtons(clockStudioRuntime.CLOCK_EFFECTS,'clock-effect',prefs.effect)}</div><p class="dos-clock-help">切换样式与动画互相独立，效果按系统时间更新，不累计计时误差。</p>`;
   else host.innerHTML=`<div class="dos-clock-component-list">${[['showSeconds','显示秒数'],['showDate','显示日期'],['showWeekday','显示星期'],['showNextCourse','下一节课'],['showAnnouncement','班级公告'],['showCountdown','课堂计时']].map(([id,label])=>`<button class="dos-clock-toggle" data-action="clock-component" data-value="${id}" role="switch" aria-checked="${prefs[id]}"><span>${label}</span><i></i></button>`).join('')}</div>`;
 }
 function applyClockPreferences(){const prefs=readClockPreferences(),preview=$('#dos-clock-preview');if(!preview)return;preview.dataset.style=prefs.style;preview.dataset.effect=prefs.effect;preview.dataset.background=prefs.background;preview.style.setProperty('--clock-size',`${prefs.size}px`);preview.style.setProperty('--clock-weight',String(prefs.weight));preview.style.setProperty('--clock-spacing',`${prefs.spacing}px`);preview.style.backgroundImage=prefs.wallpaper&&prefs.background==='wallpaper'?`linear-gradient(rgba(0,0,0,.18),rgba(0,0,0,.32)),url("${prefs.wallpaper}")`:'';}
 function updateClockHands(now){const timeZone=currentState?.settings?.time_zone||'Asia/Shanghai';let parts;try{parts=new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23',timeZone}).formatToParts(now);}catch{parts=new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23',timeZone:'UTC'}).formatToParts(now);}const v=Object.fromEntries(parts.filter(item=>item.type!=='literal').map(item=>[item.type,Number(item.value)])),s=v.second||0,m=v.minute||0,h=v.hour||0;$('#dos-clock-hour-hand')?.style.setProperty('--hand-angle',`${((h%12)+m/60)*30}deg`);$('#dos-clock-minute-hand')?.style.setProperty('--hand-angle',`${(m+s/60)*6}deg`);$('#dos-clock-second-hand')?.style.setProperty('--hand-angle',`${s*6}deg`);}
-function updateClockDetails(prefs){const next=$('#dos-clock-next-course'),announcement=$('#dos-clock-announcement'),countdown=$('#dos-clock-countdown'),timeZone=currentState?.settings?.time_zone||'Asia/Shanghai';if(next){const nowParts=new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone}).formatToParts(new Date()),v=Object.fromEntries(nowParts.filter(item=>item.type!=='literal').map(item=>[item.type,Number(item.value)])),minute=(v.hour||0)*60+(v.minute||0),rows=(currentState?.courses||[]).map(item=>({...item,mins:Number(String(item.start_time||'').slice(0,2))*60+Number(String(item.start_time||'').slice(3,5))})).filter(item=>Number.isFinite(item.mins)&&item.mins>=minute).sort((a,b)=>a.mins-b.mins),course=rows[0];next.hidden=!prefs.showNextCourse||!course;next.textContent=course?`下一节 · ${course.title} · ${course.start_time}`:'';}if(announcement){const item=currentState?.announcement;announcement.hidden=!prefs.showAnnouncement||!item;announcement.textContent=item?`公告 · ${String(item.title||'班级公告')}`:'';}if(countdown){const settings=currentState?.settings||{},status=settings.countdown_status||settings.timer_status||'idle',value=informationWidgetModel({type:'countdown',title:'课堂计时'},{state:currentState||{},now:new Date()}).value;countdown.hidden=!prefs.showCountdown||status==='idle';countdown.textContent=`课堂计时 · ${value}`;}}
+function updateClockDetails(prefs){const next=$('#dos-clock-next-course'),announcement=$('#dos-clock-announcement'),countdown=$('#dos-clock-countdown'),timeZone=currentState?.settings?.time_zone||'Asia/Shanghai';if(next){const nowParts=new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone}).formatToParts(new Date()),v=Object.fromEntries(nowParts.filter(item=>item.type!=='literal').map(item=>[item.type,Number(item.value)])),minute=(v.hour||0)*60+(v.minute||0),rows=(currentState?.courses||[]).map(item=>({...item,mins:Number(String(item.start_time||'').slice(0,2))*60+Number(String(item.start_time||'').slice(3,5))})).filter(item=>Number.isFinite(item.mins)&&item.mins>=minute).sort((a,b)=>a.mins-b.mins),course=rows[0];next.hidden=!prefs.showNextCourse||!course;next.textContent=course?`下一节 · ${course.title} · ${course.start_time}`:'';}if(announcement){const item=currentState?.announcement;announcement.hidden=!prefs.showAnnouncement||!item;announcement.textContent=item?`公告 · ${String(item.title||'班级公告')}`:'';}if(countdown){const settings=currentState?.settings||{},status=settings.countdown_status||settings.timer_status||'idle',value=informationWidgetsRuntime.informationWidgetModel({type:'countdown',title:'课堂计时'},{state:currentState||{},now:new Date()}).value;countdown.hidden=!prefs.showCountdown||status==='idle';countdown.textContent=`课堂计时 · ${value}`;}}
 function updateClock() {
   const time = $('#dos-topbar-time');
   if (time && !time.hidden) time.textContent = new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit'}).format(new Date());
   const value = $('#dos-clock-value'), date = $('#dos-clock-date'),preview=$('#dos-clock-preview');
-  if(value&&date&&preview){const now=new Date(),prefs=readClockPreferences(),timeZone=currentState?.settings?.time_zone||'Asia/Shanghai',text=formatClockValue(now,timeZone,prefs),formattedDate=formatClockDate(now,timeZone,prefs);if(value.dataset.value!==text){value.dataset.value=text;value.replaceChildren(...[...text].map(char=>{const node=document.createElement('span');node.className=char===':'?'dos-clock-separator':'dos-clock-digit';node.textContent=char;return node;}));if(prefs.effect!=='none'){for(const effect of CLOCK_EFFECTS.map(([id])=>id))value.classList.remove(`dos-clock-effect-${effect}`);void value.offsetWidth;value.classList.add(`dos-clock-effect-${prefs.effect}`);}}date.textContent=formattedDate;date.hidden=!formattedDate;updateClockHands(now);updateClockDetails(prefs);}
+  if(value&&date&&preview){const now=new Date(),prefs=readClockPreferences(),timeZone=currentState?.settings?.time_zone||'Asia/Shanghai',text=clockStudioRuntime.formatClockValue(now,timeZone,prefs),formattedDate=clockStudioRuntime.formatClockDate(now,timeZone,prefs);if(value.dataset.value!==text){value.dataset.value=text;value.replaceChildren(...[...text].map(char=>{const node=document.createElement('span');node.className=char===':'?'dos-clock-separator':'dos-clock-digit';node.textContent=char;return node;}));if(prefs.effect!=='none'){for(const effect of clockStudioRuntime.CLOCK_EFFECTS.map(([id])=>id))value.classList.remove(`dos-clock-effect-${effect}`);void value.offsetWidth;value.classList.add(`dos-clock-effect-${prefs.effect}`);}}date.textContent=formattedDate;date.hidden=!formattedDate;updateClockHands(now);updateClockDetails(prefs);}
   updateInformationLiveValues();
   renderLiveActivities();
 }
-function applyClockLayout(id){const prefs=readClockPreferences(),layout=prefs.layouts.find(item=>item.id===id);if(!layout)return;Object.assign(prefs,normalizeClockPreferences(layout.settings));prefs.activeLayoutId=layout.id;saveClockPreferences();renderClockEditor();applyClockPreferences();updateClock();setStatus(`已应用时钟布局“${layout.name}”。`,'info',1800);}
-function handleClockEditorClick(event){const control=event.target.closest('button[data-action^="clock-"]');if(!control)return false;const action=control.dataset.action,prefs=readClockPreferences();if(action==='clock-tab'){clockEditorTab=control.dataset.tab;renderClockEditor();return true;}if(action==='clock-wallpaper-open'){$('[data-clock-wallpaper-file]')?.click();return true;}if(action==='clock-wallpaper-clear'){prefs.wallpaper='';if(prefs.background==='wallpaper')prefs.background='light';saveClockPreferences();applyClockPreferences();renderClockEditor();return true;}if(action==='clock-style'){if(CLOCK_STYLES.some(([id])=>id===control.dataset.value))prefs.style=control.dataset.value;}else if(action==='clock-effect'){if(CLOCK_EFFECTS.some(([id])=>id===control.dataset.value))prefs.effect=control.dataset.value;}else if(action==='clock-background'){prefs.background=control.dataset.value;if(prefs.background==='wallpaper'&&!prefs.wallpaper)setStatus('请选择一张本地图片作为壁纸。','info',2500);}else if(action==='clock-hour-cycle'){prefs.hourCycle=control.dataset.value==='12'?'12':'24';}else if(action==='clock-component'){const key=control.dataset.value;if(['showSeconds','showDate','showWeekday','showNextCourse','showAnnouncement','showCountdown'].includes(key))prefs[key]=!prefs[key];}else if(action==='clock-layout-select'){applyClockLayout(control.dataset.id);return true;}else if(action==='clock-layout-save'){const name=$('[data-clock-layout-name]')?.value.trim();if(!name){setStatus('请先填写布局名称。','error',2500);return true;}if(prefs.activeLayoutId){const current=prefs.layouts.find(item=>item.id===prefs.activeLayoutId);if(current){current.name=name.slice(0,32);current.settings=clockPreferenceSnapshot();}}else{if(prefs.layouts.length>=20){setStatus('最多保存 20 个时钟布局。','error',2500);return true;}const id=`clock_${crypto.randomUUID?.().replaceAll('-','')||Date.now()}`;prefs.layouts.push({id,name:name.slice(0,32),settings:clockPreferenceSnapshot()});prefs.activeLayoutId=id;}saveClockPreferences();renderClockEditor();setStatus('时钟布局已保存。','info',1800);return true;}else if(action==='clock-layout-copy'){const source=prefs.layouts.find(item=>item.id===control.dataset.id);if(!source)return true;if(prefs.layouts.length>=20){setStatus('最多保存 20 个时钟布局。','error',2500);return true;}const id=`clock_${crypto.randomUUID?.().replaceAll('-','')||Date.now()}`;prefs.layouts.push({id,name:`${source.name} 副本`.slice(0,32),settings:normalizeClockPreferences(source.settings)});applyClockLayout(id);return true;}else if(action==='clock-layout-rename'){const current=prefs.layouts.find(item=>item.id===prefs.activeLayoutId),name=$('[data-clock-layout-name]')?.value.trim();if(!current||!name){setStatus('先选择布局并填写新名称。','info',2200);return true;}current.name=name.slice(0,32);saveClockPreferences();renderClockEditor();return true;}else if(action==='clock-layout-delete'){const index=prefs.layouts.findIndex(item=>item.id===control.dataset.id);if(index<0)return true;const [removed]=prefs.layouts.splice(index,1);if(prefs.activeLayoutId===removed.id)prefs.activeLayoutId='';saveClockPreferences();renderClockEditor();setStatus('时钟布局已删除。','info',1800);return true;}else if(action==='clock-layout-reset'){const defaults=normalizeClockPreferences();for(const key of Object.keys(defaults))prefs[key]=defaults[key];prefs.activeLayoutId='';saveClockPreferences();renderClockEditor();applyClockPreferences();updateClock();return true;}else return false;saveClockPreferences();applyClockPreferences();updateClock();renderClockEditor();return true;}
+function applyClockLayout(id){const prefs=readClockPreferences(),layout=prefs.layouts.find(item=>item.id===id);if(!layout)return;Object.assign(prefs,clockStudioRuntime.normalizeClockPreferences(layout.settings));prefs.activeLayoutId=layout.id;saveClockPreferences();renderClockEditor();applyClockPreferences();updateClock();setStatus(`已应用时钟布局“${layout.name}”。`,'info',1800);}
+function handleClockEditorClick(event){const control=event.target.closest('button[data-action^="clock-"]');if(!control)return false;const action=control.dataset.action,prefs=readClockPreferences();if(action==='clock-editor-toggle'){clockEditorOpen=!clockEditorOpen;renderClock();requestAnimationFrame(()=>primarySurface.querySelector(clockEditorOpen?'.dos-clock-editor-close':'.dos-clock-editor-trigger')?.focus());return true;}if(action==='clock-tab'){clockEditorTab=control.dataset.tab;renderClockEditor();return true;}if(action==='clock-wallpaper-open'){$('[data-clock-wallpaper-file]')?.click();return true;}if(action==='clock-wallpaper-clear'){prefs.wallpaper='';if(prefs.background==='wallpaper')prefs.background='light';saveClockPreferences();applyClockPreferences();renderClockEditor();return true;}if(action==='clock-style'){if(clockStudioRuntime.CLOCK_STYLES.some(([id])=>id===control.dataset.value))prefs.style=control.dataset.value;}else if(action==='clock-effect'){if(clockStudioRuntime.CLOCK_EFFECTS.some(([id])=>id===control.dataset.value))prefs.effect=control.dataset.value;}else if(action==='clock-background'){prefs.background=control.dataset.value;if(prefs.background==='wallpaper'&&!prefs.wallpaper)setStatus('请选择一张本地图片作为壁纸。','info',2500);}else if(action==='clock-hour-cycle'){prefs.hourCycle=control.dataset.value==='12'?'12':'24';}else if(action==='clock-component'){const key=control.dataset.value;if(['showSeconds','showDate','showWeekday','showNextCourse','showAnnouncement','showCountdown'].includes(key))prefs[key]=!prefs[key];}else if(action==='clock-layout-select'){applyClockLayout(control.dataset.id);return true;}else if(action==='clock-layout-save'){const name=$('[data-clock-layout-name]')?.value.trim();if(!name){setStatus('请先填写布局名称。','error',2500);return true;}if(prefs.activeLayoutId){const current=prefs.layouts.find(item=>item.id===prefs.activeLayoutId);if(current){current.name=name.slice(0,32);current.settings=clockPreferenceSnapshot();}}else{if(prefs.layouts.length>=20){setStatus('最多保存 20 个时钟布局。','error',2500);return true;}const id=`clock_${crypto.randomUUID?.().replaceAll('-','')||Date.now()}`;prefs.layouts.push({id,name:name.slice(0,32),settings:clockPreferenceSnapshot()});prefs.activeLayoutId=id;}saveClockPreferences();renderClockEditor();setStatus('时钟布局已保存。','info',1800);return true;}else if(action==='clock-layout-copy'){const source=prefs.layouts.find(item=>item.id===control.dataset.id);if(!source)return true;if(prefs.layouts.length>=20){setStatus('最多保存 20 个时钟布局。','error',2500);return true;}const id=`clock_${crypto.randomUUID?.().replaceAll('-','')||Date.now()}`;prefs.layouts.push({id,name:`${source.name} 副本`.slice(0,32),settings:clockStudioRuntime.normalizeClockPreferences(source.settings)});applyClockLayout(id);return true;}else if(action==='clock-layout-rename'){const current=prefs.layouts.find(item=>item.id===prefs.activeLayoutId),name=$('[data-clock-layout-name]')?.value.trim();if(!current||!name){setStatus('先选择布局并填写新名称。','info',2200);return true;}current.name=name.slice(0,32);saveClockPreferences();renderClockEditor();return true;}else if(action==='clock-layout-delete'){const index=prefs.layouts.findIndex(item=>item.id===control.dataset.id);if(index<0)return true;const [removed]=prefs.layouts.splice(index,1);if(prefs.activeLayoutId===removed.id)prefs.activeLayoutId='';saveClockPreferences();renderClockEditor();setStatus('时钟布局已删除。','info',1800);return true;}else if(action==='clock-layout-reset'){const defaults=clockStudioRuntime.normalizeClockPreferences();for(const key of Object.keys(defaults))prefs[key]=defaults[key];prefs.activeLayoutId='';saveClockPreferences();renderClockEditor();applyClockPreferences();updateClock();return true;}else return false;saveClockPreferences();applyClockPreferences();updateClock();renderClockEditor();return true;}
 workspace.addEventListener('change',event=>{if(!event.target.matches('[data-clock-wallpaper-file]'))return;const file=event.target.files?.[0];if(!file)return;if(!['image/png','image/jpeg','image/webp'].includes(file.type)||file.size>2*1024*1024){setStatus('壁纸仅支持 PNG、JPEG 或 WebP，且不超过 2 MB。','error',4500);event.target.value='';return;}const reader=new FileReader();reader.onerror=()=>setStatus('读取壁纸失败，请重试。','error',3500);reader.onload=()=>{const prefs=readClockPreferences();prefs.wallpaper=String(reader.result||'');prefs.background='wallpaper';if(!saveClockPreferences()){setStatus('壁纸无法保存在此终端的浏览器存储中。','error',4500);return;}applyClockPreferences();renderClockEditor();setStatus('本地壁纸已应用到时钟预览。','info',2000);};reader.readAsDataURL(file);});
 function bindMediaPlayer(item){
   const video=$('video[data-dos-media]',primarySurface);
@@ -739,12 +775,13 @@ function bindMediaPlayer(item){
 function selectorMediaRetry(video){if(!video)return;try{video.load();void video.play().catch(()=>setStatus('已重新加载媒体；浏览器阻止自动播放，请点按播放。','info',3500));}catch{setStatus('媒体重新加载失败。','error',3500);}renderLiveActivities();}
 function renderMedia() {
   const queue = currentState?.media_queue || [];
-  if (!queue.length) { primarySurface.innerHTML = `<section class="dos-app-view">${makeHeader('媒体展示')}<div class="dos-surface dos-empty">当前终端的媒体播放队列为空。</div></section>`; return; }
+  if (!queue.length) { primarySurface.innerHTML = `<section class="dos-app-view">${makeHeader('媒体展示')}<div class="dos-surface dos-empty">当前终端的媒体播放队列为空。</div></section>`; finishPrimaryRender(); return; }
   selectedMediaIndex = Math.max(0, Math.min(selectedMediaIndex, queue.length - 1));
   const item = queue[selectedMediaIndex];
   const failed=mediaPlayback.mediaId===String(item.media_id)&&mediaPlayback.error;
   const media = item.kind === 'image' ? `<img src="${escapeHtml(item.url)}" alt="${escapeHtml(item.filename || '媒体图片')}">` : item.kind === 'video' ? `<video src="${escapeHtml(item.url)}" data-dos-media data-media-id="${escapeHtml(String(item.media_id))}" controls playsinline preload="metadata"></video>${failed?`<div class="dos-media-error" role="alert"><strong>媒体播放失败</strong><span>${escapeHtml(mediaPlayback.error)}</span><button class="dos-action" data-action="media-retry">重试加载</button></div>`:''}` : item.kind === 'pdf' ? `<iframe src="${escapeHtml(item.url)}#page=${Number(item.start_page)||1}" title="${escapeHtml(item.filename || 'PDF 课件')}" loading="lazy" sandbox="allow-scripts allow-same-origin"></iframe>` : `<div class="dos-empty">当前资源格式不支持直接预览。</div>`;
   primarySurface.innerHTML = `<section class="dos-app-view">${makeHeader('媒体展示',item.filename || '')}<div class="dos-surface dos-media-player">${media}<div class="dos-media-controls"><button class="dos-action" data-action="media-prev">上一项</button><span>${selectedMediaIndex+1} / ${queue.length}</span><button class="dos-action" data-action="media-next">下一项</button></div><small class="dos-media-note">播放进度来自当前播放器；文件投送与同步任务的后端数据源尚未接入，相关进度不会被模拟。</small></div></section>`;
+  finishPrimaryRender();
   bindMediaPlayer(item);
 }
 function renderTimer() {
@@ -754,6 +791,7 @@ function renderTimer() {
   const status = settings.timer_status || settings.countdown_status || 'idle';
   const title = settings.timer_title || settings.countdown_title || '课堂计时';
   primarySurface.innerHTML = `<section class="dos-app-view">${makeHeader('课堂计时','计时指令由终端服务确认')}<div class="dos-surface dos-timer-view"><p>${escapeHtml(title)}</p><time>${escapeHtml(total)}</time><span>${status==='running'?'计时中':status==='paused'?'已暂停':status==='finished'?'已结束':'未开始'}</span><div class="dos-timer-actions"><button class="dos-action dos-action--primary" data-action="timer-${status==='running'?'pause':status==='paused'?'resume':'start'}">${status==='running'?'暂停':status==='paused'?'继续':'开始'}</button><button class="dos-action" data-action="timer-reset">重置</button></div></div></section>`;
+  finishPrimaryRender();
 }
 function announcementContext(){return{activeApp,whiteboardActive:activeApp==='whiteboard',manualOverrideAt:announcementManualAt};}
 function announcementItems(){
@@ -803,6 +841,7 @@ function renderAnnouncementLayer(snapshot=announcementCenter.snapshot()){
 function renderAnnouncements() {
   const item = currentState?.announcement;
   primarySurface.innerHTML = `<section class="dos-app-view">${makeHeader('班级公告')}${item ? `<article class="dos-surface dos-announcement"><p class="dos-announcement-kind">${escapeHtml(item.category || '班级通知')}</p><h2>${escapeHtml(item.title || '')}</h2><div>${escapeHtml(item.content || '')}</div>${item.published_at?`<time>${escapeHtml(dateString(item.published_at))}</time>`:''}</article>` : '<div class="dos-surface dos-empty">当前没有正在展示的公告。</div>'}</section>`;
+  finishPrimaryRender();
 }
 const SCENE_LAYOUTS=[['single','单应用'],['side-by-side','左右并排'],['stacked','上下分屏'],['floating','浮窗'],['pip','画中画']];
 const SCENE_WEEKDAYS=[['1','一'],['2','二'],['3','三'],['4','四'],['5','五'],['6','六'],['7','日']];
@@ -847,11 +886,19 @@ function captureSceneEditorState(){
     automationEditor={...automationEditor,name:value('name')||automationEditor.name,priority:Math.max(1,Math.min(9,Number(value('priority'))||5)),enabled:primarySurface.querySelector('[data-action="automation-enabled-toggle"]')?.getAttribute('aria-checked')==='true',skipWhileWhiteboard:primarySurface.querySelector('[data-action="automation-whiteboard-toggle"]')?.getAttribute('aria-checked')==='true',skipWhileLocked:primarySurface.querySelector('[data-action="automation-locked-toggle"]')?.getAttribute('aria-checked')==='true',conditions:{appIds:[...primarySurface.querySelectorAll('[data-action="automation-condition-app"][aria-pressed="true"]')].map(button=>button.dataset.app),dnd:condition('dnd'),teachingLocked:condition('teachingLocked'),weekdays:[...primarySurface.querySelectorAll('[data-action="automation-condition-weekday"][aria-pressed="true"]')].map(button=>Number(button.dataset.day))},actions:actions.length?actions:automationEditor.actions,trigger:{...(automationEditor.trigger||{}),type:value('trigger')||automationEditor.trigger?.type||'time',time:value('time')||automationEditor.trigger?.time||'08:00',date:value('date')||automationEditor.trigger?.date||'',idleMinutes:Number(value('idleMinutes')||automationEditor.trigger?.idleMinutes||15),weekdays:[...primarySurface.querySelectorAll('[data-action="automation-weekday"][aria-pressed="true"]')].map(button=>Number(button.dataset.day))}};
   }
 }
+function sceneCard(scene,index,all){
+  const previewOpen=scenePreviewId===scene.id;
+  const layout=SCENE_LAYOUTS.find(([id])=>id===scene.layout)?.[1]||'单应用';
+  const current=String(currentSceneId)===String(scene.id);
+  const auxiliary=scene.secondaryAppId?sceneAppName(scene.secondaryAppId):'无';
+  return `<article class="dos-scene-card" data-scene-id="${escapeHtml(scene.id)}" data-current="${current}"><div class="dos-scene-card-main"><header><div><h3>${escapeHtml(scene.name)}</h3><p>${escapeHtml(scene.description||'未添加用途说明')}</p></div><span class="dos-scene-kind">${scene.builtin?'内置':'自定义'}${current?' · 当前':''}</span></header><dl><div><dt>主应用</dt><dd>${escapeHtml(sceneAppName(scene.appId))}</dd></div><div><dt>辅助窗口</dt><dd>${escapeHtml(auxiliary)}</dd></div><div><dt>窗口布局</dt><dd>${escapeHtml(layout)}</dd></div></dl>${previewOpen?`<div class="dos-scene-preview"><strong>应用组合</strong><span>${escapeHtml(sceneAppName(scene.appId))}${scene.secondaryAppId?` + ${escapeHtml(auxiliary)}`:''} · ${escapeHtml(layout)} · 课堂专注${scene.focusMode?'开启':'关闭'} · 动效${escapeHtml(DISPLAY_MOTION_PROFILES.find(item=>item.id===scene.motionProfile)?.label||'均衡')}</span></div>`:''}<footer><button class="dos-action dos-action--primary" data-action="scene-run" data-id="${escapeHtml(scene.id)}">${current?'重新应用':'立即应用'}</button><button class="dos-action" data-action="scene-preview" data-id="${escapeHtml(scene.id)}" aria-expanded="${previewOpen}">${previewOpen?'收起预览':'预览'}</button><button class="dos-action" data-action="scene-edit" data-id="${escapeHtml(scene.id)}">编辑</button><button class="dos-action" data-action="scene-duplicate" data-id="${escapeHtml(scene.id)}">复制</button><button class="dos-icon-button dos-scene-order" data-action="scene-move-up" data-id="${escapeHtml(scene.id)}" aria-label="上移 ${escapeHtml(scene.name)}" ${index===0?'disabled':''}>${icon('chevron-up')}</button><button class="dos-icon-button dos-scene-order" data-action="scene-move-down" data-id="${escapeHtml(scene.id)}" aria-label="下移 ${escapeHtml(scene.name)}" ${index===all.length-1?'disabled':''}>${icon('chevron-down')}</button><button class="dos-icon-button dos-scene-delete" data-action="scene-delete" data-id="${escapeHtml(scene.id)}" aria-label="${scene.builtin?'内置场景不可删除':'删除 '+escapeHtml(scene.name)}" ${scene.builtin?'disabled':''}>${icon('trash-2')}</button></footer></div></article>`;
+}
 function renderScenes(){
   ensureSceneSystem();const tabs=`<div class="dos-scene-tabs" role="tablist" aria-label="场景和自动化"><button role="tab" data-action="scene-tab" data-value="scenes" aria-selected="${sceneTab==='scenes'}">教学场景</button><button role="tab" data-action="scene-tab" data-value="automation" aria-selected="${sceneTab==='automation'}">自动化规则</button></div>`;let content='';
   if(sceneTab==='scenes'){const all=sceneManager.list();content=sceneEditor?renderSceneEditor():`<div class="dos-scene-toolbar"><p>六个内置教学场景可直接运行或复制修改。配置按当前班级和此 Display OS 终端隔离。</p><button class="dos-action dos-action--primary" data-action="scene-create">新建场景</button></div><div class="dos-scene-list">${all.map((scene,index)=>sceneCard(scene,index,all)).join('')}</div>`;}
   else{const snapshot=automationEngine.snapshot,hold=snapshot.holdUntil?new Date(snapshot.holdUntil):null,holdValue=hold&&!Number.isNaN(hold.valueOf())?`${hold.getFullYear()}-${String(hold.getMonth()+1).padStart(2,'0')}-${String(hold.getDate()).padStart(2,'0')}T${String(hold.getHours()).padStart(2,'0')}:${String(hold.getMinutes()).padStart(2,'0')}`:'';const history=automationEngine.history().slice(0,6);content=automationEditor?renderAutomationEditor():`<section class="dos-automation-policy"><div><strong>服务端自动化</strong><p>规则和执行记录由服务端保存；目标终端在线时接收，过期触发不会补播。</p></div><button class="dos-switch" role="switch" aria-checked="${!snapshot.paused}" data-action="automation-pause-toggle" aria-label="${snapshot.paused?'恢复':'暂停'}自动化"><span></span></button></section><section class="dos-automation-hold"><label>保持当前场景至本地时间 <input type="datetime-local" data-automation-hold value="${holdValue}"></label><button class="dos-action" data-action="automation-hold-save">${snapshot.holdUntil?'更新保持时间':'设置保持时间'}</button><button class="dos-action" data-action="automation-hold-clear" ${snapshot.holdUntil?'':'disabled'}>清除</button></section><div class="dos-scene-toolbar"><p>目标终端：本机（${escapeHtml(currentState?.class_info?.name||'当前班级')}） · 支持条件、动作链、优先级与执行预览。</p><button class="dos-action dos-action--primary" data-action="automation-create">新建规则</button></div>${automationEngine.list().length?`<div class="dos-automation-list">${automationEngine.list().map(automationCard).join('')}</div>`:'<div class="dos-scene-empty"><strong>还没有自动化规则</strong><span>新规则默认关闭；服务端会在符合条件时通知目标终端。</span></div>'}<section class="dos-automation-history"><h2>最近执行记录</h2>${history.length?history.map(item=>`<div class="dos-automation-history-row"><strong>${escapeHtml(item.ruleName)}</strong><span>${escapeHtml(sceneManager.get(item.sceneId)?.name||'无场景动作')}</span><time>${escapeHtml(new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(item.createdAt))}</time><em data-state="${escapeHtml(item.status)}">${item.status==='success'?'已完成':item.status==='failed'?'失败':item.status==='skipped'?'已跳过':item.status==='cancelled'?'已取消':item.status==='expired'?'已过期':'执行中'}</em>${item.detail?`<small>${escapeHtml(item.detail)}</small>`:''}${['pending','received'].includes(item.status)?`<button class="dos-action" data-action="automation-cancel-run" data-id="${escapeHtml(item.executionId)}">取消</button>`:''}</div>`).join(''):'<p>尚无执行记录。</p>'}</section>`;}
   primarySurface.innerHTML=`<section class="dos-app-view dos-scene-manager">${makeHeader('教学场景','组合 Display OS 应用、窗口与终端偏好')}${tabs}<div class="dos-scene-content">${content}</div></section>`;
+  finishPrimaryRender();
 }
 
 function normalizeFocusPreferences(value){const source=value&&typeof value==='object'?value:{};return{doNotDisturb:source.doNotDisturb===true,teachingLocked:source.teachingLocked===true,hideDock:source.hideDock===true};}
@@ -1011,15 +1058,16 @@ function renderSettings() {
   const motion=motionController.snapshot();
   const selectedEffect=DISPLAY_MOTION_EFFECTS.find(item=>item.id===motion.effect)||DISPLAY_MOTION_EFFECTS[0];
   primarySurface.innerHTML = `<section class="dos-app-view dos-settings-app">${makeHeader('Display OS 设置','仅本终端本系统的运行偏好')}<section class="dos-surface"><div class="dos-row-list"><div class="dos-row"><strong>外观</strong><span>${settings.theme==='dark'?'深色':'浅色'}</span></div><div class="dos-row"><strong>顶部样式</strong><span>${settings.topbar_style==='pill'?'胶囊':settings.topbar_style==='separated'?'分离信息':'极简'}</span></div><div class="dos-row"><strong>Dock 位置</strong><span>${settings.dock_position==='left'?'左侧':'底部'}</span></div><div class="dos-row"><strong>启动应用</strong><span>${escapeHtml(appTitle(settings.startup_app||'home'))}</span></div><div class="dos-row"><strong>系统配置版本</strong><span>${Number(currentState?.display_os?.revision||0)}</span></div><div class="dos-row"><strong>运行系统</strong><span>${currentSystem().active_system==='display-os'?'Display OS':'Classic OS'}</span></div></div></section><section class="dos-motion-studio" aria-labelledby="dos-motion-title"><header class="dos-motion-heading"><div><h2 id="dos-motion-title">动态效果</h2><p>仅保存在此终端的 Display OS 偏好中</p></div><button class="dos-switch" role="switch" aria-checked="${motion.enabled}" data-action="motion-toggle" aria-label="启用动态效果"><span></span></button></header><div class="dos-motion-preview-stage" data-motion-preview-stage data-preview-frame="0" aria-live="polite"><span>${escapeHtml(selectedEffect.label)}预览</span><strong data-motion-preview-copy>知识展示 → 综合信息</strong><button class="dos-action" data-action="motion-preview" aria-label="预览当前动态效果" ${motion.enabled?'':'disabled'}>预览当前效果</button></div><p class="dos-motion-current">当前：${escapeHtml(selectedEffect.label)} · ${DISPLAY_MOTION_PROFILES.find(item=>item.id===motion.profile)?.label||'均衡'}${motion.effectiveProfile!==motion.profile?`（实际采用${motion.effectiveProfile==='performance'?'性能':'均衡'}级别）`:''}</p><div class="dos-motion-effects" aria-label="场景切换效果">${DISPLAY_MOTION_EFFECTS.map(item=>`<button class="dos-motion-effect" data-action="motion-effect" data-value="${item.id}" aria-pressed="${motion.effect===item.id}"><strong>${escapeHtml(item.label)}</strong><span>${escapeHtml(item.description)}</span><small>用于真实工作区切换</small></button>`).join('')}</div><div class="dos-motion-profiles" role="group" aria-label="动效性能级别">${DISPLAY_MOTION_PROFILES.map(item=>`<button class="dos-motion-profile" data-action="motion-profile" data-value="${item.id}" aria-pressed="${motion.profile===item.id}">${item.label}</button>`).join('')}</div><label class="dos-motion-range"><span>切换时长</span><input type="range" min="600" max="1200" step="50" value="${motion.duration}" data-motion-setting="duration"><output>${motion.duration} ms</output></label><label class="dos-motion-range"><span>动效强度</span><input type="range" min="10" max="100" step="5" value="${motion.intensity}" data-motion-setting="intensity"><output>${motion.intensity}%</output></label><div class="dos-row dos-motion-reduced"><strong>遵循系统减少动态效果</strong><button class="dos-switch" role="switch" aria-checked="${motion.respectReducedMotion}" data-action="motion-reduced" aria-label="遵循系统减少动态效果"><span></span></button></div><p class="dos-setting-note">设备开启减少动态效果或选择“性能”时，工作区切换会自动降为轻量反馈。</p></section><section class="dos-settings-transfer" aria-labelledby="dos-snapshot-title"><header><div><h2 id="dos-snapshot-title">配置快照</h2><p>可迁移 Display OS 本地偏好和场景；保存到服务器后可由管理员复制到其他终端，不包含账号凭据或知识内容。</p></div></header><div class="dos-settings-transfer-actions"><button class="dos-action" data-action="snapshot-export">${icon('download')}导出快照</button><button class="dos-action" data-action="snapshot-import">${icon('upload')}导入到本终端</button><button class="dos-action" data-action="snapshot-upload">保存到服务器</button></div><input type="file" accept="application/json,.json" data-settings-snapshot-file hidden></section></section>`;
+  finishPrimaryRender();
 }
 
 function currentSettingsSnapshot(){
   ensureSceneSystem();
   let readingLayout='full';try{readingLayout=localStorage.getItem(`classnote.display-os.reading-layout.${terminalId}`)||'full';}catch{}
-  return createDisplaySettingsSnapshot({clock:readClockPreferences(),windows:windowManager.snapshot,motion:motionController.snapshot(),liveActivities:readLiveActivityPreferences(),whiteboard:readBoardPreferences(),readingLayout,scenes:sceneManager,automation:automationEngine,focus:focusMode,focusPreferences,activeSceneId:currentSceneId});
+  return settingsSnapshotRuntime.createDisplaySettingsSnapshot({clock:readClockPreferences(),windows:windowManager.snapshot,motion:motionController.snapshot(),liveActivities:readLiveActivityPreferences(),whiteboard:readBoardPreferences(),readingLayout,scenes:sceneManager,automation:automationEngine,focus:focusMode,focusPreferences,activeSceneId:currentSceneId});
 }
 function downloadSettingsSnapshot(){
-  try{const data=exportDisplaySettingsSnapshot(currentSettingsSnapshot()),url=URL.createObjectURL(new Blob([data],{type:'application/json'})),link=document.createElement('a');link.href=url;link.download=`classnote-display-os-settings-${new Date().toISOString().slice(0,10)}.json`;link.click();window.setTimeout(()=>URL.revokeObjectURL(url),30_000);setStatus('Display OS 配置快照已导出。','info',2500);}
+  try{const data=settingsSnapshotRuntime.exportDisplaySettingsSnapshot(currentSettingsSnapshot()),url=URL.createObjectURL(new Blob([data],{type:'application/json'})),link=document.createElement('a');link.href=url;link.download=`classnote-display-os-settings-${new Date().toISOString().slice(0,10)}.json`;link.click();window.setTimeout(()=>URL.revokeObjectURL(url),30_000);setStatus('Display OS 配置快照已导出。','info',2500);}
   catch(error){setStatus(`配置快照导出失败：${error.message}`,'error',5000);}
 }
 function serverSnapshotPayloadFromLocal(snapshot){
@@ -1048,7 +1096,7 @@ function showSettingsSnapshotPreview(snapshot,fileName){
   importedSettingsSnapshot=snapshot;
   const className=currentState?.class_info?.name||currentState?.class_info?.class_name||'当前班级';
   const current=currentSettingsSnapshot();
-  const clockName=id=>CLOCK_STYLES.find(([style])=>style===id)?.[1]||'默认样式';
+  const clockName=id=>clockStudioRuntime.CLOCK_STYLES.find(([style])=>style===id)?.[1]||'默认样式';
   overlayRoot.innerHTML=`<div class="dos-dialog-backdrop" data-snapshot-backdrop><section class="dos-dialog dos-snapshot-dialog" role="alertdialog" aria-modal="true" aria-labelledby="dos-snapshot-confirm-title"><h2 id="dos-snapshot-confirm-title">导入 Display OS 配置？</h2><p>文件：${escapeHtml(fileName)}<br>目标：${escapeHtml(className)} · 本终端</p><div class="dos-snapshot-diff"><div><span>主工作区</span><strong>${escapeHtml(appTitle(current.preferences.windows.mainApp))} → ${escapeHtml(appTitle(snapshot.preferences.windows.mainApp))}</strong></div><div><span>时钟样式</span><strong>${escapeHtml(clockName(current.preferences.clock.style))} → ${escapeHtml(clockName(snapshot.preferences.clock.style))}</strong></div><div><span>教学场景</span><strong>${current.classroom.scenes.scenes.length} → ${snapshot.classroom.scenes.scenes.length}</strong></div><div><span>自动化规则</span><strong>${current.classroom.automation.rules.length} → ${snapshot.classroom.automation.rules.length}（全部关闭）</strong></div></div><ul><li>将恢复白板、阅读及动效偏好。</li><li>将替换本班级在此终端的教学场景与自动化规则。</li><li>导入的自动化规则全部关闭并暂停，需要检查后手动启用。</li><li>不会修改服务端配置、Classic OS 设置、知识内容或终端凭据。</li></ul><div class="dos-dialog-actions"><button class="dos-action" data-action="snapshot-cancel">取消</button><button class="dos-action dos-action--primary" data-action="snapshot-confirm">确认导入</button></div></section></div>`;
   overlayRoot.querySelector('[data-action="snapshot-cancel"]')?.focus();
 }
@@ -1056,7 +1104,7 @@ async function readSettingsSnapshotFile(input){
   const file=input.files?.[0];input.value='';if(!file)return;
   if(file.size>6*1024*1024){setStatus('配置文件超过 6 MiB 限制。','error',4000);return;}
   if(!preview&&currentSystem().active_system!=='display-os'){setStatus('只有当前正在运行 Display OS 时才能导入新版配置。','error',4000);return;}
-  try{const text=await file.text(),snapshot=validateDisplaySettingsSnapshot(text,{apps});showSettingsSnapshotPreview(snapshot,file.name);}
+  try{const text=await file.text(),snapshot=settingsSnapshotRuntime.validateDisplaySettingsSnapshot(text,{apps});showSettingsSnapshotPreview(snapshot,file.name);}
   catch(error){setStatus(`配置文件未通过校验：${error.message}`,'error',5000);}
 }
 function handleSettingsTransferClick(event){
@@ -1116,6 +1164,7 @@ function renderWhiteboard() {
   const colors=BOARD_COLORS.map(color=>`<button class="dos-board-swatch" data-board-color="${color}" aria-label="画笔颜色 ${color}" aria-pressed="${prefs.color.toLowerCase()===color.toLowerCase()}" style="--swatch:${color}"></button>`).join('');
   const shapeButtons=[['line','直线','minus'],['rectangle','矩形','square'],['ellipse','椭圆','circle'],['arrow','箭头','arrow-up-right']].map(([id,label,glyph])=>`<button data-board-shape="${id}" aria-pressed="${prefs.shapeType===id}">${icon(glyph)}<span>${label}</span></button>`).join('');
   primarySurface.innerHTML=`<section class="dos-app-view dos-board-app">${makeHeader('电子白板','本地绘制 · 退出时清空本次会话')}<div class="dos-board" id="dos-board" data-background="${page.background}"><canvas id="dos-board-canvas" aria-label="白板绘图区域"></canvas><canvas id="dos-board-preview-canvas" aria-hidden="true"></canvas><div id="dos-board-settings-panel" class="dos-board-settings-panel" hidden><div class="dos-board-tool-types" role="group" aria-label="画笔类型">${[['pen','圆珠笔','pen-tool'],['pencil','铅笔','pencil'],['highlighter','荧光笔','highlighter']].map(([id,label,glyph])=>`<button data-board-pen-type="${id}" aria-pressed="${active===id}">${icon(glyph)}<span>${label}</span></button>`).join('')}</div><div class="dos-board-shapes" role="group" aria-label="几何图形">${shapeButtons}</div><div class="dos-board-colors" role="group" aria-label="常用颜色">${colors}</div><label class="dos-board-size"><span>笔画粗细</span><input type="range" min="1" max="24" value="${prefs.width}" data-board-width><output>${prefs.width}px</output></label><label class="dos-board-size"><span>橡皮大小</span><input type="range" min="8" max="72" step="2" value="${prefs.eraserWidth}" data-board-eraser-width><output>${prefs.eraserWidth}px</output></label><div class="dos-board-backgrounds" role="group" aria-label="画布背景">${[['white','白色'],['grid','网格'],['dark','深色']].map(([id,label])=>`<button data-board-background="${id}" aria-pressed="${page.background===id}">${label}</button>`).join('')}</div></div><div id="dos-board-pages-panel" class="dos-board-pages-panel" hidden></div><div id="dos-board-toolbar" class="dos-board-toolbar"><div class="dos-board-tools-left"><button data-action="board-undo" aria-label="撤销" ${page.history.length?'':'disabled'}>${icon('undo-2')}</button><button data-action="board-redo" aria-label="重做" ${page.redo.length?'':'disabled'}>${icon('redo-2')}</button></div><div class="dos-board-tools-main"><button data-action="board-pen" aria-label="画笔设置" aria-pressed="${tool==='pen'}" aria-expanded="false">${icon(active==='pencil'?'pencil':active==='highlighter'?'highlighter':'pen-tool')}<i style="--swatch:${prefs.color}"></i></button><button data-action="board-eraser" aria-label="橡皮擦" aria-pressed="${tool==='eraser'}" aria-expanded="false">${icon('eraser')}</button><button data-action="board-shape" aria-label="几何图形" aria-pressed="${tool==='shape'}" aria-expanded="false">${icon(prefs.shapeType==='ellipse'?'circle':prefs.shapeType==='line'?'minus':prefs.shapeType==='arrow'?'arrow-up-right':'square')}</button><button data-action="board-clear" aria-label="清空当前页面">${icon('trash-2')}</button></div><div class="dos-board-page-controls"><button data-action="board-page-prev" aria-label="上一页" ${boardPageIndex===0?'disabled':''}>${icon('chevron-left')}</button><button data-action="board-pages" aria-label="管理白板页面" aria-expanded="false">${boardPageIndex+1} / ${boardPages.length}</button><button data-action="board-page-next" aria-label="下一页" ${boardPageIndex===boardPages.length-1?'disabled':''}>${icon('chevron-right')}</button><button data-action="board-page-new" aria-label="新建白板页面">${icon('plus')}</button></div></div></div></section>`;
+  finishPrimaryRender();
   const canvas=$('#dos-board-canvas'),previewCanvas=$('#dos-board-preview-canvas'),bounds=canvas.getBoundingClientRect(),dpr=Math.min(2,window.devicePixelRatio||1);
   canvas.width=Math.max(1,Math.floor(bounds.width*dpr));canvas.height=Math.max(1,Math.floor(bounds.height*dpr));
   const ctx=canvas.getContext('2d');ctx.scale(dpr,dpr);ctx.lineCap='round';ctx.lineJoin='round';
@@ -1213,6 +1262,7 @@ function renderDiagnostics(){
   const data=diagnosticSnapshot(),status=diagnosticConnection.status==='failed'?'异常':diagnosticConnection.status==='checked'?'正常':data.service;
   const rows=[['运行版本',data.version],['构建时间',data.buildTime?new Date(data.buildTime).toLocaleString():'未知'],['终端标识',data.terminal],['当前浏览器视口',data.viewport],['设备屏幕 / DPR',`${data.screen} · DPR ${data.pixelRatio}`],['运行系统',data.system],['当前应用',data.app],['窗口布局',`${data.windowLayout}${data.secondaryApp!=='无'?` · ${data.secondaryApp}`:''}`],['网络状态',data.network],['服务连接',`${status}${diagnosticConnection.detail?` · ${diagnosticConnection.detail}`:''}`],['状态接口耗时',data.roundTripMs==null?'未检测':`${data.roundTripMs} ms`],['最近同步',data.lastSync?new Date(data.lastSync).toLocaleString():'尚无成功同步'],['Display OS 配置修订',String(data.configRevision)],['本地字体',data.font],['浏览器堆内存',data.memoryMb==null?'浏览器未提供':`${data.memoryMb} MB`],['站点存储用量',data.storage?.usage==null?'不可用':`${formatBytes(data.storage.usage)} / ${data.storage.quota?formatBytes(data.storage.quota):'配额未知'}`],['最近活动异常',String(data.recentErrors.length)]];
   primarySurface.innerHTML=`<section class="dos-app-view dos-diagnostics-app">${makeHeader('系统诊断','仅展示当前浏览器可实际读取的信息')}<section class="dos-diagnostics-toolbar"><span data-diagnostic-checked>${diagnosticLastChecked?`最近检测 ${new Date(diagnosticLastChecked).toLocaleTimeString()}`:'尚未主动检测'}</span><button class="dos-action dos-action--primary" data-action="diagnostic-check" ${diagnosticConnection.status==='checking'?'disabled':''}>${diagnosticConnection.status==='checking'?'检测中…':'检测连接'}</button><button class="dos-action" data-action="diagnostic-export">导出脱敏报告</button><button class="dos-action" data-action="diagnostic-fps" ${diagnosticFps==='measuring'?'disabled':''}>${diagnosticFps==='measuring'?'测量中…':'测量渲染帧率'}</button></section><section class="dos-diagnostics-list" aria-label="运行状态">${rows.map(([label,value])=>`<div><span>${escapeHtml(label)}</span><strong>${escapeHtml(String(value))}</strong></div>`).join('')}${diagnosticFps&&diagnosticFps!=='measuring'?`<div><span>实测动画帧率</span><strong>${diagnosticFps} FPS（约 1 秒取样）</strong></div>`:''}</section><section class="dos-diagnostics-list" aria-label="服务端状态">${serverDiagnosticRows().map(([label,value])=>`<div><span>${escapeHtml(label)}</span><strong>${escapeHtml(String(value))}</strong></div>`).join('')}${Array.isArray(diagnosticServer?.unavailable)?diagnosticServer.unavailable.map(text=>`<div><span>不可用</span><strong>${escapeHtml(text)}</strong></div>`).join(''):''}</section><section class="dos-diagnostics-errors"><h2>近期连接与系统活动</h2>${data.recentErrors.length?data.recentErrors.map(item=>`<article><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(item.detail)}</span><time>${escapeHtml(new Date(item.createdAt).toLocaleString())}</time></article>`).join(''):'<p>当前没有记录到连接或系统异常。</p>'}</section><p class="dos-diagnostics-note">服务端一栏为本班数据卷内可安全读取的服务、数据库与媒体统计；服务器 CPU、内存与原始日志只向管理员诊断页提供，浏览器无法读取的指标会明确标为不可用。导出报告不包含终端凭据、班级内容或完整终端 ID。</p></section>`;
+  finishPrimaryRender();
   const diagnosticToolbar=$('.dos-diagnostics-toolbar');
   if(diagnosticToolbar){
     diagnosticToolbar.insertAdjacentHTML('beforeend',safeMode?'<button class="dos-action" data-action="diagnostic-safe-exit">退出安全模式</button>':'<button class="dos-action" data-action="diagnostic-safe-mode">重启至安全模式</button>');
@@ -1241,6 +1291,8 @@ function exportDiagnosticReport(){
   link.href=url;link.download=`classnote-display-diagnostics-${new Date().toISOString().slice(0,10)}.json`;link.click();window.setTimeout(()=>URL.revokeObjectURL(url),30_000);setStatus('已导出脱敏诊断报告。','info',2200);
 }
 function renderApp(id) {
+  primarySurface.dataset.activeApp=id;
+  workspace.dataset.activeApp=id;
   if (id==='home') renderHome();
   else if (id==='knowledge') renderKnowledge();
   else if (id==='information') renderInformation();
@@ -1253,9 +1305,7 @@ function renderApp(id) {
   else if (id==='scenes') renderScenes();
   else if (id==='diagnostics') { renderDiagnostics(); void loadServerDiagnostics(); }
   else renderSettings();
-  const primary = primarySurface.firstElementChild;
-  primary?.classList.add('dos-primary-window');
-  applyWindowLayout();
+  finishPrimaryRender();
 }
 function secondaryWindowUrl(appId) {
   const query = new URLSearchParams({ window_app: appId });
@@ -1471,7 +1521,13 @@ if (!embeddedApp) windowManager.subscribe(() => { applyWindowLayout(); renderDoc
 function renderDock() {
   const active = activeApp;
   const configured = config();
-  dock.innerHTML = apps.filter(item => !['home','settings'].includes(item.id)).map(item => `<button class="dos-dock-button" data-open-app="${item.id}" aria-label="${escapeHtml(item.name)}" aria-current="${active===item.id?'page':'false'}" aria-haspopup="${windowManager.snapshot.secondaryApp===item.id?'true':'false'}" title="${escapeHtml(item.name)}">${icon(item.icon)}</button>`).join('');
+  const allDockApps=apps.filter(item => !['home','settings'].includes(item.id));
+  const compact=matchMedia('(max-width: 700px)').matches&&configured.dock_position!=='left';
+  const primaryMobileApps=new Set(['knowledge','information','courses','clock','whiteboard']);
+  const visibleDockApps=compact?allDockApps.filter(item=>primaryMobileApps.has(item.id)||item.id===active):allDockApps;
+  dock.dataset.compact=String(compact);
+  dock.setAttribute('aria-label',compact?'常用应用 Dock；其他应用可从顶部应用中心打开':'应用 Dock');
+  dock.innerHTML = visibleDockApps.map(item => `<button class="dos-dock-button" data-open-app="${item.id}" aria-label="${escapeHtml(item.name)}" aria-current="${active===item.id?'page':'false'}" aria-haspopup="${windowManager.snapshot.secondaryApp===item.id?'true':'false'}" title="${escapeHtml(item.name)}">${icon(item.icon)}</button>`).join('');
   dock.dataset.position = configured.dock_position === 'left' ? 'left' : 'bottom';
   const hideForWorkspace = activeApp === 'whiteboard' || Boolean(embeddedApp);
   const hideForPreference = configured.dock_auto_hide === true && activeApp !== 'home' && !dockTemporarilyVisible;
@@ -1509,6 +1565,7 @@ function revealDockAtEdge(event) {
 function setActiveApp(id) {
   if (!['home',...apps.map(item=>item.id)].includes(id)) id='home';
   const previousApp=activeApp;
+  if(previousApp==='clock'&&id!=='clock')clockEditorOpen=false;
   activeApp=id;
   if (id==='whiteboard') { /* ownership is acquired before changing the view */ }
   if (!preview && !embeddedApp && id!=='whiteboard') { try { localStorage.setItem(`classnote.display-os.app.${terminalId}`,id); } catch {} }
@@ -1541,6 +1598,8 @@ async function openApp(id) {
   if(safeMode&&!['home','settings','diagnostics'].includes(id)){setStatus('安全模式下仅开放桌面、设置与诊断。','error',4000);return;}
   const revision=++appOpenRevision;
   if (embeddedApp && id !== embeddedApp) return;
+  try{await ensureAppRuntime(id);}catch(error){setStatus(`${appTitle(id)}模块无法加载：${error.message}`,'error',5000);return;}
+  if(revision!==appOpenRevision)return;
   if(id==='whiteboard'&&activeApp!=='whiteboard'){
     if(embeddedApp){setStatus('白板必须在主工作区打开。','info',2500);return;}
     try{await setBoardOwnership(true);}catch(error){setStatus(`白板暂不可用：${error.message}`,'error',6000);return;}
@@ -1611,7 +1670,7 @@ async function refreshState({quiet=false}={}) {
 }
 async function beginPairing(){
   if (embeddedApp) { setStatus('请先在主屏完成终端绑定。','error'); return; }
-  try{const result=await api('/api/display/pairing-code',{method:'POST',body:{terminal_id:terminalId,terminal_token:terminalToken,terminal_name:'ClassNote Display OS'}});if(result.paired){location.reload();return;}pairCode=result.code||'';primarySurface.innerHTML=`<section class="dos-pairing"><h1>绑定教室终端</h1><p>在管理端进入终端管理，输入此配对码。</p><strong>${escapeHtml(pairCode||'正在生成…')}</strong><small>${escapeHtml(dateString(result.expires_at))} 失效</small></section>`;const watch=setInterval(async()=>{try{const status=await api('/api/display/pairing-status',{method:'POST',body:{terminal_id:terminalId,code:pairCode}});if(status.paired){clearInterval(watch);location.reload();}}catch{}},3000);}catch(error){setStatus(`无法生成配对码：${error.message}`,'error');}
+  try{const result=await api('/api/display/pairing-code',{method:'POST',body:{terminal_id:terminalId,terminal_token:terminalToken,terminal_name:'ClassNote Display OS'}});if(result.paired){location.reload();return;}pairCode=result.code||'';primarySurface.innerHTML=`<section class="dos-pairing"><h1>绑定教室终端</h1><p>在管理端进入终端管理，输入此配对码。</p><strong>${escapeHtml(pairCode||'正在生成…')}</strong><small>${escapeHtml(dateString(result.expires_at))} 失效</small></section>`;finishPrimaryRender();const watch=setInterval(async()=>{try{const status=await api('/api/display/pairing-status',{method:'POST',body:{terminal_id:terminalId,code:pairCode}});if(status.paired){clearInterval(watch);location.reload();}}catch{}},3000);}catch(error){setStatus(`无法生成配对码：${error.message}`,'error');}
 }
 async function sendHeartbeat() {
   if(preview||embeddedApp||heartbeatBusy||!currentState)return;
@@ -1680,7 +1739,7 @@ overlayRoot.addEventListener('click',event=>{
   if(control?.dataset.action==='snapshot-cancel'||event.target.matches('[data-snapshot-backdrop]')){importedSettingsSnapshot=null;overlayRoot.replaceChildren();return;}
   if(control?.dataset.action==='snapshot-confirm'){
     if(!importedSettingsSnapshot)return;
-    try{applyDisplaySettingsSnapshot(importedSettingsSnapshot,{storage:localStorage,terminalId,scope:sceneScope,apps});importedSettingsSnapshot=null;location.reload();}
+    try{settingsSnapshotRuntime.applyDisplaySettingsSnapshot(importedSettingsSnapshot,{storage:localStorage,terminalId,scope:sceneScope,apps});importedSettingsSnapshot=null;location.reload();}
     catch(error){setStatus(`配置导入失败：${error.message}`,'error',6000);}
     return;
   }
@@ -1774,6 +1833,7 @@ for(const activityEvent of ['pointerdown','pointermove','keydown','wheel','touch
 window.addEventListener('offline',()=>{activityCenter.push({category:'network',title:'网络连接已断开',detail:'本终端将继续显示已加载内容；依赖服务端的更新暂不可用。',priority:'important',dedupeKey:'network-offline'});if($('.dos-notification-list',overlayRoot))renderNotificationList();setStatus('网络连接已断开，正在使用已加载内容。','info',4500);});
 window.addEventListener('online',()=>{activityCenter.push({category:'network',title:'浏览器网络已恢复',detail:safeMode?'安全模式下不会启动后台同步。':'正在重新校验 ClassNote 服务状态。',dedupeKey:'network-online'});if($('.dos-notification-list',overlayRoot))renderNotificationList();if(!safeMode)void refreshState({quiet:true}).then(sendHeartbeat).catch(()=>{});});
 window.addEventListener('resize',applyWindowLayout,{passive:true});
+matchMedia('(max-width: 700px)').addEventListener?.('change',renderDock);
 liveActivityRoot?.addEventListener('click',event=>{
   const control=event.target.closest('[data-action]');if(!control)return;
   const action=control.dataset.action,prefs=readLiveActivityPreferences();
@@ -1798,7 +1858,7 @@ workspace.addEventListener('click',event=>{
 
 async function boot(){
   try{
-    if(embeddedApp&&!apps.some(item=>item.id===embeddedApp&&item.windowable!==false)){primarySurface.innerHTML='<section class="dos-surface dos-empty">此应用需要独占主工作区，请从大屏主窗口打开。</section>';return;}
+    if(embeddedApp&&!apps.some(item=>item.id===embeddedApp&&item.windowable!==false)){primarySurface.innerHTML='<section class="dos-surface dos-empty">此应用需要独占主工作区，请从大屏主窗口打开。</section>';finishPrimaryRender();return;}
     if(!safeMode)await refreshState({quiet:true});else{document.body.dataset.safeMode='true';currentState=null;}
     if(!preview&&!safeMode&&currentSystem().desired_system!=='display-os'){void leaveForClassicOS();return;}
     const initial=config().startup_app||'home';
