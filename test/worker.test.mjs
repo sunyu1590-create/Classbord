@@ -1287,7 +1287,7 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(teachingLocked, false);
     assert.ok(Number.isFinite(Date.parse(networkReconnectedAt)), 'the terminal interaction snapshot records when this stale terminal reconnected');
     assert.deepEqual(legacyInteractionState, {
-      active_tool: 'annotation', whiteboard_active: false, whiteboard_local_active: false, whiteboard_state: 'IDLE',
+      active_tool: 'annotation', active_app: 'home', do_not_disturb: false, focus_mode: false, manual_scene_at: '', whiteboard_active: false, whiteboard_local_active: false, whiteboard_state: 'IDLE',
       whiteboard_remote_session_id: '', whiteboard_remote_expires_at: '', annotation_active: true, whiteboard_page: 3,
       whiteboard_pages: 5, whiteboard_sync: '已同步', timer_status: 'running', timer_type: 'countdown',
       timer_remaining_seconds: 241, image_zoom_active: true, image_zoom_scale: 1.75,

@@ -135,7 +135,35 @@ export class DisplayMotionController {
     globalThis.requestAnimationFrame(sample);
   }
 
-  async transition(element, update, { effect = this.preferences.effect, force = false, viewName = 'dos-display-surface' } = {}) {
+  preload(resources = [], { timeoutMs = 4000 } = {}) {
+    const urls = [...new Set((Array.isArray(resources) ? resources : []).filter(url => typeof url === 'string' && /^\/[A-Za-z0-9_./-]+$/.test(url)))].slice(0, 10);
+    if (!this.document?.head || !urls.length) return Promise.resolve({ requested: 0, ready: false });
+    const links = urls.map(url => {
+      const link = this.document.createElement('link');
+      link.rel = 'preload';
+      link.href = url;
+      link.as = /\.(?:js|mjs)$/.test(url) ? 'script' : /\.(?:woff2?|ttf|otf)$/.test(url) ? 'font' : /\.(?:png|jpe?g|webp|gif|svg)$/.test(url) ? 'image' : 'fetch';
+      if (link.as === 'font') link.crossOrigin = 'anonymous';
+      this.document.head.append(link);
+      return link;
+    });
+    return new Promise(resolve => {
+      const timer = globalThis.setTimeout(() => {
+        for (const link of links) link.remove();
+        resolve({ requested: urls.length, ready: false, reason: 'timeout' });
+      }, Math.max(500, Math.min(10_000, Number(timeoutMs) || 4000)));
+      const done = () => {
+        globalThis.clearTimeout(timer);
+        for (const link of links) link.remove();
+        resolve({ requested: urls.length, ready: true });
+      };
+      if (this.document.readyState === 'complete') globalThis.setTimeout(done, 120);
+      else this.document.addEventListener('load', done, { once: true });
+      globalThis.setTimeout(done, Math.min(1200, Number(timeoutMs) || 4000));
+    });
+  }
+
+  async transition(element, update, { effect = this.preferences.effect, force = false, viewName = 'dos-display-surface', timeoutMs = 0 } = {}) {
     if (typeof update !== 'function') throw new TypeError('A transition update callback is required.');
     const node = element || this.host;
     const id = ++this.revision;
@@ -150,10 +178,12 @@ export class DisplayMotionController {
     }
 
     this.#syncDocumentState(effect);
-    if (!node.style.viewTransitionName) node.style.viewTransitionName = viewName;
+    const originalName = node.style.viewTransitionName;
+    if (!originalName) node.style.viewTransitionName = viewName;
     this.#measureTransition();
     let transition;
     let updateRan = false;
+    const limit = Math.max(200, Number(timeoutMs) || this.#duration() + 600);
     try {
       transition = this.document.startViewTransition(async () => {
         if (id !== this.revision) return;
@@ -163,7 +193,15 @@ export class DisplayMotionController {
       });
       this.#skipTransitionPromises(transition);
       this.activeTransition = transition;
-      await transition.finished;
+      const outcome = await Promise.race([
+        transition.finished.then(() => 'finished').catch(() => 'failed'),
+        new Promise(resolve => globalThis.setTimeout(() => resolve('timeout'), limit))
+      ]);
+      if (outcome === 'timeout') {
+        this.#skipTransition(transition);
+        return { animated:false, mechanism:'timeout', reason:'transition-timeout' };
+      }
+      if (outcome === 'failed') return { animated:false, mechanism:'fallback', reason:'transition-aborted' };
       return { animated:true, mechanism:'view-transition', effect };
     } catch {
       if (id === this.revision && !updateRan) {

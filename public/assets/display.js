@@ -2590,7 +2590,14 @@
       if (terminalKind !== 'preview') {
         const desiredSystem = remote.display_system?.desired_system === 'display-os' ? 'display-os' : 'classic';
         displaySystemRevision = Math.max(0, Number(remote.display_system?.system_revision) || 0);
-        if (desiredSystem !== 'classic' && !forceClassicRecovery) { location.replace('/display-os.html'); return; }
+        if (desiredSystem !== 'classic' && !forceClassicRecovery) {
+          const effectMap={ 'spatial-reflow':'spatial','glass-focus':'glass','layered-reveal':'layered','light-curtain':'reveal','spatial-travel':'travel','module-recompose':'rearrange','fade':'spatial','push':'layered','zoom':'spatial','blur':'glass','veil':'reveal','dissolve':'glass' };
+          const effect=effectMap[String(settings.display_transition_effect||'')]||'spatial';
+          const transition=window.ClassNoteSystemTransition;
+          if(transition){ void transition.leave(effect,'/display-os.html'); }
+          else location.replace('/display-os.html');
+          return;
+        }
         if (forceClassicRecovery && desiredSystem === 'classic' && remote.display_system?.active_system === 'classic') {
           forceClassicRecovery = false;
           const recoveryUrl = new URL(location.href); recoveryUrl.searchParams.delete('recover');

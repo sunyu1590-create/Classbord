@@ -462,3 +462,83 @@ body[data-focus-hide-dock="true"] .dos-dock{opacity:0;pointer-events:none}
 @keyframes dos-live-enter{from{opacity:0;transform:translateY(5px) scale(.99)}to{opacity:1;transform:translateY(0) scale(1)}}
 @media(max-width:700px){.dos-live-activity-root{bottom:calc(76px + env(safe-area-inset-bottom,0px));width:calc(100vw - 20px)}.dos-live-activity-root[data-position="top"]{top:calc(64px + env(safe-area-inset-top,0px))}.dos-live-activity-pill{min-height:40px;font-size:11px}.dos-live-activity-panel{max-height:58dvh;padding:9px}.dos-live-activity-item{grid-template-columns:10px minmax(0,1fr) auto;gap:7px;padding:8px}.dos-live-activity-item>button[data-action="live-retry-scene"]{grid-column:2/-1;justify-self:end}.dos-diagnostics-list{grid-template-columns:minmax(0,1fr)}body[data-live-activity="true"][data-live-position="top"] #dos-workspace{top:calc(116px + env(safe-area-inset-top,0px))}body[data-live-activity="true"][data-live-position="above-dock"] #dos-workspace{bottom:calc(138px + env(safe-area-inset-bottom,0px))}}
 @media(prefers-reduced-motion:reduce){.dos-live-activity-pill,.dos-live-activity-panel,.dos-live-progress i{transition-duration:1ms;animation-duration:1ms}}
+
+/* Display OS phase 3: announcement presentation layer. These surfaces never
+   change the whiteboard document; a fullscreen announcement is downgraded to a
+   banner while the board is active. */
+.dos-announcement-host{position:fixed;inset:0;z-index:60;pointer-events:none;display:block}
+.dos-announcement-host>*{pointer-events:auto}
+.dos-announcement-banner{position:absolute;top:calc(env(safe-area-inset-top,0px) + 64px);left:50%;transform:translateX(-50%);width:min(1040px,calc(100vw - 48px));display:flex;align-items:flex-start;gap:16px;padding:16px 18px;border-radius:18px;background:color-mix(in srgb,var(--dos-surface,#fff) 94%,transparent);border:1px solid color-mix(in srgb,var(--dos-border,#d8d8dd) 80%,transparent);box-shadow:0 18px 48px rgba(15,18,25,.18);backdrop-filter:blur(18px);animation:dos-announcement-in .28s ease-out}
+.dos-announcement-banner>div{flex:1;min-width:0}
+.dos-announcement-banner strong{display:block;font-size:17px;line-height:1.35}
+.dos-announcement-banner p{margin:4px 0 0;font-size:14px;line-height:1.55;color:var(--dos-muted,#5b5f68);white-space:pre-wrap;overflow-wrap:anywhere}
+.dos-announcement-category{display:inline-flex;align-items:center;height:24px;padding:0 9px;border-radius:999px;background:color-mix(in srgb,var(--dos-accent,#0a84ff) 14%,transparent);color:var(--dos-accent,#0a84ff);font-size:12px;font-weight:600;white-space:nowrap}
+.dos-announcement-reminder{display:inline-flex;align-items:center;height:24px;padding:0 9px;border-radius:999px;background:#fff2d6;color:#8a5a00;font-size:12px;font-weight:600}
+.dos-announcement-dismiss{flex:none;width:34px;height:34px;border-radius:50%;border:0;background:color-mix(in srgb,var(--dos-border,#d8d8dd) 45%,transparent);display:grid;place-items:center;cursor:pointer}
+.dos-announcement-dismiss img{width:16px;height:16px;opacity:.62}
+.dos-announcement-fullscreen{position:absolute;inset:calc(env(safe-area-inset-top,0px) + 56px) 0 0;display:grid;place-items:center;padding:34px;background:color-mix(in srgb,var(--dos-bg,#f2f2f7) 82%,transparent);backdrop-filter:blur(22px);animation:dos-announcement-fade .24s ease-out}
+.dos-announcement-card{position:relative;width:min(980px,92vw);max-height:78vh;overflow:auto;padding:clamp(24px,4vw,54px);border-radius:28px;background:var(--dos-surface,#fff);box-shadow:0 30px 90px rgba(15,18,25,.24)}
+.dos-announcement-card h2{margin:16px 0 12px;font-size:clamp(28px,3.4vw,52px);line-height:1.18;letter-spacing:-.02em}
+.dos-announcement-content{font-size:clamp(16px,1.6vw,24px);line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--dos-text,#1c1c1e)}
+.dos-announcement-card small{display:block;margin-top:20px;color:var(--dos-muted,#6b6f78)}
+.dos-announcement-card .dos-announcement-dismiss{position:absolute;top:18px;right:18px}
+.dos-announcement-ticker{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 104px);width:min(1100px,calc(100vw - 48px));display:flex;align-items:center;gap:12px;padding:10px 14px;border-radius:14px;background:color-mix(in srgb,var(--dos-surface,#fff) 94%,transparent);border:1px solid color-mix(in srgb,var(--dos-border,#d8d8dd) 80%,transparent);box-shadow:0 12px 34px rgba(15,18,25,.16);overflow:hidden}
+.dos-announcement-ticker-window{flex:1;overflow:hidden;white-space:nowrap}
+.dos-announcement-ticker-track{display:inline-block;padding-left:100%;font-size:15px;animation:dos-announcement-ticker 18s linear infinite}
+.dos-announcement-widget{position:absolute;right:26px;bottom:calc(env(safe-area-inset-bottom,0px) + 108px);width:min(340px,calc(100vw - 52px));padding:18px;border-radius:20px;background:color-mix(in srgb,var(--dos-surface,#fff) 96%,transparent);border:1px solid color-mix(in srgb,var(--dos-border,#d8d8dd) 78%,transparent);box-shadow:0 20px 52px rgba(15,18,25,.18);animation:dos-announcement-in .3s ease-out}
+.dos-announcement-widget strong{display:block;margin-top:10px;font-size:16px}
+.dos-announcement-widget p{margin:6px 0 0;font-size:13px;line-height:1.55;color:var(--dos-muted,#5b5f68);overflow-wrap:anywhere}
+.dos-announcement-widget .dos-announcement-dismiss{position:absolute;top:12px;right:12px;width:28px;height:28px}
+@keyframes dos-announcement-in{from{opacity:0;transform:translate(-50%,-10px)}to{opacity:1;transform:translate(-50%,0)}}
+@keyframes dos-announcement-fade{from{opacity:0}to{opacity:1}}
+@keyframes dos-announcement-ticker{from{transform:translateX(0)}to{transform:translateX(-100%)}}
+@media (max-width:640px){
+  .dos-announcement-banner{top:calc(env(safe-area-inset-top,0px) + 58px);width:calc(100vw - 24px);padding:12px 14px}
+  .dos-announcement-ticker{width:calc(100vw - 24px);bottom:calc(env(safe-area-inset-bottom,0px) + 86px)}
+  .dos-announcement-widget{right:12px;left:12px;width:auto}
+  .dos-announcement-fullscreen{padding:16px}
+  .dos-announcement-card{padding:22px}
+  .dos-rule-action{grid-template-columns:1fr}
+}
+@media (prefers-reduced-motion:reduce){
+  .dos-announcement-ticker-track{animation:none;padding-left:0;white-space:normal}
+  .dos-announcement-banner,.dos-announcement-fullscreen,.dos-announcement-widget{animation:none}
+}
+
+/* Automation rule builder: conditions and ordered server-whitelisted actions. */
+.dos-rule-section{margin:18px 0;padding:16px;border:1px solid color-mix(in srgb,var(--dos-border,#d8d8dd) 72%,transparent);border-radius:18px;background:color-mix(in srgb,var(--dos-surface,#fff) 72%,transparent)}
+.dos-rule-section h3{margin:0 0 4px;font-size:15px}
+.dos-rule-hint{margin:0 0 12px;font-size:12px;color:var(--dos-muted,#6b6f78)}
+.dos-rule-summary{display:flex;flex-direction:column;justify-content:center;gap:4px;padding:8px 12px;border-radius:12px;background:color-mix(in srgb,var(--dos-border,#d8d8dd) 24%,transparent)}
+.dos-rule-summary span{font-size:11px;color:var(--dos-muted,#6b6f78)}
+.dos-rule-summary strong{font-size:12px;line-height:1.45}
+.dos-rule-apps,.dos-rule-add{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.dos-rule-chip{height:30px;padding:0 11px;border-radius:999px;border:1px solid color-mix(in srgb,var(--dos-border,#d8d8dd) 90%,transparent);background:transparent;font-size:12px;color:inherit;cursor:pointer}
+.dos-rule-chip[aria-pressed="true"]{background:color-mix(in srgb,var(--dos-accent,#0a84ff) 14%,transparent);border-color:color-mix(in srgb,var(--dos-accent,#0a84ff) 46%,transparent);color:var(--dos-accent,#0a84ff);font-weight:600}
+.dos-rule-condition-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:12px}
+.dos-rule-action{display:grid;grid-template-columns:28px 132px minmax(0,1fr) auto;align-items:start;gap:8px;padding:10px;border-radius:14px;background:color-mix(in srgb,var(--dos-surface,#fff) 88%,transparent);border:1px solid color-mix(in srgb,var(--dos-border,#d8d8dd) 60%,transparent);margin-bottom:8px}
+.dos-rule-action-order{display:grid;place-items:center;width:24px;height:24px;border-radius:50%;background:color-mix(in srgb,var(--dos-accent,#0a84ff) 14%,transparent);color:var(--dos-accent,#0a84ff);font-size:12px;font-weight:700}
+.dos-rule-action select,.dos-rule-action input{height:32px;padding:0 8px;border-radius:8px;border:1px solid color-mix(in srgb,var(--dos-border,#d8d8dd) 92%,transparent);background:var(--dos-surface,#fff);color:inherit;font-size:12px;min-width:0}
+.dos-rule-action-params{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
+.dos-rule-action-params input[data-action-field="message"]{flex:1 1 190px}
+.dos-rule-action-params input[data-action-field="label"]{flex:1 1 120px}
+.dos-rule-check{display:inline-flex;align-items:center;gap:5px;font-size:12px;white-space:nowrap}
+.dos-rule-unit{font-size:12px;color:var(--dos-muted,#6b6f78)}
+.dos-rule-action-tools{display:flex;gap:4px}
+.dos-rule-action-tools button{width:28px;height:28px;border-radius:8px;border:1px solid color-mix(in srgb,var(--dos-border,#d8d8dd) 80%,transparent);background:transparent;color:inherit;cursor:pointer;display:grid;place-items:center;font-size:12px}
+.dos-rule-action-tools button:disabled{opacity:.32;cursor:default}
+.dos-rule-action-tools img{width:14px;height:14px;opacity:.7}
+.dos-rule-warning{margin:10px 0;padding:10px 12px;border-radius:10px;background:#fff4e5;color:#8a4b00;font-size:13px}
+.dos-rule-ok{margin:10px 0;padding:10px 12px;border-radius:10px;background:#e8f7ec;color:#1e6b34;font-size:13px}
+.dos-rule-preview-actions{margin:12px 0;padding-left:20px;line-height:1.8;font-size:14px}
+.dos-rule-preview-meta{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:14px 0}
+.dos-rule-preview-meta div{padding:8px;border-radius:10px;background:color-mix(in srgb,var(--dos-border,#d8d8dd) 22%,transparent)}
+.dos-rule-preview-meta dt{font-size:11px;color:var(--dos-muted,#6b6f78)}
+.dos-rule-preview-meta dd{margin:2px 0 0;font-size:13px;font-weight:600}
+.dos-automation-chain{display:flex;flex-direction:column;gap:3px;margin-top:8px;font-size:12px;color:var(--dos-muted,#5b5f68)}
+.dos-automation-history-row .dos-action{height:26px;padding:0 9px;font-size:11px;margin-left:6px}
+@media (max-width:720px){
+  .dos-rule-condition-grid{grid-template-columns:1fr}
+  .dos-rule-action{grid-template-columns:24px minmax(0,1fr);grid-template-areas:"order type" "params params" "tools tools"}
+  .dos-rule-action-order{grid-area:order}.dos-rule-action>select{grid-area:type}.dos-rule-action-params{grid-area:params}.dos-rule-action-tools{grid-area:tools;justify-content:flex-end}
+}

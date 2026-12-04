@@ -1125,6 +1125,66 @@ async function handleAction(action, target) {
       const courses=await api('/api/admin/courses');
       openForm('新增临时调课',[field('日期','schedule_date',dateToday(),{type:'date',required:true}),field('类型','action','add',{type:'select',choices:[{value:'add',label:'新增临时课程'},{value:'cancel',label:'取消固定课程'}]}),field('取消的固定课程','course_id','',{type:'select',choices:courses.map(c=>({value:c.id,label:`星期${weekdays[c.weekday-1]} · ${c.title} ${c.start_time}–${c.end_time}`}))}),field('临时课程名称','title',''),field('开始时间','start_time','08:00',{type:'time'}),field('结束时间','end_time','08:45',{type:'time'}),field('备注','notes','',{type:'textarea',rows:2})],async d=>{const body=d.action==='cancel'?{schedule_date:d.schedule_date,action:'cancel',course_id:Number(d.course_id)}:{schedule_date:d.schedule_date,action:'add',title:d.title,start_time:d.start_time,end_time:d.end_time,notes:d.notes||''};try{await api('/api/admin/schedule-specials',{method:'POST',body});}catch(error){if(error.status!==409||!error.data?.confirmation_required||!await confirmAction('课程时间冲突',`${error.message}\n仍要保存这条临时课程吗？`,'仍然保存'))throw error;await api('/api/admin/schedule-specials',{method:'POST',body:{...body,allow_conflict:true}});}toast('临时调课已保存。');await renderCurrent({preserveScroll:true});});break;
     }
+    case 'snapshot-diff': {
+      if(!state.targetId){toast('请先选择要对比的目标终端。','error');break;}
+      try{
+        const diff=await api(`/api/admin/display-os/snapshots/${encodeURIComponent(id)}/diff?terminal_id=${encodeURIComponent(state.targetId)}`);
+        const settingRows=(diff.settings||[]).map(item=>`<div class="setting-row"><div><strong>${esc(item.key)}</strong><small>${esc(String(item.before))} → ${esc(String(item.after))}</small></div>${chip('将变更','orange')}</div>`).join('');
+        openModal({title:`差异预览 · ${diff.snapshot.name}`,wide:true,body:`<p class="helper-text">目标终端：${esc(diff.terminal.terminal_name)}。以下差异只表示应用后会写入的内容，不代表终端已经执行。</p><div class="grouped-list">${settingRows||'<div class="setting-row"><div><strong>服务端设置</strong><small>没有差异。</small></div></div>'}<div class="setting-row"><div><strong>教学场景</strong><small>快照包含 ${Number(diff.scenes.after||0)} 个场景。${esc(diff.scenes.note||'')}</small></div></div><div class="setting-row"><div><strong>自动化规则</strong><small>目标当前 ${Number(diff.automation.before||0)} 条；快照 ${Number(diff.automation.after||0)} 条，新增 ${(diff.automation.added||[]).length} 条（暂停），另外 ${(diff.automation.removed||[]).length} 条现有规则不在快照中但会保留。${esc(diff.automation.note||'')}</small></div></div><div class="setting-row"><div><strong>偏好</strong><small>阅读布局 ${esc(diff.preferences?.readingLayout||'full')} · 动效 ${esc(diff.preferences?.motionEffect||'spatial')}</small></div></div></div>`,actions:'<button type="button" class="button" data-modal-close>关闭</button>'});
+      }catch(error){toast(error.message,'error',5000);}
+      break;
+    }
+    case 'snapshot-apply': {
+      try{
+        const devices=state.devices.length?state.devices:await api('/api/admin/devices');
+        if(!devices.length){toast('当前班级没有可应用快照的终端。','error');break;}
+        openModal({title:'应用配置快照',wide:true,body:`<p class="helper-text">服务端设置会合并写入目标终端；教学场景由终端在下次同步时合并，规则以暂停状态导入。离线终端会保留请求，重连后才执行。</p><div class="class-picker-list">${devices.map(d=>`<label class="class-choice"><span><strong>${esc(d.terminal_name||'教室大屏')}</strong><small>${statusLabel(d.online_state)}</small></span><input type="checkbox" name="terminal_ids" value="${attr(d.terminal_id)}" ${d.terminal_id===state.targetId?'checked':''}></label>`).join('')}</div>`,actions:`<button type="button" class="button" data-modal-close>取消</button><button type="submit" class="button button--primary">应用到所选终端</button>`,onSubmit:async(form)=>{
+          const ids=form.getAll('terminal_ids');
+          if(!ids.length)throw new Error('至少选择一台终端。');
+          const result=await api(`/api/admin/display-os/snapshots/${encodeURIComponent(id)}/apply`,{method:'POST',body:{terminal_ids:ids}});
+          const ok=(result.results||[]).filter(item=>item.ok).length;
+          toast(`已分配给 ${ok} 台终端；终端应用后会回报结果。`,'info',5000);
+          closeModal(true);
+          await renderCurrent({preserveScroll:true});
+        }});
+      }catch(error){toast(error.message,'error',5000);}
+      break;
+    }
+    case 'snapshot-delete': {
+      if(await confirmAction('删除配置快照','删除后无法从管理端再次应用该快照；已下发但未应用的终端会保留其待应用记录。','删除快照')){
+        try{await api(`/api/admin/display-os/snapshots/${encodeURIComponent(id)}`,{method:'DELETE'});toast('配置快照已删除。');await renderCurrent({preserveScroll:true});}
+        catch(error){toast(error.message,'error',5000);}
+      }
+      break;
+    }
+    case 'automation-history': {
+      try{
+        const data=await api(`/api/admin/display-automation?terminal_id=${encodeURIComponent(id)}`);
+        const names=new Map((data.rules||[]).map(rule=>[rule.id,rule.name]));
+        const rows=(data.history||[]).slice(0,30);
+        openModal({title:`运行历史 · ${data.terminal?.terminal_name||'教室大屏'}`,wide:true,body:rows.length?`<div class="grouped-list">${rows.map(item=>`<div class="setting-row"><div><strong>${esc(names.get(item.ruleId)||item.ruleId)}</strong><small>${esc(item.triggerType||'触发')}${item.detail?` · ${esc(item.detail)}`:''}${item.actions?.length?` · ${Number(item.actions.length)} 个动作`:''}</small></div>${chip(statusLabel(item.status),item.status==='applied'?'green':item.status==='failed'?'red':item.status==='skipped'?'orange':'orange')}<time>${item.createdAt?esc(new Date(item.createdAt).toLocaleString('zh-CN')):'时间未知'}</time></div>`).join('')}</div>`:'<div class="empty-state"><strong>暂无执行记录</strong><span>规则触发后会在这里显示服务端下发的执行状态。</span></div>',actions:'<button type="button" class="button" data-modal-close>关闭</button>'});
+      }catch(error){toast(error.message,'error',5000);}
+      break;
+    }
+    case 'automation-copy': {
+      try{
+        const data=await api(`/api/admin/display-automation?terminal_id=${encodeURIComponent(id)}`);
+        if(!(data.rules||[]).length){toast('该终端还没有自动化规则。','info');break;}
+        const devices=(state.devices.length?state.devices:await api('/api/admin/devices')).filter(device=>device.terminal_id!==id);
+        if(!devices.length){toast('当前班级没有其它终端。','error');break;}
+        openModal({title:`复制自动化规则 · ${data.terminal?.terminal_name||'教室大屏'}`,wide:true,body:`<label class="field"><span>选择规则</span><select name="rule_id">${data.rules.map(rule=>option(rule.id,`${rule.name}${rule.enabled?'（启用）':'（已暂停）'}`)).join('')}</select></label><p class="helper-text">复制件默认暂停，不会自动执行；目标终端已有同标识规则不受影响，规则数量上限 100 条。</p><div class="class-picker-list">${devices.map(d=>`<label class="class-choice"><span><strong>${esc(d.terminal_name||'教室大屏')}</strong><small>${statusLabel(d.online_state)}</small></span><input type="checkbox" name="target_terminal_ids" value="${attr(d.terminal_id)}"></label>`).join('')}</div>`,actions:`<button type="button" class="button" data-modal-close>取消</button><button type="submit" class="button button--primary">复制到所选终端</button>`,onSubmit:async(form)=>{
+          const ruleId=form.get('rule_id'),targets=form.getAll('target_terminal_ids');
+          if(!ruleId)throw new Error('请选择要复制的规则。');
+          if(!targets.length)throw new Error('至少选择一台目标终端。');
+          const result=await api('/api/admin/display-automation/copy',{method:'POST',body:{terminal_id:id,rule_id:ruleId,target_terminal_ids:targets}});
+          const ok=(result.results||[]).filter(item=>item.ok).length;
+          toast(`规则已复制到 ${ok} 台终端，复制件处于暂停状态。`,'info',5000);
+          closeModal(true);
+          await renderCurrent({preserveScroll:true});
+        }});
+      }catch(error){toast(error.message,'error',5000);}
+      break;
+    }
     case 'refresh-display': await renderCurrent({preserveScroll:true}); break;
     case 'set-mode': await saveDisplayPatch({mode:target.dataset.value},'展示模式已保存；等待目标终端确认。'); break;
     case 'set-display-style': await saveDisplayPatch({display_style:target.dataset.value},'大屏视觉风格已保存；等待目标终端确认。'); break;

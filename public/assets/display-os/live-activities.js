@@ -63,7 +63,7 @@ function automationActivity(history, now) {
 }
 
 /** Derive Display OS live activities only from current runtime/server state. */
-export function buildLiveActivities({state={},now=new Date(),activeApp='home',mediaPlaying=false,automationHistory=[]}={}) {
+export function buildLiveActivities({state={},now=new Date(),activeApp='home',mediaPlaying=false,media=null,automationHistory=[]}={}) {
   const instant = now instanceof Date ? now : new Date(now);
   if (!Number.isFinite(instant.getTime())) return [];
   const activities = [];
@@ -74,7 +74,14 @@ export function buildLiveActivities({state={},now=new Date(),activeApp='home',me
   if (state.announcement && typeof state.announcement === 'object') {
     activities.push({id:'announcement',type:'announcement',title:safeText(state.announcement.title || '班级公告'),detail:'正在此终端展示',status:'displaying',appId:'announcements',priority:60,progress:null});
   }
-  if (mediaPlaying) activities.push({id:'media',type:'media',title:'正在播放媒体',detail:'播放进度由当前播放器报告',status:'playing',appId:'media',priority:90,progress:null});
+  if (media && media.active) {
+    const duration = Number(media.duration);
+    const current = Number(media.currentTime);
+    const progress = Number.isFinite(duration) && duration > 0 && Number.isFinite(current) ? Math.max(0, Math.min(1, current / duration)) : null;
+    const clock = seconds => `${String(Math.floor(seconds / 60)).padStart(2,'0')}:${String(Math.floor(seconds % 60)).padStart(2,'0')}`;
+    const detail = media.error ? `播放失败：${safeText(media.error, 120)}` : media.ended ? '播放已完成' : progress == null ? (media.playing ? '正在播放，时长未知' : '已暂停，时长未知') : `${clock(current)} / ${clock(duration)} · ${media.playing ? '播放中' : '已暂停'}`;
+    activities.push({id:'media',type:'media',title:safeText(media.title || '媒体播放',80),detail,status:media.error?'failed':media.ended?'finished':media.playing?'playing':'paused',appId:'media',priority:90,progress,finishedAt:media.endedAt || 0});
+  } else if (mediaPlaying) activities.push({id:'media',type:'media',title:'正在播放媒体',detail:'播放器已开始播放，但尚未报告时长',status:'playing',appId:'media',priority:90,progress:null});
   const automation = automationActivity(automationHistory,instant);
   if (automation) activities.push(automation);
   return activities.sort((a,b) => b.priority-a.priority);

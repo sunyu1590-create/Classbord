@@ -63,7 +63,7 @@ test('single-date rules require a real date and execute once in the class timezo
 });
 
 test('announcement and knowledge events are idempotent and stale events are discarded',()=>{
-  const scheduler=engine();scheduler.create({id:'announcement',sceneId:'teaching',enabled:true,trigger:{type:'announcement-published'}});scheduler.create({id:'knowledge',sceneId:'break',enabled:true,trigger:{type:'knowledge-updated'}});
+  const scheduler=engine();scheduler.create({id:'announcement',sceneId:'teaching',enabled:true,trigger:{type:'announcement-published'}});scheduler.create({id:'knowledge',enabled:true,actions:[{type:'notification',title:'知识更新',message:'知识点已更新'}],trigger:{type:'knowledge-updated'}});
   const events=[{type:'announcement-published',id:'announcement-v4',occurredAt:now},{type:'knowledge-updated',id:'knowledge-v7',occurredAt:now}];
   assert.equal(scheduler.collectDue({now:new Date(now),events}).length,2);assert.equal(scheduler.collectDue({now:new Date(now+1000),events}).length,0);
   assert.equal(scheduler.collectDue({now:new Date(now+180_000),events:[{...events[0],id:'expired',occurredAt:now}]}).length,0);
@@ -75,4 +75,49 @@ test('long-idle trigger waits for the configured duration and resets after user 
   assert.equal(scheduler.collectDue({now:new Date(now+10*60_000),lastInteractionAt:now}).length,1);
   assert.equal(scheduler.collectDue({now:new Date(now+11*60_000),lastInteractionAt:now}).length,0,'one quiet period only creates one execution');
   assert.equal(scheduler.collectDue({now:new Date(now+21*60_000),lastInteractionAt:now+11*60_000}).length,1,'new activity starts a new idle interval');
+});
+
+test('rule conditions gate execution and record the real skip reason',()=>{
+  const scheduler=engine();
+  scheduler.create({id:'gated',name:'仅综合信息页',enabled:true,priority:6,trigger:{type:'time',time:'08:00',weekdays:[5]},conditions:{appIds:['information'],dnd:'off'},actions:[{type:'notification',title:'提醒',message:'请回到综合信息'}],skipWhileWhiteboard:true});
+  const args={now:new Date(now),timeZone:'Asia/Shanghai',activeApp:'knowledge',doNotDisturb:false};
+  assert.equal(scheduler.collectDue(args).length,0);
+  const skipped=scheduler.history()[0];
+  assert.equal(skipped.status,'skipped');
+  assert.match(skipped.detail,/当前应用/);
+  assert.equal(scheduler.collectDue({...args,activeApp:'information'}).length,0,'同一次触发只评估一次，条件不满足不会在下一分钟重放');
+  assert.equal(scheduler.preview('gated',{activeApp:'information',weekday:5}).wouldRun,true);
+  assert.equal(scheduler.preview('gated',{activeApp:'knowledge',weekday:5}).wouldRun,false);
+});
+
+test('higher priority rule claims the screen while the lower one is recorded as skipped',()=>{
+  const scheduler=engine();
+  scheduler.create({id:'low',name:'低优先级',priority:2,sceneId:'break',enabled:true,trigger:{type:'time',time:'08:00',weekdays:[5]}});
+  scheduler.create({id:'high',name:'高优先级',priority:8,sceneId:'teaching',enabled:true,trigger:{type:'time',time:'08:00',weekdays:[5]}});
+  const due=scheduler.collectDue({now:new Date(now),timeZone:'Asia/Shanghai'});
+  assert.equal(due.length,1);
+  assert.equal(due[0].ruleId,'high');
+  const skipped=scheduler.history().find(item=>item.ruleId==='low');
+  assert.equal(skipped.status,'skipped');
+  assert.match(skipped.detail,/更高优先级/);
+});
+
+test('action chains keep their order and reject unsupported action types',()=>{
+  const scheduler=engine();
+  scheduler.create({id:'chain',name:'计时结束收尾',enabled:true,priority:7,trigger:{type:'timer-ended'},actions:[{type:'notification',title:'计时结束',message:'请回到座位'},{type:'focus',doNotDisturb:true},{type:'timer',seconds:300,label:'收心'}]});
+  const due=scheduler.collectDue({now:new Date(now),events:[{type:'timer-ended',id:'timer-v1',occurredAt:now}]});
+  assert.equal(due.length,1);
+  assert.deepEqual(due[0].actions.map(action=>action.type),['notification','focus','timer']);
+  assert.equal(due[0].priority,7);
+  assert.throws(()=>scheduler.create({id:'script',enabled:true,trigger:{type:'time',time:'09:00'},actions:[{type:'script',code:'alert(1)'}]}),/规则触发条件或目标场景无效|无效/);
+  assert.throws(()=>scheduler.create({id:'too-many',enabled:true,trigger:{type:'time',time:'09:00'},actions:Array.from({length:9},()=>({type:'notification',message:'超限'}))}),/规则触发条件或目标场景无效|最多/);
+});
+
+test('non-primary actions do not compete for the screen channel',()=>{
+  const scheduler=engine();
+  scheduler.create({id:'note-a',enabled:true,trigger:{type:'network-online'},actions:[{type:'notification',message:'网络已恢复'}]});
+  scheduler.create({id:'note-b',enabled:true,trigger:{type:'network-online'},actions:[{type:'notification',message:'请确认投屏'}]});
+  const due=scheduler.collectDue({now:new Date(now),events:[{type:'network-online',id:'net-v1',occurredAt:now}]});
+  assert.equal(due.length,2);
+  assert.equal(scheduler.history().filter(item=>item.status==='skipped').length,0);
 });
