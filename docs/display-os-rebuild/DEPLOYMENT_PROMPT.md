@@ -1,39 +1,49 @@
-# ClassNote Display OS 增量部署提示词
+# ClassNote Display OS 管理端增量部署提示词
 
-请只部署本次交付中给出的 GitHub 仓库 `sunyu1590-create/Classbord`、分支 `feat/display-os-admin-adaptation` 和 40 位 commit SHA。部署目标为仓库当前记录的腾讯 CVM（预期地址 `111.231.136.38`）；现场情况必须先核实。不要部署 `main`、其他分支、未提交文件或分支更新后的额外提交。
+请从 GitHub 部署以下精确提交，不要使用 `main`、分支最新提交或本地工作区中的其他代码：
 
-本提交是 Display OS 工作区布局、桌面时钟、手机 Dock、教学场景页面及应用级按需模块加载/构建缓存标识的增量修正。它没有修改数据库结构、生产数据或服务器配置，没有新增迁移。真实终端联动和实体屏验收由 ClassNote 用户本人执行；不要把健康检查或模拟预览描述为实机验收。
+- 仓库：`https://github.com/sunyu1590-create/Classbord.git`
+- 分支：`feat/display-os-admin-adaptation`
+- Commit：`96e812d0d908f4f691aee88f87612a2717c02386`
+- 源码包版本：仓库构建配置当前为 `2.5.0`；本提交未递增产品版本号。
 
-## 1. 目标核对
+本提交实现知识库分类计数首页、移除知识编辑器学科控件且保留旧记录分类元数据、Display OS 知识阅读默认直接展示内容，以及展示控制页按终端确认的运行系统隔离 Classic/Display OS 专属配置与请求。本提交自身没有新增数据库迁移或生产配置。此前分支包含的 Display OS migrations（0028–0030）是否已应用必须在服务器 migration ledger 中核实。
 
-1. `git fetch origin feat/display-os-admin-adaptation`，以交付消息中的 SHA 检出精确提交，并确认 `git rev-parse HEAD` 完全一致。
-2. 检查目标主机、Compose 项目名、工作目录、容器镜像、命名卷和 `/data` 挂载；仅当现场与仓库 `README.md`、`CVM_DEPLOYMENT.md`、`docker-compose.cvm.yml`、`Dockerfile.cvm` 一致时继续。
-3. 此仓库的当前 CVM 路径使用 Docker Compose、Caddy、Node 22、SQLite 持久卷；不要将旧 CloudBase 工具误用于 CVM 发布。
-4. 若 SHA、运行目录、目标环境或数据卷不一致，或无法确认访问权限，停止，不猜测目录、不复制覆盖数据，反馈阻塞原因。
+开发环境已运行 `npm test`（61 项通过）、`npm run check`（通过）以及本地隔离浏览器测试；这些结果不代表生产环境、真实终端或 Display OS 运行分支已经验收。ClassNote 用户会亲自做真实设备验证。请只完成部署前核查、部署、服务健康与静态页面/API检查，不要向真实教室设备发送命令、切换系统、投放内容、启动远程白板或宣称已完成实机验收。
 
-## 2. 预检与备份
+## 1. 锁定源码并识别现场
 
-1. 检查 `docker compose -f docker-compose.cvm.yml ps` 和 `docker compose -f docker-compose.cvm.yml logs --tail=100 app caddy`，记录当前服务/镜像标识和健康状态；日志先脱敏。
-2. 按仓库 CVM 运维流程，将 SQLite 数据库、媒体对象和必要配置分别备份到数据卷以外的受保护位置。核验数据库备份完整性、归档可读性和文件清单；不要把 `.env`、口令、令牌或私有数据贴入对话。
-3. 记录当前镜像/回滚制品、Compose 项目与卷名，并确认备份文件可读。备份无法验证则停止发布。
-4. 本提交没有新数据库迁移。不要运行首次导入用途的 `--profile migration` 快照导入器，不要清空数据库或重建卷；不要运行 CloudBase migration。
+1. 在 GitHub 拉取上述分支并检出精确 SHA。部署前核对 `git rev-parse HEAD` 等于给定完整 SHA，且工作树没有额外修改。若当前分支远端已前进，不要把新提交带入本次部署。
+2. 先读取本仓库的 `README.md`、`CVM_DEPLOYMENT.md`、`docker-compose.cvm.yml`、`Dockerfile.cvm` 和 `scripts/cvm-server.mjs`。本仓库描述的生产运行路径为腾讯 CVM + Docker Compose + Caddy + Node 22 + SQLite，旧 CloudBase 工具不是当前 CVM 发布路径。
+3. 连接服务器后，先只读识别实际主机、当前 Compose 项目名、工作目录、容器镜像 ID、服务状态、反向代理、持久卷名称和挂载路径、数据库迁移台账。仓库文档所述地址 `111.231.136.38` 与 `/opt/classnote` 仅作为待现场确认的信息，不作为盲目执行依据。
+4. 现有环境截图曾显示 `classnote` Compose 项目和 `classnote_classnote-data` 卷挂载 `/data`。部署前必须检查实际卷 ID/挂载；不得因为换目录或 Compose 项目名不同而新建一个空数据卷。若现场项目、卷、主机或源码状态不符，停止并报告差异。
+5. 不得读取或回显密码、`SESSION_SECRET`、管理员密码哈希、令牌、私钥、`.env` 全文或用户/班级内容。日志与报告必须脱敏。
+
+## 2. 备份与迁移门槛
+
+1. 记录当前正在运行的镜像 ID、容器、Compose 项目和上一个可回滚制品。
+2. 按现场运维流程，将 SQLite 数据库、`/data` 下媒体对象及必要部署配置备份到持久卷之外的受保护位置。使用 SQLite 在线备份或项目支持的安全方法，不要在数据库运行时直接复制一个可能不一致的文件。
+3. 验证数据库备份 `PRAGMA integrity_check` 为 `ok`、`PRAGMA foreign_key_check` 无违规；验证媒体归档可读取、文件数量和大小清单合理，并确认备份位置有足够空间。备份未验证前停止，不部署。
+4. 本提交没有新迁移，但所在分支含先前 Display OS migrations 0028–0030。读取实际 `classnote_runtime_migrations` 台账，与 `scripts/cvm-server.mjs` 中的正式启动迁移清单对照。仅按项目既有的启动迁移流程应用未执行的增量迁移；不得重复手工套用 SQL。若台账缺失、状态不一致或迁移不兼容，先在脱敏副本验证并停止生产更新，直到风险被解决。
+5. 禁止运行 `--profile migration` 快照导入器、清空数据库、重建 `/data`、执行 `docker compose down -v` 或以 CloudBase migration 命令操作 CVM。
 
 ## 3. 构建与部署
 
-1. 在隔离检出目录安装锁定依赖：`npm ci`。
-2. 执行 `npm run check` 和 `npm test`。任何失败均停止，不部署。
-3. 使用现场已核实的 CVM Compose 项目及仓库 Docker 构建方式构建并替换应用。仅当工作目录、项目名、挂载卷、备份、当前镜像和服务依赖均已确认时，使用 `docker compose -f docker-compose.cvm.yml up -d --build`。
-4. 不要执行 `docker compose down -v`。保留原有 `.env`、`classnote-data` 命名卷、数据库及媒体目录；不要更改证书或管理员凭据。
+1. 使用隔离检出执行 `npm ci`、`npm test`、`npm run check`。任一失败立即停止。
+2. 在确认的现有部署路径中构建并更新应用。确认 Compose 项目名仍指向现有数据卷后，才使用仓库正式 Compose 流程；不要从临时目录运行 Compose 以免创建新的项目和数据卷。
+3. 保留现有 `.env`、管理员凭据、TLS 配置、持久卷、SQLite 数据和媒体对象。不要更改证书、认证、公开地址或终端配置。
+4. 使用当前运行镜像/制品和精确 SHA 留好回滚点。若迁移正常且本提交无 schema 变更，回滚优先恢复旧应用镜像；不要自动用旧数据库覆盖新数据库。
 
-## 4. 部署后健康检查
+## 4. 部署后检查
 
-1. 检查 `docker compose -f docker-compose.cvm.yml ps`、`curl --fail http://127.0.0.1/healthz` 以及脱敏后的 `app`/`caddy` 日志。
-2. 确认管理端 `/admin`、Classic 大屏 `/display.html`、Display OS `/display-os.html` 返回正确页面；检查 CSS/JS 构建版本一致、无关键静态资源 404。
-3. 以获准的管理员会话只做安全的只读页面验证：检查时钟默认预览、时钟自定义开合、教学场景列表、综合信息和白板画布能加载。不得发送真实课堂投放、系统切换、白板同步或广播命令；用户将自行完成实机验收。
-4. 明确报告健康检查、静态资源和页面加载结果。不得将其表述为终端能力、真实画面、设备回执、课堂联动或全量 Display OS 重建已通过。
+1. 按现场项目检查 Compose 服务状态和脱敏日志。按仓库运维说明检查 `http://127.0.0.1/healthz`，并确认代理未误指向旧容器。
+2. 检查 `/admin`、`/display.html`、`/display-os.html` 的实际 HTTP 状态，HTML、CSS、JavaScript 构建版本一致且核心资源无 404；检查登录入口及只读页面能否加载。不要将 `/display-os.html` 配置预览称为真实终端画面。
+3. 在安全、只读范围验证知识库入口加载分类计数、编辑页资源可加载、Classic OS 配置接口无异常。没有在线 Display OS 设备时，不得把新版系统隔离分支、能力上报、系统切换或终端回执标成通过。
+4. 观察脱敏应用/Caddy 日志及 CPU、内存和磁盘实际读数，记录测试持续时间。没有监测工具或采样就写“未测”，不要估算或编造指标。
+5. 不向真实终端下发打开应用、切换展示、黑屏、冻结、白板、媒体投放、课程或广播命令。真实设备验证由 ClassNote 用户负责。
 
-## 5. 回滚与交付反馈
+## 5. 失败回滚与结果
 
-若健康检查失败或关键管理页面不可用，停止其他发布操作，保留数据卷与所有备份，并使用部署前记录的旧应用镜像/制品按现场运维流程回退。由于本提交不含数据库迁移，通常不应回滚数据库；如发现数据状态异常，先停止写入并报告，不要自行恢复/覆盖生产库。
+若构建、迁移、健康检查或管理端静态资源验证失败，停止后续变更，保留现场、日志、备份和当前数据库；按预先记录的旧镜像/制品回滚应用。只有确认数据库损坏且取得适当授权后，才评估从备份恢复；不得自行覆盖生产数据。
 
-最终提供：目标主机的脱敏标识、检出的 commit SHA、旧/新镜像标识、备份位置及校验结果、构建/测试结果、部署命令结果、健康检查、关键日志摘要、页面加载状态、是否回滚及未完成项。不要输出 `.env`、密码、令牌或用户/班级数据。实体屏与终端控制验证由用户本人执行。
+部署完成后报告：检出的 SHA、实际主机/Compose 项目（脱敏）、运行镜像、实际卷名及 `/data` 挂载确认、备份文件校验、迁移台账状态、构建和测试结果、服务健康、管理端/两种大屏静态入口检查、关键日志和资源观测窗口、回滚点，以及明确未做的实机验收项目。不得宣称全部 Display OS 控制矩阵已经完成或实机验证通过。
