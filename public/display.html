@@ -13,13 +13,14 @@
   <link rel="stylesheet" href="/assets/styles.css?v=__CLASSNOTE_BUILD__">
   <link rel="stylesheet" href="/assets/display.css?v=__CLASSNOTE_BUILD__">
   <link rel="stylesheet" href="/assets/display-apple.css?v=__CLASSNOTE_BUILD__">
+  <link rel="stylesheet" href="/assets/display-motion.css?v=__CLASSNOTE_BUILD__">
   <link rel="stylesheet" href="/assets/classnote-interactions.css?v=__CLASSNOTE_BUILD__">
   <link rel="stylesheet" href="/vendor/katex/katex.min.css">
   <link rel="stylesheet" href="/assets/industrial.css?v=__CLASSNOTE_BUILD__">
   <link rel="stylesheet" href="/assets/motion-system.css?v=__CLASSNOTE_BUILD__">
 </head>
 <body class="display-page" data-theme="dark" data-display-mode="standard">
-  <header class="display-header" id="display-header">
+  <header class="display-header" id="display-header" data-motion-key="display-header">
     <a class="display-brand" id="display-brand" href="/display.html" aria-label="ClassNote">
       <span>ClassNote</span>
     </a>
@@ -33,7 +34,7 @@
   </header>
 
   <main class="display-layout" id="display-layout">
-    <section class="note-card" id="note-card" aria-live="polite" aria-atomic="false">
+    <section class="note-card" id="note-card" data-motion-key="note-card" aria-live="polite" aria-atomic="false">
       <div class="note-scroll" id="note-scroll">
         <header class="note-header" id="note-heading" hidden><h1 class="note-title" id="note-title"></h1></header>
         <div class="note-pages" id="note-pages">
@@ -47,7 +48,7 @@
       </div>
     </section>
 
-    <aside class="history-panel" id="history-panel" aria-label="知识库">
+    <aside class="history-panel" id="history-panel" data-motion-key="history-panel" aria-label="知识库">
       <div class="history-heading"><h2>知识库</h2></div>
       <div class="history-list" id="history-list" role="listbox" aria-label="选择知识点"></div>
     </aside>
@@ -58,7 +59,7 @@
       <img class="desktop-clock-wallpaper-image is-active" id="desktop-clock-wallpaper-a" alt="">
       <img class="desktop-clock-wallpaper-image" id="desktop-clock-wallpaper-b" alt="">
     </div>
-    <div class="desktop-clock-group" id="desktop-clock-group" data-clock-style="digital" data-position="center">
+    <div class="desktop-clock-group" id="desktop-clock-group" data-motion-key="desktop-clock" data-clock-style="digital" data-position="center">
       <div class="analog-clock-face" id="analog-clock-face" aria-hidden="true"><i class="clock-hand clock-hand-hour"></i><i class="clock-hand clock-hand-minute"></i><i class="clock-hand clock-hand-second"></i><i class="clock-hand-center"></i></div>
       <time class="desktop-clock-time" id="desktop-clock-time"></time>
       <div class="desktop-clock-date" id="desktop-clock-date"><span id="desktop-clock-date-value"></span><span id="desktop-clock-period"></span><span id="desktop-clock-weekday"></span></div>
@@ -75,18 +76,18 @@
 
   <section class="information-screen" id="information-screen" aria-label="教室综合信息" hidden>
     <header class="information-clock" id="information-clock"><div class="information-class-block"><strong id="information-class-name"></strong><span id="information-state-label">今日安排</span></div><div class="information-date-block"><span id="information-date"></span><span id="information-weekday"></span></div><time class="desktop-clock-time" id="information-time"></time><span id="information-weather" hidden></span></header>
-    <div class="information-content" id="information-content">
+    <div class="information-content" id="information-content" data-motion-key="information-content">
       <div class="information-main-column">
-        <section class="information-current" id="information-current" data-state="IDLE"><small id="information-current-kicker">课堂状态</small><h1 id="information-current-title">今日安排</h1><div class="information-course-meta"><time id="information-current-time"></time><span id="information-current-remaining"></span></div><div class="information-progress" id="information-progress-wrap" hidden><span id="information-progress"></span></div></section>
-        <section class="information-next" id="information-next" hidden><small>下一节</small><strong id="information-next-title"></strong><span><time id="information-next-time"></time><time id="information-next-remaining"></time></span></section>
-        <section class="information-courses" id="information-courses" hidden><div class="information-section-heading"><small>今日课程</small><span id="information-course-count"></span></div><div id="information-course-list"></div></section>
-        <section class="information-knowledge" id="information-today" hidden><div class="information-knowledge-heading"><small>今日知识点</small><button id="information-today-open" type="button"><span>打开知识点</span><img class="ui-icon" src="/assets/icons/arrow-up-right.svg" alt="" aria-hidden="true"></button></div><h2 id="information-today-title"></h2><div class="information-knowledge-content note-markdown" id="information-today-content"></div></section>
+        <section class="information-current" id="information-current" data-motion-key="information-current" data-state="IDLE"><small id="information-current-kicker">课堂状态</small><h1 id="information-current-title">今日安排</h1><div class="information-course-meta"><time id="information-current-time"></time><span id="information-current-remaining"></span></div><div class="information-progress" id="information-progress-wrap" hidden><span id="information-progress"></span></div></section>
+        <section class="information-next" id="information-next" data-motion-key="information-next" hidden><small>下一节</small><strong id="information-next-title"></strong><span><time id="information-next-time"></time><time id="information-next-remaining"></time></span></section>
+        <section class="information-courses" id="information-courses" data-motion-key="information-courses" hidden><div class="information-section-heading"><small>今日课程</small><span id="information-course-count"></span></div><div id="information-course-list"></div></section>
+        <section class="information-knowledge" id="information-today" data-motion-key="information-today" hidden><div class="information-knowledge-heading"><small>今日知识点</small><button id="information-today-open" type="button"><span>打开知识点</span><img class="ui-icon" src="/assets/icons/arrow-up-right.svg" alt="" aria-hidden="true"></button></div><h2 id="information-today-title"></h2><div class="information-knowledge-content note-markdown" id="information-today-content"></div></section>
       </div>
-      <aside class="information-aside">
-        <section class="information-announcement" id="information-announcement" hidden><small>班级公告</small><h2 id="information-announcement-title"></h2><p id="information-announcement-content"></p><time id="information-announcement-date"></time></section>
-        <section class="information-tasks" id="information-tasks" hidden><div class="information-section-heading"><small>学习任务</small><span id="information-task-count"></span></div><div id="information-task-list"></div></section>
-        <section class="information-events" id="information-events" hidden><small>重要日期</small><div id="information-event-list"></div></section>
-        <section class="information-latest" id="information-latest" hidden><small>最近知识点</small><h2 id="information-latest-title"></h2><time id="information-latest-date"></time></section>
+      <aside class="information-aside" data-motion-key="information-aside">
+        <section class="information-announcement" id="information-announcement" data-motion-key="information-announcement" hidden><small>班级公告</small><h2 id="information-announcement-title"></h2><p id="information-announcement-content"></p><time id="information-announcement-date"></time></section>
+        <section class="information-tasks" id="information-tasks" data-motion-key="information-tasks" hidden><div class="information-section-heading"><small>学习任务</small><span id="information-task-count"></span></div><div id="information-task-list"></div></section>
+        <section class="information-events" id="information-events" data-motion-key="information-events" hidden><small>重要日期</small><div id="information-event-list"></div></section>
+        <section class="information-latest" id="information-latest" data-motion-key="information-latest" hidden><small>最近知识点</small><h2 id="information-latest-title"></h2><time id="information-latest-date"></time></section>
       </aside>
     </div>
     <div class="information-widgets" id="information-widgets" hidden></div>
@@ -160,7 +161,7 @@
       <div class="display-background-presets" role="group" aria-label="背景样式">
         <button type="button" data-background-preset="white"><i class="background-sample sample-white"></i><span>纯白</span></button><button type="button" data-background-preset="warm"><i class="background-sample sample-warm"></i><span>暖白</span></button><button type="button" data-background-preset="gray"><i class="background-sample sample-gray"></i><span>浅灰</span></button><button type="button" data-background-preset="green"><i class="background-sample sample-green"></i><span>黑板</span></button><button type="button" data-background-preset="graphite"><i class="background-sample sample-graphite"></i><span>石墨</span></button><button type="button" data-background-preset="blue"><i class="background-sample sample-blue"></i><span>深蓝</span></button><button type="button" data-background-preset="grid"><i class="background-sample sample-grid"></i><span>方格</span></button><button type="button" data-background-preset="lined"><i class="background-sample sample-lined"></i><span>横线</span></button><button type="button" data-background-preset="dot"><i class="background-sample sample-dot"></i><span>点阵</span></button>
       </div>
-      <label class="display-background-custom">自定义底色<input id="display-whiteboard-background-color" data-native-control type="color" value="#FFFFFF" aria-label="自定义白板底色"></label>
+      <label class="display-background-custom">自定义底色<input id="display-whiteboard-background-color" data-display-control data-native-control type="color" value="#FFFFFF" aria-label="自定义白板底色"></label>
     </section>
     <section class="display-brush-panel" id="display-brush-panel" aria-label="画笔属性" hidden>
       <div class="display-brush-types" role="group" aria-label="画笔类型">
@@ -171,7 +172,7 @@
         <button type="button" data-brush-tool="brush" aria-label="毛笔" aria-pressed="false"><span data-lucide="paintbrush"></span><small>毛笔</small></button>
       </div>
       <div class="display-brush-colors" role="group" aria-label="常用颜色">
-        <button type="button" data-brush-color="#24262B" aria-label="黑色" style="--swatch:#24262B"></button><button type="button" data-brush-color="#FFFFFF" aria-label="白色" style="--swatch:#FFFFFF"></button><button type="button" data-brush-color="#D76A68" aria-label="红色" style="--swatch:#D76A68"></button><button type="button" data-brush-color="#5E8BC5" aria-label="蓝色" style="--swatch:#5E8BC5"></button><button type="button" data-brush-color="#62A58A" aria-label="绿色" style="--swatch:#62A58A"></button><button type="button" data-brush-color="#E6C354" aria-label="黄色" style="--swatch:#E6C354"></button><button type="button" data-brush-color="#A18BC9" aria-label="紫色" style="--swatch:#A18BC9"></button><button type="button" data-brush-color="#E3A16A" aria-label="橙色" style="--swatch:#E3A16A"></button><label class="display-brush-custom" title="自定义颜色"><span data-lucide="pipette"></span><input id="display-brush-custom-color" data-native-control type="color" value="#D76A68" aria-label="自定义颜色"></label>
+        <button type="button" data-brush-color="#24262B" aria-label="黑色" style="--swatch:#24262B"></button><button type="button" data-brush-color="#FFFFFF" aria-label="白色" style="--swatch:#FFFFFF"></button><button type="button" data-brush-color="#D76A68" aria-label="红色" style="--swatch:#D76A68"></button><button type="button" data-brush-color="#5E8BC5" aria-label="蓝色" style="--swatch:#5E8BC5"></button><button type="button" data-brush-color="#62A58A" aria-label="绿色" style="--swatch:#62A58A"></button><button type="button" data-brush-color="#E6C354" aria-label="黄色" style="--swatch:#E6C354"></button><button type="button" data-brush-color="#A18BC9" aria-label="紫色" style="--swatch:#A18BC9"></button><button type="button" data-brush-color="#E3A16A" aria-label="橙色" style="--swatch:#E3A16A"></button><label class="display-brush-custom" title="自定义颜色"><span data-lucide="pipette"></span><input id="display-brush-custom-color" data-display-control data-native-control type="color" value="#D76A68" aria-label="自定义颜色"></label>
       </div>
       <div class="display-brush-widths" role="group" aria-label="笔迹粗细"><button type="button" data-brush-width="2" aria-label="极细"><i style="--line-size:2px"></i></button><button type="button" data-brush-width="4" aria-label="细"><i style="--line-size:4px"></i></button><button type="button" data-brush-width="7" aria-label="标准"><i style="--line-size:7px"></i></button><button type="button" data-brush-width="12" aria-label="粗"><i style="--line-size:12px"></i></button><button type="button" data-brush-width="18" aria-label="极粗"><i style="--line-size:18px"></i></button></div>
       <label class="display-brush-opacity">透明度<input id="display-whiteboard-opacity" type="range" min="20" max="100" value="100"><output id="display-whiteboard-opacity-value">100%</output></label>
@@ -187,8 +188,8 @@
 
   <canvas id="display-annotation-canvas" class="display-annotation-canvas" aria-label="屏幕批注画布" hidden></canvas>
   <div class="display-annotation-toolbar" id="display-annotation-toolbar" hidden>
-    <label class="display-whiteboard-select"><span class="sr-only">批注工具</span><select id="display-annotation-tool"><option value="pen">画笔</option><option value="marker">荧光笔</option><option value="eraser">橡皮擦</option><option value="arrow">箭头</option><option value="ellipse">圈画</option></select></label>
-    <label class="display-whiteboard-color"><span class="sr-only">批注颜色</span><input id="display-annotation-color" data-native-control type="color" value="#E34A4A"></label>
+    <label class="display-whiteboard-select"><span class="sr-only">批注工具</span><select id="display-annotation-tool" data-display-control data-native-control><option value="pen">画笔</option><option value="marker">荧光笔</option><option value="eraser">橡皮擦</option><option value="arrow">箭头</option><option value="ellipse">圈画</option></select></label>
+    <label class="display-whiteboard-color"><span class="sr-only">批注颜色</span><input id="display-annotation-color" data-display-control data-native-control type="color" value="#E34A4A"></label>
     <label class="display-whiteboard-width"><span class="sr-only">批注粗细</span><input id="display-annotation-width" type="range" min="1" max="24" value="5"></label>
     <button class="display-tool-button" id="display-annotation-undo" type="button" aria-label="撤销批注"><span data-lucide="rotate-ccw"></span></button>
     <button class="display-tool-button" id="display-annotation-close" type="button" aria-label="结束批注"><span data-lucide="x"></span></button>
@@ -267,6 +268,8 @@
   <script src="/assets/markdown-renderer.js?v=__CLASSNOTE_BUILD__"></script>
   <script src="/assets/classnote-interactions.js?v=__CLASSNOTE_BUILD__"></script>
   <script src="/assets/clock-motion.js?v=__CLASSNOTE_BUILD__"></script>
+  <script src="/assets/display-motion.js?v=__CLASSNOTE_BUILD__"></script>
+  <script src="/assets/display-controls.js?v=__CLASSNOTE_BUILD__"></script>
   <script src="/assets/display.js?v=__CLASSNOTE_BUILD__"></script>
 </body>
 </html>

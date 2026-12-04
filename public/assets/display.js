@@ -467,8 +467,99 @@
       void applyDesktopWallpaper({ ...wallpaper, wallpaper_id: currentId });
     }
   }
+  function displayScreenFor(mode) {
+    if (mode === 'standard' || mode === 'immersive') return $('#display-layout');
+    return ({ desktop_clock: $('#desktop-clock-screen'), countdown: $('#countdown-screen'), information: $('#information-screen'), media: $('#media-screen'), whiteboard: $('#whiteboard-screen') })[mode] || $('#display-layout');
+  }
+  let displayTransitionEpoch = 0;
+  let displayTransitionFinished = Promise.resolve();
   function applySettings() {
-    const previousStyle = document.body.dataset.displayStyle || '';
+    const oldStyle = document.body.dataset.displayStyle || '';
+    const oldMode = lastRenderedMode || document.body.dataset.displayMode || 'standard';
+    const requestedMode = terminalKind === 'preview' && previewLayoutOverride ? 'information' : localModeOverride ? (localModeOverrideMode || 'standard') : settings.mode;
+    const nextMode = requestedMode === 'standby' ? 'desktop_clock' : requestedMode;
+    const styleChanged = Boolean(oldStyle && oldStyle !== (settings.display_style === 'apple' ? 'apple' : 'classic'));
+    const modeChanged = Boolean(lastRenderedMode && oldMode !== nextMode);
+    const profile = settings.display_motion_profile || 'adaptive';
+    const motionAvailable = window.ClassNoteDisplayMotion && profile !== 'off' && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const effect = window.ClassNoteDisplayMotion?.effectId(settings.display_transition_effect || 'spatial-reflow') || 'spatial-reflow';
+    const duration = Math.max(.25, Math.min(1.8, Number(settings.display_transition_duration) || 1.1));
+    const constrained = profile === 'performance' || profile === 'adaptive' && (Number(navigator.hardwareConcurrency || 4) <= 2 || Number(navigator.deviceMemory || 4) <= 2);
+    const effectiveDuration = constrained ? Math.min(.45, duration) : duration;
+    const transitionDirection = styleChanged && settings.display_style !== 'apple' ? 'reverse' : 'forward';
+    const previousScreen = displayScreenFor(oldMode);
+    const before = window.ClassNoteDisplayMotion?.capture(styleChanged ? document.body : (previousScreen || document.body));
+    if ((styleChanged || modeChanged) && motionAvailable && typeof document.startViewTransition === 'function') {
+      const epoch = ++displayTransitionEpoch;
+      document.documentElement.dataset.displayTransitionEffect = effect;
+      document.documentElement.dataset.displayTransitionDirection = transitionDirection;
+      document.documentElement.dataset.displayTransitionPerformance = constrained ? 'constrained' : 'full';
+      document.documentElement.style.setProperty('--display-transition-duration', `${effectiveDuration * 1000}ms`);
+      try {
+        const transition = document.startViewTransition(() => applySettingsNow(true));
+        displayTransitionFinished = transition.finished.then(() => {
+          window.ClassNoteDisplayMotion?.report({effect,status:constrained?'degraded':'finished',duration,effectiveDuration,profile,mode:nextMode,style:settings.display_style,...(constrained?{degradation:'reduced detail for performance profile'}:{})});
+        }).catch(error => {
+          window.ClassNoteDisplayMotion?.report({effect,status:'cancelled',duration,profile,mode:nextMode,style:settings.display_style,reason:error?.message||'transition cancelled'});
+        }).finally(() => {
+          if (displayTransitionEpoch === epoch) delete document.documentElement.dataset.displayTransitionEffect;
+          if (displayTransitionEpoch === epoch) delete document.documentElement.dataset.displayTransitionDirection;
+          if (displayTransitionEpoch === epoch) delete document.documentElement.dataset.displayTransitionPerformance;
+          if (displayTransitionEpoch === epoch) document.documentElement.style.removeProperty('--display-transition-duration');
+        });
+        return;
+      } catch {
+        delete document.documentElement.dataset.displayTransitionEffect;
+        delete document.documentElement.dataset.displayTransitionDirection;
+        delete document.documentElement.dataset.displayTransitionPerformance;
+        document.documentElement.style.removeProperty('--display-transition-duration');
+      }
+    }
+    applySettingsNow(true);
+    if ((styleChanged || modeChanged) && motionAvailable) {
+      const nextScreen = displayScreenFor(nextMode);
+      if (modeChanged && previousScreen !== nextScreen) {
+        displayTransitionFinished = window.ClassNoteDisplayMotion.playBetween(previousScreen, nextScreen, effect, duration, { before, direction: 1, performance: profile });
+      } else {
+        displayTransitionFinished = window.ClassNoteDisplayMotion.play(document.body, effect, duration, { before, direction: 1, performance: profile });
+      }
+    } else if (styleChanged || modeChanged) {
+      window.ClassNoteDisplayMotion?.report({effect,status:profile==='off'?'disabled':window.matchMedia('(prefers-reduced-motion: reduce)').matches?'reduced-motion':'fallback',duration,profile,mode:nextMode,style:settings.display_style});
+    }
+  }
+  if (terminalKind === 'preview') {
+    let previewBaseStyle = '';
+    window.ClassNoteDisplayMotionDemo = Object.freeze({
+      async prepare(style, motionProfile = 'enhanced') {
+        const next=style==='apple'?'apple':'classic';
+        const acceptedProfile=['adaptive','cinematic','balanced','performance','off'].includes(motionProfile)?motionProfile:'enhanced';
+        settings={...settings,display_style:next,display_motion_profile:acceptedProfile};
+        applySettingsNow();
+        await document.fonts?.ready;
+        await Promise.all([...document.images].filter(image=>!image.complete).map(image=>new Promise(resolve=>{image.addEventListener('load',resolve,{once:true});image.addEventListener('error',resolve,{once:true});})));
+        return {style:document.body.dataset.displayStyle};
+      },
+      async play(effect, duration = 1.1, direction = 'toggle') {
+        previewBaseStyle ||= settings.display_style === 'apple' ? 'apple' : 'classic';
+        const current = document.body.dataset.displayStyle === 'apple' ? 'apple' : 'classic';
+        const from = direction === 'classic-to-apple' ? 'classic' : direction === 'apple-to-classic' ? 'apple' : current;
+        const next = direction === 'classic-to-apple' ? 'apple' : direction === 'apple-to-classic' ? 'classic' : current === 'apple' ? 'classic' : 'apple';
+        if(current!==from){settings={...settings,display_style:from};applySettingsNow();await document.fonts?.ready;}
+        settings = { ...settings, display_style: next, display_transition_effect: effect, display_transition_duration: Number(duration) || 1.1 };
+        document.documentElement.dataset.displayTransitionDirection = next === 'apple' ? 'forward' : 'reverse';
+        applySettings();
+        await displayTransitionFinished;
+        return { from, to: next, effect: window.ClassNoteDisplayMotion.effectId(effect), style: document.body.dataset.displayStyle, result: window.ClassNoteDisplayMotion.lastResult() };
+      },
+      currentStyle() { return document.body.dataset.displayStyle === 'apple' ? 'apple' : 'classic'; },
+      async reset() {
+        if (!previewBaseStyle || document.body.dataset.displayStyle === previewBaseStyle) return;
+        settings = { ...settings, display_style: previewBaseStyle };
+        applySettingsNow();
+      }
+    });
+  }
+  function applySettingsNow() {
     applyTheme();
     if(!settings.image_zoom_enabled)resetImageZoom();else if(imageZoom.element)paintImageZoom();
     document.body.classList.toggle('is-black-screen', Boolean(settings.black_screen));
@@ -489,7 +580,6 @@
     void installDisplayClockFont(settings.desktop_clock_font === 'custom' ? settings.desktop_clock_custom_font_id : '');
     const mode = terminalKind==='preview'&&previewLayoutOverride ? 'information' : localModeOverride ? (localModeOverrideMode || 'standard') : settings.mode;
     const modeChanged = applyPresentationMode(mode);
-    if (previousStyle && previousStyle !== document.body.dataset.displayStyle && !modeChanged) animateDisplayMode(mode, mode, true);
     refreshAutoDisplay();
     schedulePagination();
     updateClock();
@@ -540,7 +630,6 @@
     if(activeMode==='whiteboard')drawWhiteboard();
     const timerVisible=activeMode==='countdown'||settings.timer_display_mode==='floating'&&['running','paused'].includes(settings.timer_status);
     if(timerVisible&&!countdownTimer)startCountdownTicker();else if(!timerVisible){window.clearInterval(countdownTimer);countdownTimer=0;}
-    if(modeChanged)animateDisplayMode(activeMode,previousMode);
     return modeChanged;
   }
   function animateDisplayMode(mode,previousMode=mode,styleChange=false){

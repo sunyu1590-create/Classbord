@@ -320,6 +320,9 @@ svg.cn-icon { display: block; width: 20px; height: 20px; min-width: 20px; min-he
 .whiteboard-colors { display: flex; align-items: center; gap: 5px; }
 .whiteboard-color-swatch { width: 24px; height: 24px; flex: 0 0 24px; padding: 0; border: 2px solid var(--cn-glass); border-radius: 50%; background: var(--swatch); box-shadow: inset 0 0 0 1px rgba(0,0,0,.12); cursor: pointer; }
 .whiteboard-color-swatch[aria-pressed="true"] { outline: 2px solid var(--cn-blue); outline-offset: 2px; }
+.whiteboard-color-custom { display: grid; width: 40px; height: 40px; flex: 0 0 40px; place-items: center; padding: 8px; border: 0; border-radius: 50%; background: transparent; cursor: pointer; }
+.whiteboard-color-custom__swatch { width: 22px; height: 22px; border: 2px solid var(--cn-glass); border-radius: 50%; background: var(--swatch); box-shadow: inset 0 0 0 1px rgba(0,0,0,.16),0 0 0 1px var(--cn-line); }
+.whiteboard-color-custom[aria-pressed="true"] .whiteboard-color-custom__swatch { outline: 2px solid var(--cn-blue); outline-offset: 2px; }
 .whiteboard-width-button { display: grid; width: 32px; height: 36px; place-items: center; border: 0; border-radius: 999px; background: transparent; cursor: pointer; }
 .whiteboard-width-button[aria-pressed="true"] { background: var(--cn-blue-soft); }
 .whiteboard-width-button i { display: block; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }

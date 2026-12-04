@@ -16,7 +16,7 @@ const DISPLAY_OS_APPS = new Set(['home','knowledge','information','courses','clo
 const DISPLAY_AUTOMATION_TRIGGERS = new Set(['time','date-time','course-start','course-end','announcement-published','knowledge-updated','network-online','timer-ended','idle']);
 const DISPLAY_AUTOMATION_RUN_STATUSES = new Set(['pending','received','applied','failed','skipped','expired']);
 const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
-  mode: 'standard', theme: 'dark', display_style: 'classic', display_transition_effect: 'fade', display_transition_duration: .36, display_motion_profile: 'adaptive', title_size: 58, body_size: 30, line_height: 1.7,
+  mode: 'standard', theme: 'dark', display_style: 'classic', display_transition_effect: 'spatial-reflow', display_transition_duration: 1.1, display_motion_profile: 'adaptive', title_size: 58, body_size: 30, line_height: 1.7,
   library_visible: true, library_width: 23, show_brand: true, show_clock: true,
   hide_header_in_immersive: false,
   empty_strategy: 'latest', wake_on_publish: true,
@@ -875,7 +875,9 @@ function validateDisplaySettings(input, current = DEFAULT_DISPLAY_SETTINGS) {
   const enums = {
     mode: ['standard', 'immersive', 'desktop_clock', 'countdown', 'information', 'media', 'whiteboard'],
     theme: ['dark', 'light', 'system'], display_style: ['classic', 'apple'], empty_strategy: ['latest'], layout: ['standard', 'full', 'equal'],
-    display_transition_effect: ['fade','push','zoom','blur','veil','dissolve'], display_motion_profile: ['adaptive','cinematic','balanced','performance','off'],
+    // Legacy ids remain readable for already-saved class/device settings. New
+    // writes use the six registered effects from public/assets/display-motion.js.
+    display_transition_effect: ['fade','push','zoom','blur','veil','dissolve','spatial-reflow','glass-focus','layered-reveal','light-curtain','spatial-travel','module-recompose'], display_motion_profile: ['adaptive','cinematic','balanced','performance','off'],
     desktop_clock_style: [...CLOCK_STYLES], desktop_clock_position: ['center', 'left', 'right', 'top', 'bottom'],
     desktop_clock_align: ['left','center','right'], desktop_clock_colon: ['solid','blink','hidden'],
     desktop_clock_date_format: ['long','numeric','iso','month-day'],
@@ -903,7 +905,7 @@ function validateDisplaySettings(input, current = DEFAULT_DISPLAY_SETTINGS) {
   }
   const numbers = {
     title_size: [40, 88], body_size: [20, 54], line_height: [1.3, 2.2], library_width: [18, 34], page_interval: [5, 180], switch_interval: [5, 3600],
-    display_transition_duration: [.25,.6], desktop_clock_size: [80, 400], desktop_clock_weight: [200, 900], desktop_clock_opacity: [.25, 1], desktop_clock_letter_spacing: [-.15, .2], desktop_clock_shadow: [0, 1],
+    display_transition_duration: [.25, 1.8], desktop_clock_size: [80, 400], desktop_clock_weight: [200, 900], desktop_clock_opacity: [.25, 1], desktop_clock_letter_spacing: [-.15, .2], desktop_clock_shadow: [0, 1],
     desktop_clock_date_size: [12,72], desktop_clock_date_weight: [200,900], desktop_clock_weekday_size: [12,72], desktop_clock_weekday_weight: [200,900],
     desktop_clock_dot_size: [1, 18], desktop_clock_dot_gap: [1, 14], desktop_clock_digit_brightness: [.2, 1], desktop_clock_seven_glow: [0, 1], desktop_clock_seven_off_segments: [0, .5],
     desktop_clock_flip_speed: [.1, 1.2], desktop_clock_transition_duration: [.15,.85], desktop_clock_outline_width: [1, 8], desktop_clock_pixel_size: [2, 14], desktop_clock_particle_size: [1, 8], desktop_clock_particle_density: [.1, 1], desktop_clock_particle_speed: [.2, 3], desktop_clock_brightness: [.1,1],

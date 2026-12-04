@@ -96,6 +96,7 @@ export function openModal({ title, body, actions = '', wide = false, onSubmit = 
   node.className = 'modal-backdrop'; node.setAttribute('role', 'presentation');
   node.innerHTML = `<section class="modal-panel ${wide ? 'modal-panel--wide' : ''}" role="dialog" aria-modal="true" aria-label="${attr(label || title)}"><header class="modal-panel__head"><h2>${esc(title)}</h2><button class="icon-button" type="button" data-modal-close aria-label="关闭">${icon('close')}</button></header><form class="modal-panel__body" id="cn-modal-form">${body}<div class="modal-error" role="alert" hidden></div><footer class="modal-panel__foot">${actions || `<button type="button" class="button" data-modal-close>完成</button>`}</footer></form></section>`;
   root.replaceChildren(node);
+  window.ClassNoteControlKit?.enhance(node);
   document.documentElement.classList.add('has-modal');
   if (content) { content.style.overflow = 'hidden'; content.setAttribute('aria-hidden','true'); }
   $('#app-shell')?.setAttribute('aria-hidden','true');
@@ -106,7 +107,7 @@ export function openModal({ title, body, actions = '', wide = false, onSubmit = 
   node.addEventListener('keydown', event => {
     if (event.key === 'Escape') { event.preventDefault(); closeModal(null); return; }
     if (event.key !== 'Tab') return;
-    const focusable = [...node.querySelectorAll('button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),a[href],[tabindex]:not([tabindex="-1"])')].filter(item=>item.offsetParent!==null);
+    const focusable = [...node.querySelectorAll('button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),a[href],[tabindex]:not([tabindex="-1"])')].filter(item=>item.offsetParent!==null&&!item.closest('[hidden],[aria-hidden="true"]')&&!item.classList.contains('cn-select-source')&&item.tabIndex>=0);
     if (!focusable.length) { event.preventDefault(); return; }
     const first=focusable[0],last=focusable.at(-1);
     if (event.shiftKey && document.activeElement===first) { event.preventDefault(); last.focus(); }
@@ -120,7 +121,7 @@ export function openModal({ title, body, actions = '', wide = false, onSubmit = 
     catch (cause) { if(error){error.hidden=false;error.textContent=cause?.message||'操作未完成，请重试。';} }
     finally { if(submit?.isConnected)submit.disabled=false; }
   });
-  const firstInput = $('input:not([type="hidden"]),select,textarea,button', form);
+  const firstInput = $('input:not([type="hidden"]):not(.cn-select-source):not([aria-hidden="true"]),select:not(.cn-select-source):not([aria-hidden="true"]),textarea:not([aria-hidden="true"]),button:not([aria-hidden="true"])', form);
   window.requestAnimationFrame(() => firstInput?.focus?.({ preventScroll: true }));
   return new Promise(resolve => { activeModal = { node, resolve, previousFocus, scroll, previousAriaHidden }; });
 }
@@ -130,7 +131,7 @@ export async function confirmAction(title, message, confirmLabel = '确认') {
 }
 
 export function field(label, name, value = '', options = {}) {
-  const { type = 'text', placeholder = '', required = false, full = false, rows = 4, min = '', max = '', step = '', valueType = 'value' } = options;
+  const { type = 'text', placeholder = '', required = false, full = false, rows = 4, min = '', max = '', step = '', valueType = 'value', dateRangePart = '' } = options;
   if (type === 'hidden') return `<input name="${attr(name)}" type="hidden" value="${attr(value)}">`;
   if (type === 'textarea') return `<label class="field ${full ? 'field--full' : ''}"><span>${esc(label)}</span><textarea name="${attr(name)}" rows="${rows}" placeholder="${attr(placeholder)}" ${required ? 'required' : ''}>${esc(value)}</textarea></label>`;
   if (type === 'select') {
@@ -139,5 +140,5 @@ export function field(label, name, value = '', options = {}) {
   }
   if (type === 'checkbox') return `<label class="field field--check ${full ? 'field--full' : ''}"><input name="${attr(name)}" type="checkbox" ${value ? 'checked' : ''}><span>${esc(label)}</span></label>`;
   const constraints = `${min !== '' ? `min="${attr(min)}"` : ''} ${max !== '' ? `max="${attr(max)}"` : ''} ${step !== '' ? `step="${attr(step)}"` : ''}`;
-  return `<label class="field ${full ? 'field--full' : ''}"><span>${esc(label)}</span><input name="${attr(name)}" type="${attr(type)}" ${valueType === 'value' ? `value="${attr(value)}"` : ''} placeholder="${attr(placeholder)}" ${required ? 'required' : ''} ${constraints}></label>`;
+  return `<label class="field ${full ? 'field--full' : ''}"><span>${esc(label)}</span><input name="${attr(name)}" type="${attr(type)}" ${type==='date'&&dateRangePart?`data-date-range="${attr(dateRangePart)}"`:''} ${valueType === 'value' ? `value="${attr(value)}"` : ''} placeholder="${attr(placeholder)}" ${required ? 'required' : ''} ${constraints}></label>`;
 }

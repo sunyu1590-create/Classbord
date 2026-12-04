@@ -1,6 +1,8 @@
 import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
@@ -8,6 +10,20 @@ const publicDir = path.join(root, 'public');
 const workerSource = path.join(root, 'worker', 'index.js');
 const packageJson = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
 const buildDate = new Date().toISOString();
+const run = promisify(execFile);
+const requestedCommit = String(process.env.CLASSNOTE_BUILD_COMMIT || '').trim();
+if (requestedCommit && !/^[a-f0-9]{40,64}$/i.test(requestedCommit)) {
+  throw new Error('CLASSNOTE_BUILD_COMMIT must be a full Git commit SHA.');
+}
+let fullCommit = '';
+let cleanCommit = false;
+try {
+  fullCommit = (await run('git', ['rev-parse', 'HEAD'], { cwd: root })).stdout.trim();
+  await run('git', ['diff', '--quiet', 'HEAD', '--'], { cwd: root });
+  cleanCommit = true;
+} catch { cleanCommit = false; }
+const commitSha = requestedCommit || (cleanCommit && /^[a-f0-9]{40,64}$/i.test(fullCommit) ? fullCommit : '');
+const buildId = commitSha ? commitSha.slice(0, 12) : `dev-${buildDate.replaceAll(/[^0-9]/g, '').slice(0, 14)}`;
 
 // Admin v2 uses the official Lucide SVG path data, bundled locally so the UI
 // keeps currentColor/theming without depending on an icon CDN or font file.
@@ -64,10 +80,37 @@ for (const file of await listFiles(publicDir)) {
   const contentType = mimeTypes[path.extname(file).toLowerCase()] || 'application/octet-stream';
   const binary = contentType.startsWith('font/');
   if (!binary && path.extname(file).toLowerCase() === '.html') {
-    contents = Buffer.from(contents.toString('utf8').replaceAll('__CLASSNOTE_VERSION__', packageJson.version).replaceAll('__CLASSNOTE_BUILD__', buildDate));
+    contents = Buffer.from(contents.toString('utf8')
+      .replaceAll('__CLASSNOTE_VERSION__', packageJson.version)
+      .replaceAll('__CLASSNOTE_BUILD__', buildDate)
+      .replaceAll('__CLASSNOTE_COMMIT__', commitSha || 'uncommitted')
+      .replaceAll('__CLASSNOTE_BUILD_ID__', buildId));
   }
   assets[urlPath] = { contentType, ...(binary ? { encoding: 'base64', body: contents.toString('base64') } : { body: contents.toString('utf8') }) };
 }
+const directDependencies = { ...packageJson.dependencies, ...packageJson.devDependencies };
+const componentLicenses = [];
+for (const name of Object.keys(directDependencies).sort()) {
+  try {
+    const metadata = JSON.parse(await readFile(path.join(root, 'node_modules', name, 'package.json'), 'utf8'));
+    const license = typeof metadata.license === 'string' ? metadata.license : Array.isArray(metadata.licenses) ? metadata.licenses.map(item => item.type).filter(Boolean).join(' OR ') : '';
+    componentLicenses.push({ name: metadata.name || name, version: metadata.version || '', license: license || '未在已安装包元数据中声明' });
+  } catch {
+    componentLicenses.push({ name, version: '', license: '构建时无法读取许可证元数据' });
+  }
+}
+const releaseManifest = JSON.parse(await readFile(path.join(publicDir, 'assets/releases.json'), 'utf8'));
+if (!Array.isArray(releaseManifest)) throw new Error('Release history must be a JSON array.');
+const seenReleaseIds = new Set(), seenVersions = new Set();
+for (const item of releaseManifest) {
+  if (!item || typeof item !== 'object' || typeof item.version !== 'string' || !item.version.trim() || typeof item.releaseId !== 'string' || !item.releaseId.trim() || typeof item.title !== 'string' || !Array.isArray(item.sections)) throw new Error('Release history contains an invalid entry.');
+  if (seenReleaseIds.has(item.releaseId) || seenVersions.has(item.version)) throw new Error(`Release history contains a duplicate id or version: ${item.version}`);
+  seenReleaseIds.add(item.releaseId); seenVersions.add(item.version);
+  for (const dateField of ['publishedAt','buildAt']) if (item[dateField] !== null && item[dateField] !== undefined && !Number.isFinite(Date.parse(item[dateField]))) throw new Error(`Invalid ${dateField} in release history ${item.version}.`);
+  for (const section of item.sections) if (typeof section?.title !== 'string' || !Array.isArray(section.items) || section.items.some(value => typeof value !== 'string')) throw new Error(`Invalid release sections in ${item.version}.`);
+}
+assets['/assets/build-info.json'] = { contentType: 'application/json; charset=utf-8', body: JSON.stringify({ version: packageJson.version, buildAt: buildDate, commitSha, buildId }) };
+assets['/assets/open-source-components.json'] = { contentType: 'application/json; charset=utf-8', body: JSON.stringify(componentLicenses) };
 const lucideIcons = [
   'layout-dashboard', 'library-big', 'plus', 'monitor', 'monitor-play', 'move-up-right', 'circle', 'ellipsis', 'file-pen', 'clock', 'trash-2', 'settings', 'settings-2',
   'search', 'calendar-days', 'list-video', 'refresh-cw', 'eye', 'wifi', 'wifi-off', 'chevron-left', 'chevron-right',
@@ -107,4 +150,4 @@ for (const file of await listFiles(path.join(root, 'drizzle'))) {
   await cp(path.join(root, 'drizzle', file), target);
 }
 
-console.log(`Built Worker and embedded ${Object.keys(assets).length} local assets.`);
+console.log(`Built Worker and embedded ${Object.keys(assets).length} local assets (version ${packageJson.version}, build ${buildId}).`);
