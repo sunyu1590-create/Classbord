@@ -126,6 +126,21 @@ body[data-embedded="true"] .dos-primary-surface{inset:0;overflow:auto;padding:12
 .dos-motion-reduced{min-height:48px;padding:4px 0;border-top:1px solid var(--line)}.dos-motion-studio>.dos-setting-note{margin:0;color:var(--muted);font-size:12px;line-height:1.5}
 @media(max-width:520px){.dos-motion-effects{grid-template-columns:minmax(0,1fr)}.dos-motion-effect{min-height:70px}.dos-motion-range{grid-template-columns:90px minmax(50px,1fr) 58px;gap:8px}.dos-motion-preview-stage{padding:13px}.dos-motion-heading h2{font-size:19px}}
 @media(prefers-reduced-motion:reduce){::view-transition-group(dos-display-surface),::view-transition-group(dos-motion-preview),::view-transition-old(dos-display-surface),::view-transition-new(dos-display-surface),::view-transition-old(dos-motion-preview),::view-transition-new(dos-motion-preview){animation-duration:1ms!important}.dos-switch,.dos-switch>span,.dos-motion-effect,.dos-motion-profile{transition-duration:1ms}}
+
+.dos-settings-transfer{display:grid;gap:12px;margin-top:18px;padding:18px;border:1px solid var(--line);border-radius:20px;background:var(--surface)}
+.dos-settings-transfer header h2{margin:0;font-size:18px}
+.dos-settings-transfer header p{margin:5px 0 0;color:var(--muted);font-size:12px;line-height:1.5}
+.dos-settings-transfer-actions{display:flex;flex-wrap:wrap;gap:8px}
+.dos-settings-transfer-actions .dos-action{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px}
+.dos-settings-transfer-actions img{width:18px;height:18px;object-fit:contain;opacity:.82}
+.dos-snapshot-dialog{max-height:calc(100dvh - 32px);overflow:auto}
+.dos-snapshot-dialog>p{overflow-wrap:anywhere}
+.dos-snapshot-diff{display:grid;gap:1px;overflow:hidden;border:1px solid var(--line);border-radius:14px;background:var(--line)}
+.dos-snapshot-diff>div{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:42px;padding:8px 11px;background:var(--surface-solid);font-size:12px}
+.dos-snapshot-diff span{color:var(--muted)}
+.dos-snapshot-diff strong{min-width:0;text-align:right;overflow-wrap:anywhere;font-weight:560}
+.dos-snapshot-dialog ul{display:grid;gap:7px;padding-left:19px;color:var(--muted);font-size:12px;line-height:1.45}
+@media(max-width:520px){.dos-settings-transfer{padding:14px;border-radius:17px}.dos-settings-transfer-actions>*{flex:1 1 145px}.dos-snapshot-dialog{padding:18px}.dos-snapshot-diff>div{align-items:flex-start;flex-direction:column;gap:3px}.dos-snapshot-diff strong{text-align:left}}
 @media(max-width:700px){:root[data-display-motion-profile="performance"]::view-transition-old(dos-display-surface),:root[data-display-motion-profile="performance"]::view-transition-new(dos-display-surface){animation-duration:160ms}}
 
 /* Stage 3: persistent terminal-scoped activity center and notification surface. */

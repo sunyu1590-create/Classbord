@@ -7,6 +7,7 @@ import { CLOCK_EFFECTS, CLOCK_STYLES, CLOCK_TABS, formatClockDate, formatClockVa
 import { DisplaySceneManager } from './scene-manager.js';
 import { DISPLAY_AUTOMATION_TRIGGERS, DisplayAutomationEngine } from './automation-engine.js';
 import { buildLiveActivities, filterLiveActivities, normalizeLiveActivityPreferences } from './live-activities.js';
+import { applyDisplaySettingsSnapshot, createDisplaySettingsSnapshot, exportDisplaySettingsSnapshot, validateDisplaySettingsSnapshot } from './settings-snapshot.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const workspace = $('#dos-workspace');
@@ -113,6 +114,7 @@ let diagnosticConnection = { status:'unchecked', detail:'' };
 let diagnosticFps = null;
 let diagnosticStorage = null;
 let lastDisplayStateRttMs = null;
+let importedSettingsSnapshot = null;
 const buildVersion = document.querySelector('meta[name="classnote-version"]')?.content || '未知';
 const buildTime = document.querySelector('meta[name="classnote-build"]')?.content || '';
 
@@ -653,10 +655,43 @@ function handleScenesClick(event){
 }
 
 function renderSettings() {
+  ensureSceneSystem();
   const settings = config();
   const motion=motionController.snapshot();
   const selectedEffect=DISPLAY_MOTION_EFFECTS.find(item=>item.id===motion.effect)||DISPLAY_MOTION_EFFECTS[0];
-  primarySurface.innerHTML = `<section class="dos-app-view dos-settings-app">${makeHeader('Display OS 设置','仅本终端本系统的运行偏好')}<section class="dos-surface"><div class="dos-row-list"><div class="dos-row"><strong>外观</strong><span>${settings.theme==='dark'?'深色':'浅色'}</span></div><div class="dos-row"><strong>顶部样式</strong><span>${settings.topbar_style==='pill'?'胶囊':settings.topbar_style==='separated'?'分离信息':'极简'}</span></div><div class="dos-row"><strong>Dock 位置</strong><span>${settings.dock_position==='left'?'左侧':'底部'}</span></div><div class="dos-row"><strong>启动应用</strong><span>${escapeHtml(appTitle(settings.startup_app||'home'))}</span></div><div class="dos-row"><strong>系统配置版本</strong><span>${Number(currentState?.display_os?.revision||0)}</span></div><div class="dos-row"><strong>运行系统</strong><span>${currentSystem().active_system==='display-os'?'Display OS':'Classic OS'}</span></div></div></section><section class="dos-motion-studio" aria-labelledby="dos-motion-title"><header class="dos-motion-heading"><div><h2 id="dos-motion-title">动态效果</h2><p>仅保存在此终端的 Display OS 偏好中</p></div><button class="dos-switch" role="switch" aria-checked="${motion.enabled}" data-action="motion-toggle" aria-label="启用动态效果"><span></span></button></header><div class="dos-motion-preview-stage" data-motion-preview-stage data-preview-frame="0" aria-live="polite"><span>${escapeHtml(selectedEffect.label)}预览</span><strong data-motion-preview-copy>知识展示 → 综合信息</strong><button class="dos-action" data-action="motion-preview" aria-label="预览当前动态效果" ${motion.enabled?'':'disabled'}>预览当前效果</button></div><p class="dos-motion-current">当前：${escapeHtml(selectedEffect.label)} · ${DISPLAY_MOTION_PROFILES.find(item=>item.id===motion.profile)?.label||'均衡'}${motion.effectiveProfile!==motion.profile?`（实际采用${motion.effectiveProfile==='performance'?'性能':'均衡'}级别）`:''}</p><div class="dos-motion-effects" aria-label="场景切换效果">${DISPLAY_MOTION_EFFECTS.map(item=>`<button class="dos-motion-effect" data-action="motion-effect" data-value="${item.id}" aria-pressed="${motion.effect===item.id}"><strong>${escapeHtml(item.label)}</strong><span>${escapeHtml(item.description)}</span><small>用于真实工作区切换</small></button>`).join('')}</div><div class="dos-motion-profiles" role="group" aria-label="动效性能级别">${DISPLAY_MOTION_PROFILES.map(item=>`<button class="dos-motion-profile" data-action="motion-profile" data-value="${item.id}" aria-pressed="${motion.profile===item.id}">${item.label}</button>`).join('')}</div><label class="dos-motion-range"><span>切换时长</span><input type="range" min="600" max="1200" step="50" value="${motion.duration}" data-motion-setting="duration"><output>${motion.duration} ms</output></label><label class="dos-motion-range"><span>动效强度</span><input type="range" min="10" max="100" step="5" value="${motion.intensity}" data-motion-setting="intensity"><output>${motion.intensity}%</output></label><div class="dos-row dos-motion-reduced"><strong>遵循系统减少动态效果</strong><button class="dos-switch" role="switch" aria-checked="${motion.respectReducedMotion}" data-action="motion-reduced" aria-label="遵循系统减少动态效果"><span></span></button></div><p class="dos-setting-note">设备开启减少动态效果或选择“性能”时，工作区切换会自动降为轻量反馈。</p></section></section>`;
+  primarySurface.innerHTML = `<section class="dos-app-view dos-settings-app">${makeHeader('Display OS 设置','仅本终端本系统的运行偏好')}<section class="dos-surface"><div class="dos-row-list"><div class="dos-row"><strong>外观</strong><span>${settings.theme==='dark'?'深色':'浅色'}</span></div><div class="dos-row"><strong>顶部样式</strong><span>${settings.topbar_style==='pill'?'胶囊':settings.topbar_style==='separated'?'分离信息':'极简'}</span></div><div class="dos-row"><strong>Dock 位置</strong><span>${settings.dock_position==='left'?'左侧':'底部'}</span></div><div class="dos-row"><strong>启动应用</strong><span>${escapeHtml(appTitle(settings.startup_app||'home'))}</span></div><div class="dos-row"><strong>系统配置版本</strong><span>${Number(currentState?.display_os?.revision||0)}</span></div><div class="dos-row"><strong>运行系统</strong><span>${currentSystem().active_system==='display-os'?'Display OS':'Classic OS'}</span></div></div></section><section class="dos-motion-studio" aria-labelledby="dos-motion-title"><header class="dos-motion-heading"><div><h2 id="dos-motion-title">动态效果</h2><p>仅保存在此终端的 Display OS 偏好中</p></div><button class="dos-switch" role="switch" aria-checked="${motion.enabled}" data-action="motion-toggle" aria-label="启用动态效果"><span></span></button></header><div class="dos-motion-preview-stage" data-motion-preview-stage data-preview-frame="0" aria-live="polite"><span>${escapeHtml(selectedEffect.label)}预览</span><strong data-motion-preview-copy>知识展示 → 综合信息</strong><button class="dos-action" data-action="motion-preview" aria-label="预览当前动态效果" ${motion.enabled?'':'disabled'}>预览当前效果</button></div><p class="dos-motion-current">当前：${escapeHtml(selectedEffect.label)} · ${DISPLAY_MOTION_PROFILES.find(item=>item.id===motion.profile)?.label||'均衡'}${motion.effectiveProfile!==motion.profile?`（实际采用${motion.effectiveProfile==='performance'?'性能':'均衡'}级别）`:''}</p><div class="dos-motion-effects" aria-label="场景切换效果">${DISPLAY_MOTION_EFFECTS.map(item=>`<button class="dos-motion-effect" data-action="motion-effect" data-value="${item.id}" aria-pressed="${motion.effect===item.id}"><strong>${escapeHtml(item.label)}</strong><span>${escapeHtml(item.description)}</span><small>用于真实工作区切换</small></button>`).join('')}</div><div class="dos-motion-profiles" role="group" aria-label="动效性能级别">${DISPLAY_MOTION_PROFILES.map(item=>`<button class="dos-motion-profile" data-action="motion-profile" data-value="${item.id}" aria-pressed="${motion.profile===item.id}">${item.label}</button>`).join('')}</div><label class="dos-motion-range"><span>切换时长</span><input type="range" min="600" max="1200" step="50" value="${motion.duration}" data-motion-setting="duration"><output>${motion.duration} ms</output></label><label class="dos-motion-range"><span>动效强度</span><input type="range" min="10" max="100" step="5" value="${motion.intensity}" data-motion-setting="intensity"><output>${motion.intensity}%</output></label><div class="dos-row dos-motion-reduced"><strong>遵循系统减少动态效果</strong><button class="dos-switch" role="switch" aria-checked="${motion.respectReducedMotion}" data-action="motion-reduced" aria-label="遵循系统减少动态效果"><span></span></button></div><p class="dos-setting-note">设备开启减少动态效果或选择“性能”时，工作区切换会自动降为轻量反馈。</p></section><section class="dos-settings-transfer" aria-labelledby="dos-snapshot-title"><header><div><h2 id="dos-snapshot-title">配置快照</h2><p>可迁移 Display OS 本地偏好和场景；不包含账号凭据、知识内容或服务端数据。</p></div></header><div class="dos-settings-transfer-actions"><button class="dos-action" data-action="snapshot-export">${icon('download')}导出快照</button><button class="dos-action dos-action--primary" data-action="snapshot-import">${icon('upload')}导入到本终端</button></div><input type="file" accept="application/json,.json" data-settings-snapshot-file hidden></section></section>`;
+}
+
+function currentSettingsSnapshot(){
+  ensureSceneSystem();
+  let readingLayout='full';try{readingLayout=localStorage.getItem(`classnote.display-os.reading-layout.${terminalId}`)||'full';}catch{}
+  return createDisplaySettingsSnapshot({clock:readClockPreferences(),windows:windowManager.snapshot,motion:motionController.snapshot(),liveActivities:readLiveActivityPreferences(),whiteboard:readBoardPreferences(),readingLayout,scenes:sceneManager,automation:automationEngine,focus:focusMode,focusPreferences,activeSceneId:currentSceneId});
+}
+function downloadSettingsSnapshot(){
+  try{const data=exportDisplaySettingsSnapshot(currentSettingsSnapshot()),url=URL.createObjectURL(new Blob([data],{type:'application/json'})),link=document.createElement('a');link.href=url;link.download=`classnote-display-os-settings-${new Date().toISOString().slice(0,10)}.json`;link.click();window.setTimeout(()=>URL.revokeObjectURL(url),30_000);setStatus('Display OS 配置快照已导出。','info',2500);}
+  catch(error){setStatus(`配置快照导出失败：${error.message}`,'error',5000);}
+}
+function showSettingsSnapshotPreview(snapshot,fileName){
+  motionController.cancel();
+  importedSettingsSnapshot=snapshot;
+  const className=currentState?.class_info?.name||currentState?.class_info?.class_name||'当前班级';
+  const current=currentSettingsSnapshot();
+  const clockName=id=>CLOCK_STYLES.find(([style])=>style===id)?.[1]||'默认样式';
+  overlayRoot.innerHTML=`<div class="dos-dialog-backdrop" data-snapshot-backdrop><section class="dos-dialog dos-snapshot-dialog" role="alertdialog" aria-modal="true" aria-labelledby="dos-snapshot-confirm-title"><h2 id="dos-snapshot-confirm-title">导入 Display OS 配置？</h2><p>文件：${escapeHtml(fileName)}<br>目标：${escapeHtml(className)} · 本终端</p><div class="dos-snapshot-diff"><div><span>主工作区</span><strong>${escapeHtml(appTitle(current.preferences.windows.mainApp))} → ${escapeHtml(appTitle(snapshot.preferences.windows.mainApp))}</strong></div><div><span>时钟样式</span><strong>${escapeHtml(clockName(current.preferences.clock.style))} → ${escapeHtml(clockName(snapshot.preferences.clock.style))}</strong></div><div><span>教学场景</span><strong>${current.classroom.scenes.scenes.length} → ${snapshot.classroom.scenes.scenes.length}</strong></div><div><span>自动化规则</span><strong>${current.classroom.automation.rules.length} → ${snapshot.classroom.automation.rules.length}（全部关闭）</strong></div></div><ul><li>将恢复白板、阅读及动效偏好。</li><li>将替换本班级在此终端的教学场景与自动化规则。</li><li>导入的自动化规则全部关闭并暂停，需要检查后手动启用。</li><li>不会修改服务端配置、Classic OS 设置、知识内容或终端凭据。</li></ul><div class="dos-dialog-actions"><button class="dos-action" data-action="snapshot-cancel">取消</button><button class="dos-action dos-action--primary" data-action="snapshot-confirm">确认导入</button></div></section></div>`;
+  overlayRoot.querySelector('[data-action="snapshot-cancel"]')?.focus();
+}
+async function readSettingsSnapshotFile(input){
+  const file=input.files?.[0];input.value='';if(!file)return;
+  if(file.size>6*1024*1024){setStatus('配置文件超过 6 MiB 限制。','error',4000);return;}
+  if(!preview&&currentSystem().active_system!=='display-os'){setStatus('只有当前正在运行 Display OS 时才能导入新版配置。','error',4000);return;}
+  try{const text=await file.text(),snapshot=validateDisplaySettingsSnapshot(text,{apps});showSettingsSnapshotPreview(snapshot,file.name);}
+  catch(error){setStatus(`配置文件未通过校验：${error.message}`,'error',5000);}
+}
+function handleSettingsTransferClick(event){
+  const control=event.target.closest('[data-action^="snapshot-"]');if(!control)return false;
+  if(control.dataset.action==='snapshot-export'){downloadSettingsSnapshot();return true;}
+  if(control.dataset.action==='snapshot-import'){primarySurface.querySelector('[data-settings-snapshot-file]')?.click();return true;}
+  return false;
 }
 const BOARD_COLORS = ['#202124','#ffffff','#0a84ff','#34c759','#ff9f0a','#ff3b30','#af52de','#ff2d55','#5ac8fa','#ffd60a'];
 const BOARD_BACKGROUNDS = ['white','grid','dark'];
@@ -1190,6 +1225,7 @@ const clockTick = updateClock;
 workspace.addEventListener('click',event=>{
   if(!event.target.closest('.dos-secondary-window')&&windowManager.snapshot.focusedWindow!=='main')windowManager.focus('main');
   const open=event.target.closest('[data-open-app]');if(open){void openApp(open.dataset.openApp);return;}
+  if(activeApp==='settings'&&handleSettingsTransferClick(event))return;
   if(activeApp==='settings'&&handleMotionSettingsClick(event))return;
   if(activeApp==='clock'&&handleClockEditorClick(event))return;
   if(activeApp==='scenes'&&handleScenesClick(event))return;
@@ -1229,10 +1265,18 @@ workspace.addEventListener('click',event=>{
   if(action.startsWith('timer-')){void timerAction(action.slice(6));return;}
 });
 workspace.addEventListener('change',event=>{
+  if(activeApp==='settings'&&event.target.matches('[data-settings-snapshot-file]')){void readSettingsSnapshotFile(event.target);return;}
   if(activeApp==='scenes'&&event.target.matches('[data-rule-field="trigger"]')){const row=primarySurface.querySelector('[data-rule-time-row]');if(row)row.hidden=event.target.value!=='time';}
 });
 overlayRoot.addEventListener('click',event=>{
   const control=event.target.closest('[data-action]');
+  if(control?.dataset.action==='snapshot-cancel'||event.target.matches('[data-snapshot-backdrop]')){importedSettingsSnapshot=null;overlayRoot.replaceChildren();return;}
+  if(control?.dataset.action==='snapshot-confirm'){
+    if(!importedSettingsSnapshot)return;
+    try{applyDisplaySettingsSnapshot(importedSettingsSnapshot,{storage:localStorage,terminalId,scope:sceneScope,apps});importedSettingsSnapshot=null;location.reload();}
+    catch(error){setStatus(`配置导入失败：${error.message}`,'error',6000);}
+    return;
+  }
   if(control?.dataset.action==='focus-close'||event.target.matches('[data-focus-backdrop]')){closeFocusCenter();return;}
   if(control?.dataset.action==='focus-setting'){updateFocusPreference(control.dataset.setting,control.getAttribute('aria-checked')!=='true');renderFocusCenter();return;}
   if(control?.dataset.action==='focus-mode-toggle'){applyFocusPreference(!focusMode);renderFocusCenter();return;}

@@ -26,22 +26,23 @@
 | 课堂专注 | 提供免打扰、教学锁定、隐藏 Dock 三项控制。免打扰抑制普通提示而保留错误；教学锁定阻止自动场景切换但不妨碍教师手动操作；隐藏 Dock 时同时移除其点击区域。顶部保留进入和退出专注的入口。 | 按当前班级/终端本地保存。 |
 | 安全模式与恢复 | `?safe=1` 在本地启动桌面、设置和诊断，跳过运行状态/心跳循环并降低动效；诊断页允许退出安全模式。非预览/非嵌入模式下可经确认请求已有的 Classic OS 回退路径。 | Safe Mode 由 URL 参数控制；回退依赖已存在的认证心跳路径，未在真实终端验证。 |
 | 系统诊断 | 展示浏览器连接状态、状态接口响应、最近同步、本地字体、浏览器可读存储、活动异常及约 1 秒帧率采样；支持重新检查连接、导出脱敏报告、进入/退出安全模式。无权限读取的 CPU、服务器内存、数据库日志等不伪造。 | 浏览器及现有状态接口可提供的值；仅短时浏览器采样，不代表终端实机性能。 |
+| 配置快照 | Display OS 设置页支持 JSON 导出、导入文件校验和导入前差异预览；限定本机 Display OS 相关偏好，不读取凭据、服务器业务数据或 Classic OS 设置。导入自动化全部关闭并暂停；本地存储写入失败时回滚原值。 | 手动文件导入到当前终端及当前班级作用域；没有跨终端 API 批量应用，也不含服务器端配置。 |
 
 主要实现文件：
 
 - `public/assets/display-os/app.js`：场景、规则、通知、实时活动、专注、诊断与恢复交互。
-- `public/assets/display-os/scene-manager.js`、`automation-engine.js`、`activity-center.js`、`live-activities.js`、`motion-engine.js`：隔离的状态与运行模块。
+- `public/assets/display-os/scene-manager.js`、`automation-engine.js`、`activity-center.js`、`live-activities.js`、`motion-engine.js`、`settings-snapshot.js`：隔离的状态与运行模块。
 - `public/assets/display-os/shell.css`、`public/display-os.html`：Shell、浮层、窄屏顶栏和页面资源接入。
 - `public/assets/display-os/boot-guard.js`：启动失败及安全模式恢复入口。
 - `scripts/build.mjs`、`package.json`：本地资源打包和语法检查范围。
-- `test/display-os-*.test.mjs`：模块规则、隔离、脱敏、活动数据、动效中断、场景及窗口边界单测。
+- `test/display-os-*.test.mjs`：模块规则、隔离、脱敏、活动数据、动效中断、场景、窗口边界及快照导入回滚单测。
 
 ## 验收证据
 
 ### 工程检查
 
 - `npm run check`：通过，包含构建和 Worker 语法检查。
-- `npm test`：通过，44 项测试，0 失败。测试输出中有一条测试专门注入的审计写入失败日志；对应测试仍通过，属于故障处理测试，不是本轮运行环境故障。
+- `npm test`：通过，48 项测试，0 失败。测试输出中有一条测试专门注入的审计写入失败日志；对应测试仍通过，属于故障处理测试，不是本轮运行环境故障。
 - `git diff --check`：通过。
 
 ### 本地 Chromium 真实页面操作
@@ -60,13 +61,15 @@
 | 白板形状工具移动端回归 | 31 | 通过 |
 | Clock Studio 的样式、效果、布局和视口 | 55 | 通过 |
 | 诊断视口扫描 | 45 | 通过；320、360、375、390、430、768、1024、1440、1920px，每种检查无水平溢出、顶栏不重叠及诊断内容可滚动到 Dock 上方 |
+| Display OS 配置快照导出、移动端导入预览、确认导入、重载恢复偏好 | 10 | 通过；390px 弹窗在可视宽度内，自动化导入保持关闭 |
 
-上述 Browser 流程合计 277 个断言。截图是本地 Chromium 运行页面，不是产品设计稿：
+上述 Browser 流程合计 287 个断言。截图是本地 Chromium 运行页面，不是产品设计稿：
 
 - [阶段三截图与诊断证据](../artifacts/display-os-phase3/)
 - [阶段二相关截图](../artifacts/display-os-phase2/)
 - [诊断浏览器验收记录](../artifacts/display-os-phase3/diagnostics-browser-acceptance.json)
 - [视口扫描结果](../artifacts/display-os-phase3/viewport-sweep.json)
+- [390px 配置快照导入预览](../artifacts/display-os-phase3/settings-snapshot-import-390.png)
 
 本地 headless Chromium 的约 1 秒帧率采样偏低且波动（例如诊断截图中 12 FPS）；它只反映本次云端无 GPU 浏览器环境，不作为教室终端性能指标。没有据此声称达到 60 FPS。
 
@@ -79,7 +82,7 @@
 3. **公告接管生命周期**：通知中心没有完成四类公告渲染、优先级队列、紧急接管场景栈，以及公告结束时不覆盖教师手动切场景的端到端实机验证。
 4. **完整实时活动**：文件传输真实字节进度、资源同步、跨终端媒体进度和可靠自动隐藏/任务完成清理尚未接入所有生产数据源。
 5. **系统级双向动效**：Motion Engine 可驱动新版工作区转场，但六种效果尚未证明在 Classic OS 与 Display OS 双向切换中具有要求的真实 FLIP/共享元素和独立机制差异；没有真实终端录屏或逐帧实机比较。
-6. **配置快照与版本页面**：系统配置快照、导入前差异预览、原子导入、跨终端复制、真实发布历史页面尚未完成；没有编造 Release 记录，也没有更新正式版本号。
+6. **配置与版本管理**：本机 Display OS 偏好快照已实现 schema 校验、差异预览、自动化安全禁用和 localStorage 写入回滚；仍未支持服务端配置快照、跨终端 API 批量复制或系统版本/发布历史页。没有编造 Release 记录，也没有更新正式版本号。
 7. **终端诊断/安全恢复**：浏览器不能读取真实 CPU、RAM、硬件延迟、终端错误日志及设备缓存容量。安全模式在本机可测，Classic OS 回退和远程权限撤销未用真实已配对终端验证。
 8. **离线与可靠性**：没有实机断网/重连、浏览器休眠唤醒、服务端重启、资源缓存容量、过期公告丢弃、长时间课堂运行或内存增长测试。
 9. **系统隔离/多设备**：本地存储按终端和班级键隔离；无第二台真实终端，不能验证跨班级越权、批量终端目标、远程回执、终端配置迁移或 Classic OS 基线未回归。
