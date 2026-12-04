@@ -549,17 +549,18 @@ function bindGlobalEvents() {
   });
   document.addEventListener('submit',event=>{
     const form=event.target;
-    if(form.id==='login-form'){event.preventDefault();const password=new FormData(form).get('password');const submit=form.querySelector('button[type="submit"]');submit.disabled=true;void login(password).then(activateSession).catch(error=>{const target=$('#auth-error');if(target)target.textContent=error.message;submit.disabled=false;});return;}
-    if(form.id==='knowledge-form'){event.preventDefault();void doKnowledgePublish(form).catch(error=>toast(error.message,'error',5000));return;}
-    if(form.id==='display-settings-form'){
+    const formId=form.getAttribute('id')||'';
+    if(formId==='login-form'){event.preventDefault();const password=new FormData(form).get('password');const submit=form.querySelector('button[type="submit"]');submit.disabled=true;void login(password).then(activateSession).catch(error=>{const target=$('#auth-error');if(target)target.textContent=error.message;submit.disabled=false;});return;}
+    if(formId==='knowledge-form'){event.preventDefault();void doKnowledgePublish(form).catch(error=>toast(error.message,'error',5000));return;}
+    if(formId==='display-settings-form'){
       event.preventDefault();
       if(!form.reportValidity())return;
       const data=new FormData(form),current=state.data.get('display-settings')||{};
       void saveDisplayPatch({theme:data.get('theme'),display_transition_effect:data.get('display_transition_effect'),display_motion_profile:data.get('display_motion_profile'),display_transition_duration:Number(data.get('display_transition_duration')),title_size:Number(data.get('title_size')),body_size:Number(data.get('body_size')),page_interval:data.has('page_interval')?Number(data.get('page_interval')):Number(current.page_interval)||12,show_clock:data.has('show_clock'),auto_page_turn:data.has('auto_page_turn')});
       return;
     }
-    if(form.id==='clock-settings-form'){event.preventDefault();void persistClockEditor().catch(error=>toast(error.message,'error',5000));return;}
-    if(form.id==='timer-form'){event.preventDefault();const data=new FormData(form),seconds=Math.max(30,Number(data.get('duration_minutes')||45)*60);void api('/api/admin/display/timer',{method:'POST',body:{action:'start',timer_type:data.get('timer_type'),display_mode:data.get('timer_display_mode'),title:data.get('timer_title')||'',duration_seconds:seconds}}).then(result=>{toast(result.command?'计时命令已提交，等待目标终端回执。':'计时配置已保存到班级默认设置。','info');return renderCurrent({preserveScroll:true});}).catch(error=>toast(error.message,'error'));return;}
+    if(formId==='clock-settings-form'){event.preventDefault();void persistClockEditor().catch(error=>toast(error.message,'error',5000));return;}
+    if(formId==='timer-form'){event.preventDefault();const data=new FormData(form),seconds=Math.max(30,Number(data.get('duration_minutes')||45)*60);void api('/api/admin/display/timer',{method:'POST',body:{action:'start',timer_type:data.get('timer_type'),display_mode:data.get('timer_display_mode'),title:data.get('timer_title')||'',duration_seconds:seconds}}).then(result=>{toast(result.command?'计时命令已提交，等待目标终端回执。':'计时配置已保存到班级默认设置。','info');return renderCurrent({preserveScroll:true});}).catch(error=>toast(error.message,'error'));return;}
   });
   document.addEventListener('change',async event=>{
     const target=event.target;
