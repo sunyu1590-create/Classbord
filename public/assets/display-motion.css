@@ -1,0 +1,110 @@
+/* View-transition layer used by both actual screen modes and their authenticated preview. */
+@view-transition { navigation: none; }
+:root { --display-transition-duration: 1100ms; }
+.display-header { view-transition-name: display-header; }
+.note-card { view-transition-name: note-card; }
+.history-panel { view-transition-name: history-panel; }
+.desktop-clock-group { view-transition-name: desktop-clock; }
+.information-content { view-transition-name: information-content; }
+.information-current { view-transition-name: information-current; }
+.information-next { view-transition-name: information-next; }
+.information-courses { view-transition-name: information-courses; }
+.information-knowledge { view-transition-name: information-today; }
+.information-aside { view-transition-name: information-aside; }
+.information-announcement { view-transition-name: information-announcement; }
+.information-tasks { view-transition-name: information-tasks; }
+.information-events { view-transition-name: information-events; }
+.information-latest { view-transition-name: information-latest; }
+:root::view-transition-group(*) {
+  animation-duration: var(--display-transition-duration);
+  animation-timing-function: cubic-bezier(.22, 1, .36, 1);
+}
+:root::view-transition-old(root),
+:root::view-transition-new(root) { animation-duration: var(--display-transition-duration); }
+:root::view-transition-old(root) { z-index: 1; }
+:root::view-transition-new(root) { z-index: 2; }
+
+@keyframes cn-vt-old-soft { to { opacity: .28; filter: blur(12px); transform: scale(.992); } }
+@keyframes cn-vt-new-focus { from { opacity: .38; filter: blur(14px); transform: scale(1.008); } to { opacity: 1; filter: blur(0); transform: scale(1); } }
+@keyframes cn-vt-old-dim { to { opacity: .2; transform: scale(.99); } }
+@keyframes cn-vt-layer-in { from { opacity: .12; clip-path: inset(43% 28% 43% 28% round 26px); transform: translateY(8px); } to { opacity: 1; clip-path: inset(0 0 0 0 round 0); transform: translateY(0); } }
+@keyframes cn-vt-curtain { from { opacity: .2; clip-path: inset(0 100% 0 0); filter: brightness(.9); } 45% { opacity: 1; filter: brightness(1.025); } to { opacity: 1; clip-path: inset(0 0 0 0); filter: brightness(1); } }
+@keyframes cn-vt-curtain-reverse { from { opacity: .2; clip-path: inset(0 0 0 100%); filter: brightness(.9); } 45% { opacity: 1; filter: brightness(1.025); } to { opacity: 1; clip-path: inset(0 0 0 0); filter: brightness(1); } }
+@keyframes cn-vt-old-travel { to { opacity: .14; transform: perspective(1400px) translate3d(-1.2vw,0,-28px) scale(.985); } }
+@keyframes cn-vt-new-travel { from { opacity: .18; transform: perspective(1400px) translate3d(1vw,0,-24px) scale(.975); } to { opacity: 1; transform: perspective(1400px) translate3d(0,0,0) scale(1); } }
+@keyframes cn-vt-module-in { from { opacity: .22; transform: translate3d(0,16px,0) scale(.985); } to { opacity: 1; transform: translate3d(0,0,0) scale(1); } }
+@keyframes cn-vt-reflow-old { to { opacity: .56; } }
+@keyframes cn-vt-reflow-new { from { opacity: .58; } to { opacity: 1; } }
+@keyframes cn-vt-layer-in-reverse { from { opacity: .12; clip-path: inset(43% 28% 43% 28% round 26px); transform: translateY(-8px); } to { opacity: 1; clip-path: inset(0 0 0 0 round 0); transform: translateY(0); } }
+@keyframes cn-vt-module-header { from { opacity: .35; transform: translateY(-12px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes cn-vt-module-main { from { opacity: .25; transform: translate3d(-18px,10px,0) scale(.985); } to { opacity: 1; transform: translate3d(0,0,0) scale(1); } }
+@keyframes cn-vt-module-side { from { opacity: .2; transform: translate3d(20px,14px,0) scale(.98); } to { opacity: 1; transform: translate3d(0,0,0) scale(1); } }
+
+:root[data-display-transition-effect="spatial-reflow"]::view-transition-old(root) { animation-name: cn-vt-reflow-old; }
+:root[data-display-transition-effect="spatial-reflow"]::view-transition-new(root) { animation-name: cn-vt-reflow-new; }
+
+:root[data-display-transition-effect="glass-focus"]::view-transition-old(root) { animation-name: cn-vt-old-soft; }
+:root[data-display-transition-effect="glass-focus"]::view-transition-new(root) { animation-name: cn-vt-new-focus; }
+:root[data-display-transition-effect="layered-reveal"]::view-transition-old(root) { animation-name: cn-vt-old-dim; }
+:root[data-display-transition-effect="layered-reveal"]::view-transition-new(root) { animation-name: cn-vt-layer-in; }
+:root[data-display-transition-effect="layered-reveal"][data-display-transition-direction="reverse"]::view-transition-new(root) { animation-name: cn-vt-layer-in-reverse; }
+:root[data-display-transition-effect="light-curtain"]::view-transition-old(root) { animation-name: cn-vt-old-dim; }
+:root[data-display-transition-effect="light-curtain"]::view-transition-new(root) {
+  animation-name: cn-vt-curtain;
+  mask-image: linear-gradient(90deg, transparent 0, #000 8%, #000 92%, transparent 100%);
+}
+:root[data-display-transition-effect="light-curtain"][data-display-transition-direction="reverse"]::view-transition-new(root) { animation-name: cn-vt-curtain-reverse; mask-image: linear-gradient(270deg, transparent 0, #000 8%, #000 92%, transparent 100%); }
+:root[data-display-transition-effect="spatial-travel"]::view-transition-old(root) { animation-name: cn-vt-old-travel; }
+:root[data-display-transition-effect="spatial-travel"]::view-transition-new(root) { animation-name: cn-vt-new-travel; }
+:root[data-display-transition-effect="spatial-travel"][data-display-transition-direction="reverse"]::view-transition-old(root) { animation-direction: reverse; }
+:root[data-display-transition-effect="spatial-travel"][data-display-transition-direction="reverse"]::view-transition-new(root) { animation-direction: reverse; }
+:root[data-display-transition-effect="module-recompose"]::view-transition-old(root) { animation-name: cn-vt-old-dim; }
+:root[data-display-transition-effect="module-recompose"]::view-transition-new(root) { animation-name: cn-vt-new-focus; }
+:root[data-display-transition-effect="module-recompose"]::view-transition-group(display-header) { animation-name: cn-vt-module-header; animation-delay: 20ms; }
+:root[data-display-transition-effect="module-recompose"]::view-transition-group(note-card),
+:root[data-display-transition-effect="module-recompose"]::view-transition-group(information-current),
+:root[data-display-transition-effect="module-recompose"]::view-transition-group(information-knowledge) { animation-name: cn-vt-module-main; animation-delay: 85ms; }
+:root[data-display-transition-effect="module-recompose"]::view-transition-group(history-panel),
+:root[data-display-transition-effect="module-recompose"]::view-transition-group(desktop-clock),
+:root[data-display-transition-effect="module-recompose"]::view-transition-group(information-next),
+:root[data-display-transition-effect="module-recompose"]::view-transition-group(information-courses),
+:root[data-display-transition-effect="module-recompose"]::view-transition-group(information-aside),
+:root[data-display-transition-effect="module-recompose"]::view-transition-group(information-announcement),
+:root[data-display-transition-effect="module-recompose"]::view-transition-group(information-tasks),
+:root[data-display-transition-effect="module-recompose"]::view-transition-group(information-events),
+:root[data-display-transition-effect="module-recompose"]::view-transition-group(information-latest) { animation-name: cn-vt-module-side; animation-delay: 150ms; }
+
+/* Low-power profiles retain the same motion vocabulary with shorter, cheaper paths. */
+@keyframes cn-vt-glass-old-constrained { to { opacity: .46; filter: blur(3px); transform: scale(.996); } }
+@keyframes cn-vt-glass-new-constrained { from { opacity: .58; filter: blur(3px); transform: scale(1.004); } to { opacity: 1; filter: blur(0); transform: scale(1); } }
+@keyframes cn-vt-layer-constrained { from { opacity: .3; clip-path: inset(22% 12% 22% 12% round 16px); transform: translateY(4px); } to { opacity: 1; clip-path: inset(0 0 0 0 round 0); transform: translateY(0); } }
+@keyframes cn-vt-travel-constrained { from { opacity: .42; transform: translate3d(8px,0,0) scale(.99); } to { opacity: 1; transform: translate3d(0,0,0) scale(1); } }
+@keyframes cn-vt-module-constrained { from { opacity: .48; transform: translate3d(0,6px,0); } to { opacity: 1; transform: translate3d(0,0,0); } }
+:root[data-display-transition-performance="constrained"]::view-transition-group(*) { animation-duration: var(--display-transition-duration); }
+:root[data-display-transition-performance="constrained"][data-display-transition-effect="glass-focus"]::view-transition-old(root) { animation-name: cn-vt-glass-old-constrained; }
+:root[data-display-transition-performance="constrained"][data-display-transition-effect="glass-focus"]::view-transition-new(root) { animation-name: cn-vt-glass-new-constrained; }
+:root[data-display-transition-performance="constrained"][data-display-transition-effect="layered-reveal"]::view-transition-new(root) { animation-name: cn-vt-layer-constrained; }
+:root[data-display-transition-performance="constrained"][data-display-transition-effect="light-curtain"]::view-transition-new(root) { mask-image: none; }
+:root[data-display-transition-performance="constrained"][data-display-transition-effect="spatial-travel"]::view-transition-old(root) { animation-name: cn-vt-travel-constrained; }
+:root[data-display-transition-performance="constrained"][data-display-transition-effect="spatial-travel"]::view-transition-new(root) { animation-name: cn-vt-travel-constrained; }
+:root[data-display-transition-performance="constrained"][data-display-transition-effect="module-recompose"]::view-transition-group(display-header),
+:root[data-display-transition-performance="constrained"][data-display-transition-effect="module-recompose"]::view-transition-group(note-card),
+:root[data-display-transition-performance="constrained"][data-display-transition-effect="module-recompose"]::view-transition-group(history-panel),
+:root[data-display-transition-performance="constrained"][data-display-transition-effect="module-recompose"]::view-transition-group(desktop-clock),
+:root[data-display-transition-performance="constrained"][data-display-transition-effect="module-recompose"]::view-transition-group(information-current),
+:root[data-display-transition-performance="constrained"][data-display-transition-effect="module-recompose"]::view-transition-group(information-next),
+:root[data-display-transition-performance="constrained"][data-display-transition-effect="module-recompose"]::view-transition-group(information-courses),
+:root[data-display-transition-performance="constrained"][data-display-transition-effect="module-recompose"]::view-transition-group(information-knowledge),
+:root[data-display-transition-performance="constrained"][data-display-transition-effect="module-recompose"]::view-transition-group(information-aside),
+:root[data-display-transition-performance="constrained"][data-display-transition-effect="module-recompose"]::view-transition-group(information-announcement),
+:root[data-display-transition-performance="constrained"][data-display-transition-effect="module-recompose"]::view-transition-group(information-tasks),
+:root[data-display-transition-performance="constrained"][data-display-transition-effect="module-recompose"]::view-transition-group(information-events),
+:root[data-display-transition-performance="constrained"][data-display-transition-effect="module-recompose"]::view-transition-group(information-latest) { animation-name: cn-vt-module-constrained; animation-delay: 0ms; }
+
+/* An authenticated preview can opt out of the root screenshot transition for a
+   deterministic animation fallback on browsers without the View Transitions API. */
+.display-motion-curtain { position: fixed; z-index: 2147483000; inset: 0; pointer-events: none; background: linear-gradient(105deg, transparent 20%, color-mix(in srgb, #fff 10%, transparent) 48%, transparent 74%); }
+body[data-theme="light"] .display-motion-curtain { background: linear-gradient(105deg, transparent 20%, color-mix(in srgb, #101114 6%, transparent) 48%, transparent 74%); }
+@media (prefers-reduced-motion: reduce) {
+  :root::view-transition-group(*), :root::view-transition-old(root), :root::view-transition-new(root) { animation-duration: 1ms !important; }
+}

@@ -842,11 +842,26 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(result.result.data.settings.display_transition_effect, 'veil');
     assert.equal(result.result.data.settings.display_transition_duration, .45);
     assert.equal(result.result.data.settings.display_motion_profile, 'balanced');
+    for (const display_transition_effect of ['spatial-reflow','glass-focus','layered-reveal','light-curtain','spatial-travel','module-recompose']) {
+      result = await call('/api/admin/display/settings', {
+        method: 'PUT', body: { settings: { display_transition_effect, display_transition_duration: 1.1 } }, cookie, csrf
+      });
+      assert.equal(result.response.status, 200, `new transition id ${display_transition_effect} must be accepted`);
+      assert.equal(result.result.data.settings.display_transition_effect, display_transition_effect);
+      assert.equal(result.result.data.settings.display_transition_duration, 1.1);
+    }
+    for (const display_transition_effect of ['fade','push','zoom','blur','veil','dissolve']) {
+      result = await call('/api/admin/display/settings', {
+        method: 'PUT', body: { settings: { display_transition_effect } }, cookie, csrf
+      });
+      assert.equal(result.response.status, 200, `legacy transition id ${display_transition_effect} must remain readable`);
+      assert.equal(result.result.data.settings.display_transition_effect, display_transition_effect);
+    }
     assert.equal((await call('/api/admin/display/settings', {
       method: 'PUT', body: { settings: { display_transition_effect: 'flash' } }, cookie, csrf
     })).response.status, 400);
     assert.equal((await call('/api/admin/display/settings', {
-      method: 'PUT', body: { settings: { display_transition_duration: .8 } }, cookie, csrf
+      method: 'PUT', body: { settings: { display_transition_duration: 1.9 } }, cookie, csrf
     })).response.status, 400);
     assert.equal((await call('/api/admin/display/settings', {
       method: 'PUT', body: { settings: { display_motion_profile: 'unbounded' } }, cookie, csrf

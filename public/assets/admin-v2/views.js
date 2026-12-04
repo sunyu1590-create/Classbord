@@ -1,7 +1,7 @@
 import { api } from './api.js';
 import { routes, featureGroups, primaryTabs } from './routes.js';
 import { state, readStored } from './state.js';
-import { icon } from './icons.js';
+import { icon, availableIcons } from './icons.js';
 import { $, esc, attr, button, iconButton, pageHeading, section, collapsibleSection, settingsRow, chip, emptyState, errorState, loadingState, listRow, field, formatDate, shortText } from './components.js';
 
 const moneyless = value => Number(value || 0).toLocaleString('zh-CN');
@@ -131,7 +131,9 @@ async function display() {
   const displayState=selected?`${statusLabel(selected.online_state)}${selected.online_state!=='online'&&selected.last_seen?` · 最近在线 ${new Date(selected.last_seen).toLocaleString('zh-CN')}`:''}`:'当前显示班级默认配置';
   const styleName=settings.display_style==='apple'?'Apple 风格':'经典风格';
   const styleSummary=`${styleName} · ${selected?.terminal_name||'班级默认配置'}`;
-  const transitionLabel={fade:'叠化',push:'轻推',zoom:'缩放',blur:'柔焦',veil:'遮罩',dissolve:'溶解'}[settings.display_transition_effect||'fade'];
+  const savedMotionEffect=settings.display_transition_effect||'spatial-reflow';
+  const motionEffectId=window.ClassNoteDisplayMotion?.effectId(savedMotionEffect)||'spatial-reflow';
+  const transitionLabel=window.ClassNoteDisplayMotion?.definitions.find(item=>item.id===motionEffectId)?.name||(savedMotionEffect==='fade'?'基础叠化（旧配置）':'兼容动效');
   const motionProfileLabel={adaptive:'自适应',cinematic:'影院',balanced:'均衡',performance:'性能',off:'关闭'}[settings.display_motion_profile||'adaptive'];
   const configSummary=`${statusLabel(settings.theme||'dark')} · 标题 ${Number(settings.title_size||58)}px · 正文 ${Number(settings.body_size||30)}px · ${transitionLabel}转场 · ${motionProfileLabel}动效 · 时钟${settings.show_clock===false?'关闭':'开启'} · 自动翻页${settings.auto_page_turn?'开启':'关闭'}`;
   const command=status?.pending_command||status?.latest_command||null;
@@ -140,7 +142,7 @@ async function display() {
   return `${pageHeading('展示控制','终端设置与播放内容独立管理',button('选择终端','choose-target','','device'))}<section class="display-preview-section" style="--screen-ratio:${attr(screenRatio)}"><div class="display-preview-heading"><div><h2>${esc(selected?.terminal_name||'班级大屏预览')}</h2><p>${esc(displayState)} · ${statusLabel(settings.mode||'standard')} · ${selected?.terminal?.resolution||(hasReportedResolution?'16:9':'未上报，按 16:9 预览')}</p></div><button class="icon-button" data-action="refresh-display" aria-label="刷新预览">${icon('refresh')}</button></div><div class="display-preview-modes" role="tablist" aria-label="预览来源"><button type="button" class="route-tab" role="tab" aria-selected="true">配置预览</button><button type="button" class="route-tab" role="tab" aria-selected="false" disabled title="当前终端没有受保护的画面采集接口">终端画面</button><button type="button" class="route-tab" role="tab" aria-selected="false" disabled title="当前终端没有历史画面采集接口">最后画面</button></div><div class="display-preview-frame-wrap"><iframe class="display-preview-frame" data-screen-width="${screenWidth}" data-screen-height="${screenHeight}" src="/display.html?${attr(previewQuery)}" title="已保存配置的大屏渲染预览" loading="lazy"></iframe></div><div class="display-preview-caption">配置预览 · 已保存设置 · 使用大屏同一渲染页面；终端截图采集目前不可用。</div></section>
   ${collapsibleSection('展示模式',statusLabel(settings.mode||'standard'),`<div class="filter-chips">${[['standard','知识展示'],['immersive','沉浸式教学'],['information','综合信息'],['desktop_clock','桌面时钟'],['media','媒体展示'],['whiteboard','电子白板']].map(([value,label])=>`<button class="route-tab" data-action="set-mode" data-value="${value}" aria-pressed="${settings.mode===value}">${esc(label)}</button>`).join('')}</div>`,{key:'display-modes',iconName:'monitor'})}
   ${collapsibleSection('大屏视觉风格',styleSummary,`<div class="screen-style-options"><button class="style-option" data-action="set-display-style" data-value="classic" aria-pressed="${settings.display_style!=='apple'}"><span class="style-swatch">ClassNote<br>经典展示</span><strong>经典</strong><small>保留现有大屏视觉，默认兼容旧配置。</small></button><button class="style-option" data-action="set-display-style" data-value="apple" aria-pressed="${settings.display_style==='apple'}"><span class="style-swatch style-swatch--apple">ClassNote<br>Apple 风格</span><strong>Apple 风格</strong><small>浅色、清晰内容层级与克制的卡片材质。</small></button></div><p class="helper-text">风格按所选终端保存；未设置或旧版本配置继续使用经典风格。</p><div class="form-actions"><button class="button" data-action="batch-display-style" data-value="${settings.display_style==='apple'?'apple':'classic'}">将当前风格应用到多台终端</button><button class="button" data-go="clock">自定义桌面时钟</button><button class="button" data-go="layouts">编辑综合信息布局</button></div>`,{key:'display-style',iconName:'layers'})}
-  ${collapsibleSection('展示配置',configSummary,`<form id="display-settings-form" class="form-grid"><label class="field"><span>大屏主题</span><select name="theme">${[['dark','深色'],['light','浅色'],['system','跟随系统']].map(([v,l])=>option(v,l,settings.theme||'dark')).join('')}</select></label><label class="field"><span>展示转场</span><select name="display_transition_effect">${[['fade','叠化'],['push','轻推'],['zoom','轻微缩放'],['blur','柔焦叠化'],['veil','遮罩展开'],['dissolve','柔和溶解']].map(([v,l])=>option(v,l,settings.display_transition_effect||'fade')).join('')}</select></label><label class="field"><span>动效级别</span><select name="display_motion_profile">${[['adaptive','自适应'],['cinematic','影院'],['balanced','均衡'],['performance','性能优先'],['off','关闭']].map(([v,l])=>option(v,l,settings.display_motion_profile||'adaptive')).join('')}</select></label><label class="field"><span>转场时长（秒）</span><input name="display_transition_duration" type="number" min="0.25" max="0.6" step="0.05" required value="${Number(settings.display_transition_duration||.36)}"></label><label class="field"><span>知识标题字号（px）</span><input name="title_size" type="number" min="40" max="88" step="1" required value="${Number(settings.title_size||58)}"></label><label class="field"><span>正文字号（px）</span><input name="body_size" type="number" min="20" max="54" step="1" required value="${Number(settings.body_size||30)}"></label><label class="field"><span>自动翻页间隔（秒）</span><input name="page_interval" type="number" min="5" max="180" step="1" required value="${Number(settings.page_interval||12)}" ${settings.auto_page_turn?'':'disabled'} data-page-interval></label><label class="settings-row"><span class="settings-row__label"><strong>显示时钟</strong></span><input class="switch" role="switch" aria-label="显示时钟" name="show_clock" type="checkbox" ${settings.show_clock!==false?'checked':''}></label><label class="settings-row"><span class="settings-row__label"><strong>自动翻页</strong></span><input class="switch" role="switch" aria-label="自动翻页" name="auto_page_turn" type="checkbox" ${settings.auto_page_turn?'checked':''} data-auto-page-turn></label><div class="form-actions field--full"><button class="button button--quiet" type="button" data-action="display-reset-defaults">恢复默认</button><button class="button button--primary" type="submit">保存展示设置</button><span class="helper-text">已选目标：${esc(selected?.terminal_name||'班级默认设置')}</span></div></form>`,{key:'display-config',iconName:'settings'})}
+  ${collapsibleSection('展示配置',configSummary,`<form id="display-settings-form" class="form-grid"><label class="field"><span>大屏主题</span><select name="theme">${[['dark','深色'],['light','浅色'],['system','跟随系统']].map(([v,l])=>option(v,l,settings.theme||'dark')).join('')}</select></label><input type="hidden" name="display_transition_effect" value="${attr(savedMotionEffect)}"><div class="field motion-settings-link"><span>展示转场</span><div><strong>${esc(transitionLabel)}</strong><button type="button" class="button button--quiet" data-go="motion">预览与设置</button></div></div><label class="field"><span>动效级别</span><select name="display_motion_profile">${[['adaptive','自适应'],['cinematic','影院'],['balanced','均衡'],['performance','性能优先'],['off','关闭']].map(([v,l])=>option(v,l,settings.display_motion_profile||'adaptive')).join('')}</select></label><label class="field"><span>转场时长（秒）</span><input name="display_transition_duration" type="number" min="0.25" max="1.8" step="0.05" required value="${Number(settings.display_transition_duration||1.1)}"></label><label class="field"><span>知识标题字号（px）</span><input name="title_size" type="number" min="40" max="88" step="1" required value="${Number(settings.title_size||58)}"></label><label class="field"><span>正文字号（px）</span><input name="body_size" type="number" min="20" max="54" step="1" required value="${Number(settings.body_size||30)}"></label><label class="field"><span>自动翻页间隔（秒）</span><input name="page_interval" type="number" min="5" max="180" step="1" required value="${Number(settings.page_interval||12)}" ${settings.auto_page_turn?'':'disabled'} data-page-interval></label><label class="settings-row"><span class="settings-row__label"><strong>显示时钟</strong></span><input class="switch" role="switch" aria-label="显示时钟" name="show_clock" type="checkbox" ${settings.show_clock!==false?'checked':''}></label><label class="settings-row"><span class="settings-row__label"><strong>自动翻页</strong></span><input class="switch" role="switch" aria-label="自动翻页" name="auto_page_turn" type="checkbox" ${settings.auto_page_turn?'checked':''} data-auto-page-turn></label><div class="form-actions field--full"><button class="button button--quiet" type="button" data-action="display-reset-defaults">恢复默认</button><button class="button button--primary" type="submit">保存展示设置</button><span class="helper-text">已选目标：${esc(selected?.terminal_name||'班级默认设置')}</span></div></form>`,{key:'display-config',iconName:'settings'})}
   ${collapsibleSection('展示队列',`${queue.length} 项内容`,queue.length?list(queue.slice(0,8).map(e=>listRow({title:e.title||'未命名知识点',detail:formatDate(e.date)}))):emptyState('展示队列为空','你可以从知识库选择正式内容加入队列。',button('打开知识库','knowledge')),{key:'display-queue',iconName:'play'})}
   ${collapsibleSection('终端回执',commandSummary,receiptContent,{key:'display-receipts',iconName:'checkCircle'})}`;
 }
@@ -300,7 +302,7 @@ async function whiteboard() {
   const width=localStorage.getItem(`classnote.admin-v2.${state.classId}.whiteboard-width`)||'4';
   const colors=['#111111','#007AFF','#FF3B30','#FF9500','#34C759','#AF52DE'];
   const ownership=!state.targetId?'未选择大屏':status.ownership?.local_active?'大屏本地书写中':status.ownership?.remote_active?'已有远程连接':status.ownership?.state==='DISCONNECTED'?'终端离线':'等待连接';
-  return `<section class="whiteboard-layout" aria-label="电子白板工作区"><div class="whiteboard-canvas-wrap" data-ownership="${attr(ownership)}"><canvas id="whiteboard-canvas" class="whiteboard-canvas" aria-label="白板绘图区域"></canvas></div><select id="whiteboard-tool" class="sr-only" tabindex="-1" aria-hidden="true"><option value="ballpoint" ${tool==='ballpoint'?'selected':''}>画笔</option><option value="eraser" ${tool==='eraser'?'selected':''}>橡皮擦</option></select><input id="whiteboard-color" class="sr-only" type="color" value="${attr(color)}" aria-label="画笔颜色"><input id="whiteboard-width" class="sr-only" type="range" min="2" max="12" step="1" value="${attr(width)}" aria-label="笔画粗细"><select id="whiteboard-page" class="sr-only" tabindex="-1" aria-hidden="true">${(board.document?.pages||[]).map((p,i)=>option(p.id,`${i+1}. ${p.name}`,page?.id)).join('')}</select><select id="whiteboard-background" class="sr-only" tabindex="-1" aria-hidden="true">${[['white','白色'],['warm','暖白'],['gray','浅灰'],['green','浅绿'],['graphite','石墨'],['blue','浅蓝'],['grid','网格'],['lined','横线'],['dot','点阵']].map(([v,l])=>option(v,l,page?.background||'white')).join('')}</select><div class="whiteboard-left-actions glass" role="toolbar" aria-label="白板编辑操作"><button class="icon-button" data-action="whiteboard-undo" aria-label="撤销">${icon('undo')}</button><button class="icon-button" data-action="whiteboard-clear" aria-label="清空当前页">${icon('trash')}</button></div><div class="whiteboard-drawing-toolbar glass" role="toolbar" aria-label="绘图工具"><button class="icon-button whiteboard-tool-button" data-action="whiteboard-tool" data-value="ballpoint" aria-label="画笔" title="画笔" aria-pressed="${tool==='ballpoint'}">${icon('pencil')}</button><button class="icon-button whiteboard-tool-button" data-action="whiteboard-tool" data-value="eraser" aria-label="橡皮擦" title="橡皮擦" aria-pressed="${tool==='eraser'}">${icon('eraser')}</button><span class="whiteboard-divider"></span><div class="whiteboard-colors" aria-label="画笔颜色">${colors.map(value=>`<button class="whiteboard-color-swatch" data-action="whiteboard-color-set" data-value="${value}" style="--swatch:${value}" aria-label="颜色 ${value}" aria-pressed="${value.toLowerCase()===color.toLowerCase()}"></button>`).join('')}</div><span class="whiteboard-divider"></span><button class="whiteboard-width-button" data-action="whiteboard-width-set" data-value="2" aria-label="细笔" aria-pressed="${width==='2'}"><i></i></button><button class="whiteboard-width-button" data-action="whiteboard-width-set" data-value="4" aria-label="标准笔" aria-pressed="${width==='4'}"><i></i></button><button class="whiteboard-width-button" data-action="whiteboard-width-set" data-value="8" aria-label="粗笔" aria-pressed="${width==='8'}"><i></i></button></div><div class="whiteboard-page-control glass" role="group" aria-label="白板页面管理"><button class="icon-button" data-action="whiteboard-page-step" data-direction="previous" aria-label="上一页" ${board.document?.pages?.length>1?'':'disabled'}>${icon('chevronLeft')}</button><button class="whiteboard-page-number" data-action="whiteboard-pages" aria-label="选择白板页">${(board.document?.pages?.findIndex(p=>p.id===page?.id)||0)+1}<span>/ ${board.document?.pages?.length||1}</span></button><button class="icon-button" data-action="whiteboard-page-step" data-direction="next" aria-label="下一页" ${board.document?.pages?.length>1?'':'disabled'}>${icon('chevronRight')}</button><span class="whiteboard-divider"></span><button class="icon-button" data-action="whiteboard-new-page" aria-label="新建页面">${icon('plus')}</button><details class="whiteboard-background-control"><summary aria-label="白板背景">${icon('layers')}</summary><div class="whiteboard-background-menu"><span>画布背景</span><div>${[['white','白色'],['warm','暖白'],['gray','浅灰'],['green','浅绿'],['graphite','石墨'],['blue','浅蓝'],['grid','网格'],['lined','横线'],['dot','点阵']].map(([v,l])=>`<button type="button" data-action="whiteboard-background-set" data-value="${v}" aria-pressed="${(page?.background||'white')===v}">${esc(l)}</button>`).join('')}</div></div></details></div></section>`;
+  return `<section class="whiteboard-layout" aria-label="电子白板工作区"><div class="whiteboard-canvas-wrap" data-ownership="${attr(ownership)}"><canvas id="whiteboard-canvas" class="whiteboard-canvas" aria-label="白板绘图区域"></canvas></div><select id="whiteboard-tool" class="sr-only" tabindex="-1" aria-hidden="true"><option value="ballpoint" ${tool==='ballpoint'?'selected':''}>画笔</option><option value="eraser" ${tool==='eraser'?'selected':''}>橡皮擦</option></select><input id="whiteboard-color" class="sr-only" type="color" value="${attr(color)}" aria-label="画笔颜色"><input id="whiteboard-width" class="sr-only" type="range" min="2" max="12" step="1" value="${attr(width)}" aria-label="笔画粗细"><select id="whiteboard-page" class="sr-only" tabindex="-1" aria-hidden="true">${(board.document?.pages||[]).map((p,i)=>option(p.id,`${i+1}. ${p.name}`,page?.id)).join('')}</select><select id="whiteboard-background" class="sr-only" tabindex="-1" aria-hidden="true">${[['white','白色'],['warm','暖白'],['gray','浅灰'],['green','浅绿'],['graphite','石墨'],['blue','浅蓝'],['grid','网格'],['lined','横线'],['dot','点阵']].map(([v,l])=>option(v,l,page?.background||'white')).join('')}</select><div class="whiteboard-left-actions glass" role="toolbar" aria-label="白板编辑操作"><button class="icon-button" data-action="whiteboard-undo" aria-label="撤销">${icon('undo')}</button><button class="icon-button" data-action="whiteboard-clear" aria-label="清空当前页">${icon('trash')}</button></div><div class="whiteboard-drawing-toolbar glass" role="toolbar" aria-label="绘图工具"><button class="icon-button whiteboard-tool-button" data-action="whiteboard-tool" data-value="ballpoint" aria-label="画笔" title="画笔" aria-pressed="${tool==='ballpoint'}">${icon('pencil')}</button><button class="icon-button whiteboard-tool-button" data-action="whiteboard-tool" data-value="eraser" aria-label="橡皮擦" title="橡皮擦" aria-pressed="${tool==='eraser'}">${icon('eraser')}</button><span class="whiteboard-divider"></span><div class="whiteboard-colors" aria-label="画笔颜色">${colors.map(value=>`<button class="whiteboard-color-swatch" data-action="whiteboard-color-set" data-value="${value}" style="--swatch:${value}" aria-label="颜色 ${value}" aria-pressed="${value.toLowerCase()===color.toLowerCase()}"></button>`).join('')}<button type="button" class="whiteboard-color-custom" data-action="whiteboard-color-picker" aria-label="自定义画笔颜色" title="自定义颜色" aria-pressed="${!colors.some(value=>value.toLowerCase()===color.toLowerCase())}"><span class="whiteboard-color-custom__swatch" style="--swatch:${attr(color)}"></span></button></div><span class="whiteboard-divider"></span><button class="whiteboard-width-button" data-action="whiteboard-width-set" data-value="2" aria-label="细笔" aria-pressed="${width==='2'}"><i></i></button><button class="whiteboard-width-button" data-action="whiteboard-width-set" data-value="4" aria-label="标准笔" aria-pressed="${width==='4'}"><i></i></button><button class="whiteboard-width-button" data-action="whiteboard-width-set" data-value="8" aria-label="粗笔" aria-pressed="${width==='8'}"><i></i></button></div><div class="whiteboard-page-control glass" role="group" aria-label="白板页面管理"><button class="icon-button" data-action="whiteboard-page-step" data-direction="previous" aria-label="上一页" ${board.document?.pages?.length>1?'':'disabled'}>${icon('chevronLeft')}</button><button class="whiteboard-page-number" data-action="whiteboard-pages" aria-label="选择白板页">${(board.document?.pages?.findIndex(p=>p.id===page?.id)||0)+1}<span>/ ${board.document?.pages?.length||1}</span></button><button class="icon-button" data-action="whiteboard-page-step" data-direction="next" aria-label="下一页" ${board.document?.pages?.length>1?'':'disabled'}>${icon('chevronRight')}</button><span class="whiteboard-divider"></span><button class="icon-button" data-action="whiteboard-new-page" aria-label="新建页面">${icon('plus')}</button><details class="whiteboard-background-control"><summary aria-label="白板背景">${icon('layers')}</summary><div class="whiteboard-background-menu"><span>画布背景</span><div>${[['white','白色'],['warm','暖白'],['gray','浅灰'],['green','浅绿'],['graphite','石墨'],['blue','浅蓝'],['grid','网格'],['lined','横线'],['dot','点阵']].map(([v,l])=>`<button type="button" data-action="whiteboard-background-set" data-value="${v}" aria-pressed="${(page?.background||'white')===v}">${esc(l)}</button>`).join('')}</div></div></details></div></section>`;
 }
 
 async function search(params={}) {
@@ -343,7 +345,124 @@ async function runtime() {
 }
 
 async function help() { return `${pageHeading('帮助中心','ClassNote 操作指南')}${section('常见操作',`<details class="help-item"><summary>如何绑定教室大屏？</summary><p>在大屏打开配对页面，管理端进入终端管理并输入配对码。绑定后需要等待终端心跳确认在线。</p></details><details class="help-item"><summary>保存媒体会立即投放吗？</summary><p>不会。上传仅保存资源；需要通过预览或播放队列明确选择目标终端后才会投放。</p></details><details class="help-item"><summary>如何区分草稿和正式记录？</summary><p>草稿保存在草稿箱，不会出现在正式知识库；发布后可通过历史版本查看文本变更。</p></details>`)}${section('系统链接',`<button class="button" data-go="about">关于 ClassNote</button><a class="button" href="/display.html" target="_blank" rel="noreferrer">打开教室大屏</a>`)}`; }
-async function about() { return `${pageHeading('关于 ClassNote','classnote')}${section('产品信息',`<div class="surface surface-pad"><strong class="brand-word">classnote</strong><p>版本 ${esc(document.querySelector('meta[name="classnote-version"]')?.content||'未知')} · 构建 ${esc(document.querySelector('meta[name="classnote-build"]')?.content||'未知')}</p><p class="helper-text">服务器状态与运行环境诊断请查看系统设置中的运行环境页面。</p></div>`)}${section('帮助',`<button class="button" data-go="help">帮助中心</button><a class="button" href="/privacy.html">隐私说明</a>`)}`; }
+function formatBuildDate(value, options = {}) {
+  if (!value || !Number.isFinite(Date.parse(value))) return '未记录';
+  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: options.time ? 'medium' : undefined }).format(new Date(value));
+}
+const aboutLinkRow = (route,label,iconName) => `<button class="list-row about-link" data-go="${attr(route)}"><span class="about-link__leading"><span class="row-icon">${icon(iconName)}</span><span class="list-row__title">${esc(label)}</span></span><span class="list-row__actions">${icon('chevron')}</span></button>`;
+async function about() {
+  const version=document.querySelector('meta[name="classnote-version"]')?.content||'未知';
+  const built=document.querySelector('meta[name="classnote-build"]')?.content||'';
+  const commit=document.querySelector('meta[name="classnote-commit"]')?.content||'';
+  const buildId=document.querySelector('meta[name="classnote-build-id"]')?.content||'未记录';
+  const shortSha=/^[a-f0-9]{40,64}$/i.test(commit)?commit.slice(0,12):commit||'未记录';
+  const buildTime=formatBuildDate(built,{time:true});
+  return `${pageHeading('关于 ClassNote')}
+    <div class="about-brand"><strong class="brand-word">classnote</strong><span>版本 ${esc(version)}</span></div>
+    ${section('构建信息',list([
+      listRow({title:'当前版本',meta:esc(version)}),
+      listRow({title:'构建日期',meta:esc(formatBuildDate(built))}),
+      listRow({title:'构建时间',meta:esc(buildTime)}),
+      listRow({title:'构建编号',meta:esc(buildId)}),
+      listRow({title:'Git 提交',meta:shortSha==='未记录'||shortSha==='uncommitted'?esc(shortSha):`<button type="button" class="code-copy" data-action="copy-text" data-value="${attr(commit)}" title="复制完整 SHA">${esc(shortSha)} ${icon('copy')}</button>`})
+    ]))}
+    ${section('ClassNote',list([
+      aboutLinkRow('release-history','版本更新记录','clock'),
+      aboutLinkRow('product-info','产品信息','info'),
+      aboutLinkRow('help','帮助中心','bookOpen'),
+      aboutLinkRow('privacy-info','隐私说明','lock'),
+      aboutLinkRow('licenses','开源组件','layers'),
+      aboutLinkRow('runtime','服务器与运行环境','globe')
+    ]))}`;
+}
+
+function productInfo() {
+  return `${pageHeading('产品信息')}
+    <section class="surface surface-pad product-info">
+      <strong class="brand-word">classnote</strong>
+      <p>ClassNote 是用于课堂知识管理与教室终端控制的教学工作台。</p>
+      <p>教师可以按班级维护知识记录、课程安排、学习任务和公告，并将选定内容发送到教室终端展示。管理端与教室大屏共享同一业务数据和终端状态。</p>
+    </section>
+    ${section('产品能力',list([
+      listRow({title:'内容管理',detail:'知识点、草稿、媒体资源与发布记录'}),
+      listRow({title:'教学组织',detail:'班级课程表、临时调课、学习任务与公告'}),
+      listRow({title:'教室终端',detail:'展示控制、展示队列、桌面时钟、综合信息布局与电子白板'})
+    ]))}`;
+}
+function privacyInfo() {
+  return `${pageHeading('隐私说明')}${section('当前仓库状态',emptyState('尚无已发布的隐私说明','当前仓库没有可核实的隐私政策文件。本页不推测或代替经审定的隐私条款。'))}${section('实施说明',list([
+    listRow({title:'发布状态',detail:'尚未在当前代码库中记录正式隐私说明。'}),
+    listRow({title:'下一步',detail:'由项目管理方提供经过审定的隐私说明后，再将其作为正式内容发布。'})
+  ]))}`;
+}
+
+async function releaseHistory(params = {}) {
+  let releases;
+  try { const response=await fetch('/assets/releases.json',{cache:'no-cache'});if(!response.ok)throw new Error(`版本记录请求失败（HTTP ${response.status}）。`);releases=await response.json();if(!Array.isArray(releases))throw new Error('版本记录格式无效。'); }
+  catch(error) { return `${pageHeading('版本更新记录')}${errorState(error.message,'reload')}`; }
+  const query=(params.q||'').trim().toLocaleLowerCase(), current=document.querySelector('meta[name="classnote-version"]')?.content||'';
+  const matches=releases.filter(item=>`${item.version} ${item.title} ${item.summary} ${item.channel||''} ${(item.sections||[]).flatMap(group=>group.items||[]).join(' ')}`.toLocaleLowerCase().includes(query));
+  const channelLabel={stable:'正式发布',preview:'预览版',documented:'仓库文档记录',development:'开发记录'};
+  const sorted=[...matches].sort((a,b)=>{
+    const left=a.publishedAt?Date.parse(a.publishedAt):0,right=b.publishedAt?Date.parse(b.publishedAt):0;
+    return right-left||String(b.version).localeCompare(String(a.version),undefined,{numeric:true});
+  });
+  const rows=sorted.map(item=>`<details class="release-record" ${item.version===current?'open':''}><summary><span class="release-record__version">${esc(item.version)}${item.version===current?chip('当前运行','blue'):''}</span><span class="release-record__title">${esc(item.title||'版本记录')}</span><span class="release-record__date">${esc(item.publishedAt?formatBuildDate(item.publishedAt):'发布日期未记录')} · ${esc(channelLabel[item.channel]||'类型未记录')}</span>${icon('chevron')}</summary><div class="release-record__body"><p>${esc(item.summary||'')}</p>${(item.sections||[]).map(group=>`<section><h3>${esc(group.title)}</h3><ul>${(group.items||[]).map(line=>`<li>${esc(line)}</li>`).join('')}</ul></section>`).join('')}<small>来源：${esc(item.sourceRef||'仓库版本记录')}${item.channel==='documented'?' · 仓库文档记录，发布日期未核实':''}</small></div></details>`).join('');
+  return `${pageHeading('版本更新记录',`${releases.length} 条有仓库依据的版本记录`)}<label class="search-field release-search">${icon('search')}<input id="release-query" data-release-query type="search" value="${attr(params.q||'')}" placeholder="按版本或内容搜索" autocomplete="off"></label><div class="release-results" data-release-results>${rows}</div><div class="release-empty" data-release-empty ${rows?'hidden':''}>${emptyState('没有匹配的版本','尝试其他版本号或关键词。')}</div><p class="helper-text">发布日期仅在仓库记录明确提供时显示；构建时间与发布日期分别记录。</p>`;
+}
+
+async function openSourceLicenses() {
+  let packages;
+  try { const response=await fetch('/assets/open-source-components.json',{cache:'no-cache'});if(!response.ok)throw new Error(`组件清单请求失败（HTTP ${response.status}）。`);packages=await response.json();if(!Array.isArray(packages))throw new Error('组件清单格式无效。'); }
+  catch(error) { return `${pageHeading('开源组件')}${errorState(error.message,'reload')}`; }
+  return `${pageHeading('开源组件',`${packages.length} 个直接依赖 · 清单来自当前构建依赖元数据`)}${packages.length?list(packages.map(item=>listRow({title:item.name,detail:`版本 ${item.version}`,meta:item.license||'许可证信息未声明'}))):emptyState('没有直接依赖记录')}`;
+}
+
+const motionCatalogFallback = [
+  ['spatial-reflow','空间重构','同一内容连续移动并落入新的布局位置。'],['glass-focus','玻璃聚焦','内容分层失焦、轻退，再恢复清晰。'],['layered-reveal','层叠展开','主内容与侧区依次展开，形成清楚层级。'],['light-curtain','流光揭幕','低亮度光幕扫过并揭示新布局。'],['spatial-travel','空间穿梭','有限纵深与轻微位移连接前后场景。'],['module-recompose','模块重组','按模块分组错峰移动至新的位置。']
+];
+async function motionLab() {
+  const [saved,devices]=await Promise.all([api('/api/admin/display/settings'),state.devices.length?Promise.resolve(state.devices):api('/api/admin/devices')]);
+  state.devices=devices;const settings=saved.settings||{};state.data.set('display-settings',settings);
+  const catalog=window.ClassNoteDisplayMotion?.definitions||motionCatalogFallback;
+  const storedEffect=settings.display_transition_effect||'spatial-reflow';
+  const current=catalog.some(item=>item.id===storedEffect)?storedEffect:'';
+  const stageUrl=`/display.html?${queryParams({preview:'1',class_id:state.classId||'default',terminal_id:state.targetId||''})}`;
+  const cards=catalog.map(item=>{
+    const id=item.id,selected=id===current;
+    return `<button type="button" class="motion-effect-card ${selected?'is-selected':''}" data-action="motion-effect-select" data-value="${attr(id)}" aria-pressed="${selected}" data-motion-effect-card="${attr(id)}"><span class="motion-effect-card__head"><strong>${esc(item.name)}</strong><span class="motion-effect-check">${selected?icon('check'):''}</span></span><span class="motion-effect-card__sample motion-thumbnail" data-motion-thumbnail="${attr(id)}" data-layout="classic"><i data-motion-key="sample-main"></i><b data-motion-key="sample-title"></b><em data-motion-key="sample-side"></em></span><small>${esc(item.description)}</small></button>`;
+  }).join('');
+  return `${pageHeading('大屏转场动效','动效预览只在当前预览画面执行，不会发送终端命令')}
+    <section class="motion-workspace">
+      <div class="motion-preview-panel surface">
+        <div class="motion-preview-panel__head"><div><strong>真实大屏预览</strong><small>${esc(targetLabelForMotion(state.targetId,devices))} · 使用大屏实际渲染页面</small></div><button type="button" class="button button--quiet" data-action="motion-fullscreen">${icon('fullscreen')}<span>全屏</span></button></div>
+        <div class="motion-preview-frame-wrap"><iframe id="motion-preview-frame" title="ClassNote 大屏实际渲染预览" src="${attr(stageUrl)}" loading="eager" allowfullscreen></iframe></div>
+        <div class="motion-preview-actions"><button class="button" type="button" data-action="motion-play">${icon('play')}<span>播放预览</span></button><label class="motion-direction"><span>切换方向</span><select id="motion-direction"><option value="toggle">来回切换</option><option value="classic-to-apple">经典 → Apple</option><option value="apple-to-classic">Apple → 经典</option></select></label><span id="motion-preview-status" role="status" aria-live="polite">预览不会改变已保存配置。</span></div>
+      </div>
+      <form id="motion-settings-form" class="motion-settings-form" data-original-duration="${Number(settings.display_transition_duration||1.1)}">
+        <input type="hidden" name="display_transition_effect" id="motion-effect-value" value="${attr(storedEffect)}">
+        <div class="motion-section-heading"><div><h2>切换特效</h2><p>选择效果后可在真实大屏页面预览。</p></div></div>
+        <div class="motion-effect-grid">${cards}</div>
+        <section class="motion-options surface"><div class="motion-options__head"><strong>动效设置</strong><span>保存后写入当前班级/终端配置</span></div><div class="motion-options__grid">
+          <label class="field"><span>动效级别</span><select name="display_motion_profile">${[['adaptive','自适应'],['cinematic','增强'],['balanced','均衡'],['performance','性能优先'],['off','关闭动效']].map(([v,l])=>option(v,l,settings.display_motion_profile||'adaptive')).join('')}</select></label>
+          <label class="field motion-duration-field"><span>过渡时长 <output id="motion-duration-value">${Number(settings.display_transition_duration||1.1).toFixed(2)} 秒</output></span><input type="range" name="display_transition_duration" data-motion-duration min="0.5" max="1.8" step="0.05" value="${Math.max(.5,Number(settings.display_transition_duration||1.1))}" aria-label="转场时长"></label>
+        </div><div class="form-actions"><button class="button" type="button" data-action="motion-reset">恢复推荐默认</button><button class="button button--primary" type="submit">保存动效设置</button></div><p class="helper-text">旧版设置兼容映射：叠化→基础叠化回退，轻推→空间穿梭，缩放→空间重构，柔焦→玻璃聚焦，遮罩→层叠展开，溶解→模块重组。选择并保存新效果后将使用新 ID。</p></section>
+      </form>
+    </section>`;
+}
+
+function componentStudio() {
+  const icons=availableIcons.map(name=>`<span class="component-icon-sample" title="${attr(name)}">${icon(name)}<small>${esc(name)}</small></span>`).join('');
+  return `<section class="component-studio">
+    ${pageHeading('组件实验室','仅供验收；此页面使用管理端正式组件，不写入业务数据。')}
+    <div class="component-studio__group"><h2>图标系统 <small>${availableIcons.length} 个本地 Lucide 图标</small></h2><div class="component-icon-grid">${icons}</div></div>
+    <div class="component-studio__group"><h2>固态玻璃与操作反馈</h2><div class="component-studio__samples"><div class="glass component-glass-sample"><span class="row-icon">${icon('settings')}</span><strong>共享 Glass 表面</strong><small>复用正式导航与悬浮层的材质令牌</small></div><button class="button button--primary" data-action="studio-toast">显示正式 Toast</button><button class="button" data-action="studio-dialog">打开正式 Dialog</button><button class="button" data-action="studio-motion">进入动效实验室</button></div></div>
+    <div class="component-studio__group"><h2>站内控件</h2><div class="component-studio__controls">${field('单选选择器','studio_choice','a',{type:'select',choices:[{value:'a',label:'选项 A'},{value:'b',label:'选项 B'}]})}${field('日期选择器','studio_date',dateToday(),{type:'date'})}${field('颜色选择器','studio_color','#007AFF',{type:'color'})}${field('数量步进器','studio_step',2,{type:'number',min:0,max:10})}<label class="field"><span>范围滑块 <output data-studio-range-value>50</output></span><input type="range" min="0" max="100" value="50" data-studio-range></label><label class="field field--check"><input type="checkbox"><span>复选状态</span></label><label class="field field--check"><input type="radio" name="studio-radio" checked><span>单选状态 A</span></label><label class="field field--check"><input type="radio" name="studio-radio"><span>单选状态 B</span></label><label class="field"><span>保护样例：现有时间选择器（不由本控件套件增强）</span><input type="time" value="08:30" data-time-picker></label><label class="field"><span>长列表搜索</span><select name="studio-long-select">${Array.from({length:12},(_,index)=>option(`sample-${index+1}`,`示例选项 ${index+1}`,index===0?'sample-1':'' )).join('')}</select></label></div></div>
+    <div class="component-studio__group"><h2>减少动态效果</h2><p>当前系统偏好：<strong>${localStorage.getItem('classnote.admin-v2.reduce-motion')==='true'?'已减少':'标准动画'}</strong></p><small>该设置保存在当前浏览器，不会修改终端偏好。</small></div>
+  </section>`;
+}
+
+function targetLabelForMotion(targetId,devices){return devices.find(item=>item.terminal_id===targetId)?.terminal_name||'班级预览';}
 
 export async function renderRoute(route, params={}) {
   switch (route) {
@@ -373,6 +492,12 @@ export async function renderRoute(route, params={}) {
     case 'runtime': return runtime();
     case 'help': return help();
     case 'about': return about();
+    case 'product-info': return productInfo();
+    case 'privacy-info': return privacyInfo();
+    case 'release-history': return releaseHistory(params);
+    case 'licenses': return openSourceLicenses();
+    case 'motion': return motionLab();
+    case 'component-studio': return params.studio==='1' ? componentStudio() : `${pageHeading('组件实验室')}${emptyState('此页面仅供开发验收','打开 #/component-studio?studio=1 可查看共享控件样例。')}`;
     case 'features': return `${pageHeading('功能中心','按内容、教学和设备展示管理功能')}<label class="search-field feature-search">${icon('search')}<input id="feature-query" type="search" placeholder="搜索功能"></label>${featureTiles()}`;
     default: return `${pageHeading(routes[route]?.title||'ClassNote')}${errorState('该页面暂不可用。')}`;
   }

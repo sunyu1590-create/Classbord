@@ -1,0 +1,35 @@
+[
+  {
+    "version": "2.5.0",
+    "releaseId": "2.5.0-changelog",
+    "channel": "documented",
+    "publishedAt": null,
+    "buildAt": null,
+    "commitSha": null,
+    "buildId": null,
+    "title": "功能状态与终端配置补全",
+    "summary": "此版本记录取自仓库 CHANGELOG.md；文档没有提供可核实的发布日期或发布构建编号。",
+    "sections": [
+      { "title": "新增与完善", "items": ["管理端 v2 图标改为构建时从本地 lucide-static 生成的官方 Lucide SVG。", "展示控制页将低频配置、风格、队列和终端回执改为可折叠区。", "补上管理员访问页和修改密码流程，并完善系统设置入口。", "桌面时钟在浅色纯色背景上自动使用深色默认字。"] },
+      { "title": "体验与修复", "items": ["展示回执状态转换为可读中文。", "总览与展示控制页使用大屏渲染器提供配置预览，并标注其不是终端实时视频流。", "修正大屏日期颜色变量作用域，避免时钟更新时报错。"] },
+      { "title": "验证记录", "items": ["仓库变更记录称通过 npm run check、npm test 和本地 Chromium 流程；当前构建页不会将该记录当作本次运行验证。"] }
+    ],
+    "sourceRef": "CHANGELOG.md#2.5.0"
+  },
+  {
+    "version": "2.4.0",
+    "releaseId": "2.4.0-changelog",
+    "channel": "documented",
+    "publishedAt": null,
+    "buildAt": null,
+    "commitSha": null,
+    "buildId": null,
+    "title": "交互体系与全域动效更新",
+    "summary": "此版本记录取自仓库 CHANGELOG.md；文档没有提供可核实的发布日期或发布构建编号。",
+    "sections": [
+      { "title": "新增与完善", "items": ["管理端统一共享页面框架、导航、图标、弹窗和控件样式。", "Apple 风格大屏优化浅色画面的正文与元信息颜色。", "综合信息布局编辑器完善真实屏幕比例预览、模块拖动与属性编辑。", "桌面时钟编辑器完善壁纸明暗、缩放预览、媒体库图片选择和组件设置。"] },
+      { "title": "验证记录", "items": ["仓库变更记录称通过构建检查、Worker API 测试及本地浏览器交互核验；发布日期未记录。"] }
+    ],
+    "sourceRef": "CHANGELOG.md#2.4.0"
+  }
+]

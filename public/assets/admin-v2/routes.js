@@ -30,6 +30,12 @@ export const routes = {
   runtime: { title: '运行环境', icon: 'globe', level: 'tertiary', parent: 'settings' },
   help: { title: '帮助中心', icon: 'bookOpen', level: 'secondary', parent: 'features' },
   about: { title: '关于 ClassNote', icon: 'bookOpen', level: 'secondary', parent: 'features' },
+  'product-info': { title: '产品信息', icon: 'info', level: 'tertiary', parent: 'about' },
+  'privacy-info': { title: '隐私说明', icon: 'lock', level: 'tertiary', parent: 'about' },
+  motion: { title: '大屏转场动效', icon: 'layers', level: 'secondary', parent: 'display' },
+  'release-history': { title: '版本更新记录', icon: 'history', level: 'tertiary', parent: 'about' },
+  licenses: { title: '开源组件', icon: 'layers', level: 'tertiary', parent: 'about' },
+  'component-studio': { title: '组件实验室', icon: 'settings', level: 'tertiary', parent: 'settings' },
 };
 
 export const primaryTabs = [

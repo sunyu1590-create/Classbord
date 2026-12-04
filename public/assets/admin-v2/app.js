@@ -3,6 +3,7 @@ import { state, updateState, readStored, writeStored } from './state.js';
 import { routes, primaryTabs, navigate, parseLocation, back, featureGroups } from './routes.js';
 import { renderRoute, rowAction, option, dateToday, statusLabel, weekdays, errorPage, loadingState, emptyState, pageHeading, section, chip, list, stat, field, icon, $, esc, attr, button, iconButton, formatDate, shortText } from './views.js';
 import { openModal, closeModal, confirmAction, toast } from './components.js';
+import { installControlKit, enhanceControls, openColorPicker } from './control-kit.js';
 
 const primaryRouteNames = new Set(['overview','knowledge','display','features']);
 let renderEpoch = 0;
@@ -23,6 +24,7 @@ let clockPreviewRefresh = null;
 let clockPreviewFontId = '';
 const clockPreviewFontAttempts = new Set();
 let layoutPointerGesture = null;
+let motionPreviewRunning = false;
 
 function readTheme() { return localStorage.getItem('classnote.admin-v2.theme') || 'system'; }
 function readReducedMotion() { return localStorage.getItem('classnote.admin-v2.reduce-motion') === 'true'; }
@@ -50,7 +52,7 @@ function navStyle() {
 function selectedPrimaryTab(route) {
   if (route === 'overview') return 'overview';
   if (['knowledge','editor','drafts','scheduled','trash','search'].includes(route)) return 'knowledge';
-  if (['display','whiteboard','layouts','layout-editor','clock','queue','timers','plans','scenarios'].includes(route)) return 'display';
+  if (['display','whiteboard','layouts','layout-editor','clock','queue','timers','plans','scenarios','motion'].includes(route)) return 'display';
   return 'features';
 }
 
@@ -131,6 +133,7 @@ function mountClockPreview(route) {
       clockForm.dataset.clockActiveTab=tab;
       clockForm.querySelectorAll('[data-clock-tab-panel]').forEach(panel=>{panel.hidden=panel.dataset.clockTabPanel!==tab;});
       tabs.forEach(button=>button.setAttribute('aria-selected',String(button.dataset.clockTab===tab)));
+      enhanceControls(clockForm);
     };
     applyTab(clockForm.dataset.clockActiveTab||'style');
   }
@@ -224,6 +227,7 @@ async function renderCurrent({ preserveScroll = false } = {}) {
     const html = await renderRoute(route, params);
     if (epoch !== renderEpoch) return;
     root.innerHTML = html;
+    enhanceControls(root);
     renderTopbar(route);
     mountDisplayPreviewFrame(route);
     mountClockPreview(route);
@@ -282,6 +286,23 @@ async function activateSession(session) {
     window.addEventListener('cn-state-change', () => { if (state.session) { renderNavigation(state.route); renderTopbar(state.route); } });
   }
   await renderCurrent();
+  void checkNewReleaseNotice();
+}
+
+async function checkNewReleaseNotice() {
+  const currentVersion=document.querySelector('meta[name="classnote-version"]')?.content||'';
+  if(!currentVersion)return;
+  try{
+    const response=await fetch('/assets/releases.json',{cache:'no-cache'});if(!response.ok)return;
+    const releases=await response.json(),current=releases.find(item=>item.version===currentVersion);if(!current?.releaseId)return;
+    const key='classnote.release.seen',previous=localStorage.getItem(key)||'';
+    if(!previous||previous===current.releaseId||previous===currentVersion)return;
+    const oldRelease=releases.find(item=>item.version===previous||item.releaseId===previous);
+    if(oldRelease?.releaseId===current.releaseId)return;
+    localStorage.setItem(key,current.releaseId);
+    const root=$('#release-notice-root');if(!root)return;
+    root.innerHTML=`<aside class="release-notice glass" role="status"><span>${icon('sparkles')}</span><div><strong>ClassNote ${esc(currentVersion)} 已更新</strong><small>${esc(current.summary||'查看本次版本记录。')}</small></div><button type="button" class="button button--quiet" data-action="release-notice-view">查看记录</button><button type="button" class="icon-button" data-action="release-notice-dismiss" aria-label="关闭更新提示">${icon('close')}</button></aside>`;
+  }catch{/* A release-notice network error must not interrupt login or page rendering. */}
 }
 
 function formBody(fields) { return `<div class="form-grid">${fields.join('')}</div>`; }
@@ -536,6 +557,7 @@ function bindGlobalEvents() {
         form.dataset.clockActiveTab=tab;
         form.querySelectorAll('[data-clock-tab-panel]').forEach(panel=>{panel.hidden=panel.dataset.clockTabPanel!==tab;});
         document.querySelectorAll('[data-clock-tab]').forEach(button=>button.setAttribute('aria-selected',String(button===clockTab)));
+        enhanceControls(form);
       }
       return;
     }
@@ -547,11 +569,19 @@ function bindGlobalEvents() {
     event.preventDefault();if(trigger.closest('#layer-root'))closeModal(null);
     void handleAction(trigger.dataset.action,trigger);
   });
-  document.addEventListener('submit',event=>{
+  document.addEventListener('submit',async event=>{
     const form=event.target;
     const formId=form.getAttribute('id')||'';
     if(formId==='login-form'){event.preventDefault();const password=new FormData(form).get('password');const submit=form.querySelector('button[type="submit"]');submit.disabled=true;void login(password).then(activateSession).catch(error=>{const target=$('#auth-error');if(target)target.textContent=error.message;submit.disabled=false;});return;}
     if(formId==='knowledge-form'){event.preventDefault();void doKnowledgePublish(form).catch(error=>toast(error.message,'error',5000));return;}
+    if(formId==='motion-settings-form'){
+      event.preventDefault();
+      const data=new FormData(form),slider=form.querySelector('[name="display_transition_duration"]');
+      const initial=Number(form.dataset.originalDuration||slider?.value||1.1);
+      const duration=slider?.dataset.userChanged==='true'?Number(slider.value):initial;
+      if(!window.ClassNoteDisplayMotion?.definitions.some(item=>item.id===data.get('display_transition_effect'))){toast('请选择一个有效的大屏转场效果。','error');return;}
+      await saveDisplayPatch({display_transition_effect:data.get('display_transition_effect'),display_motion_profile:data.get('display_motion_profile'),display_transition_duration:duration},'动效配置已保存；在线终端仍需返回应用回执。');return;
+    }
     if(formId==='display-settings-form'){
       event.preventDefault();
       if(!form.reportValidity())return;
@@ -611,6 +641,11 @@ function bindGlobalEvents() {
     if(target.id==='global-query'){
       window.clearTimeout(searchTimer);searchTimer=window.setTimeout(()=>navigate('search',{q:target.value},{replace:true}),320);return;
     }
+    if(target.id==='release-query'){
+      const query=target.value.trim().toLocaleLowerCase();let visible=0;document.querySelectorAll('.release-record').forEach(record=>{record.hidden=Boolean(query&&!record.textContent.toLocaleLowerCase().includes(query));if(!record.hidden)visible++;});const empty=$('[data-release-empty]');if(empty)empty.hidden=visible>0;return;
+    }
+    if(target.matches('[data-motion-duration]')){target.dataset.userChanged='true';const label=$('#motion-duration-value');if(label)label.textContent=`${Number(target.value).toFixed(2)} 秒`;return;}
+    if(target.matches('[data-studio-range]')){const output=$('[data-studio-range-value]');if(output)output.textContent=target.value;return;}
     if(target.id==='feature-query'){
       const query=target.value.trim().toLocaleLowerCase();document.querySelectorAll('.feature-row').forEach(row=>{row.hidden=Boolean(query&&!row.dataset.search.toLocaleLowerCase().includes(query));});document.querySelectorAll('[data-feature-group]').forEach(group=>{group.hidden=Boolean(query&&!group.querySelector('.feature-row:not([hidden])'));});return;
     }
@@ -644,7 +679,7 @@ function bindGlobalEvents() {
 }
 
 async function start() {
-  applyTheme();bindGlobalEvents();
+  applyTheme();installControlKit();bindGlobalEvents();
   try { const session=await getSession(); await activateSession(session); }
   catch(error) { if(error.status===401)renderLogin(''); else {renderLogin(`连接服务失败：${error.message}`);const card=$('#login-form');if(card){const button=card.querySelector('button');button.textContent='重试连接';button.type='button';button.addEventListener('click',()=>void start(),{once:true});}} }
 }
@@ -660,6 +695,47 @@ async function saveDisplayPatch(patch, message='展示设置已保存；在线�
     toast(result.command?message:'默认设置已保存；未选择终端，本次没有下发命令。',result.command?'info':'success');
     await renderCurrent({preserveScroll:true});
   } catch(error) { toast(error.message,'error',5000); }
+}
+
+async function playMotionPreview(effect = $('#motion-effect-value')?.value, direction = $('#motion-direction')?.value || 'toggle') {
+  const frame=$('#motion-preview-frame'),status=$('#motion-preview-status'),duration=Math.max(.5,Math.min(1.8,Number($('#motion-settings-form [name="display_transition_duration"]')?.value)||1.1));
+  if(!frame){toast('大屏预览尚未打开。','error');return;}
+  if(motionPreviewRunning)return;
+  const demo=frame.contentWindow?.ClassNoteDisplayMotionDemo;
+  if(!demo){if(status)status.textContent='真实大屏预览仍在加载，请稍后重试。';return;}
+  const sequence=direction==='toggle'?['classic-to-apple','apple-to-classic']:[direction];
+  const playButton=$('[data-action="motion-play"]'),directionSelect=$('#motion-direction');
+  const controls=[playButton,directionSelect,...document.querySelectorAll('[data-motion-effect-card]'),directionSelect?.nextElementSibling].filter(Boolean);
+  motionPreviewRunning=true;controls.forEach(control=>{control.disabled=true;});
+  try{
+    const source=sequence[0]==='apple-to-classic'?'apple':'classic';
+    const profile=$('#motion-settings-form [name="display_motion_profile"]')?.value||'adaptive';
+    const prepared=await demo.prepare(source,profile);
+    if(prepared?.style!==source)throw new Error('真实大屏预览未能准备目标风格。');
+    let result=null,degraded=false;
+    for(const step of sequence){
+      if(status){status.dataset.state='playing';status.textContent=`正在预览：${effect} · ${step==='classic-to-apple'?'经典 → Apple':'Apple → 经典'}`;}
+      result=await demo.play(effect,duration,step);
+      const actual=result?.result?.status;
+      if(actual==='degraded')degraded=true;
+      if(!['finished','degraded'].includes(actual)){
+        const message=actual==='reduced-motion'?'系统启用了减少动态效果，本次按系统设置未播放。':actual==='cancelled'?'预览被中断，请重试。':actual==='disabled'?'当前终端配置已关闭动效。':`大屏渲染器未完成该动效（${actual||'无回执'}）。`;
+        if(status){status.dataset.state='unavailable';status.textContent=message;}
+        return;
+      }
+      const stage=$(`[data-motion-thumbnail="${CSS.escape(effect)}"]`);
+      if(stage&&window.ClassNoteDisplayMotion){const from=window.ClassNoteDisplayMotion.capture(stage);stage.dataset.layout=stage.dataset.layout==='apple'?'classic':'apple';await window.ClassNoteDisplayMotion.play(stage,effect,.65,{before:from,direction:step==='classic-to-apple'?1:-1,performance:'enhanced'});}
+    }
+    const completed=sequence.length===2?'双向真实预览完成':`${sequence[0]==='classic-to-apple'?'经典 → Apple':'Apple → 经典'}预览完成`;
+    if(status){status.dataset.state=degraded?'degraded':'finished';status.textContent=`${degraded?'性能优先':'真实'}${completed}（${result.effect}）${degraded?'；已缩短时长并降低昂贵效果':'；未发送终端命令，也未保存配置。'}`;}
+  }catch(error){if(status){status.dataset.state='error';status.textContent=`预览失败：${error.message||'大屏页面未就绪'}`;}toast(`预览失败：${error.message||'无法执行动效'}`,'error',4500);}
+  finally{motionPreviewRunning=false;controls.forEach(control=>{if(control.isConnected)control.disabled=false;});}
+}
+
+function chooseMotionEffect(effect){
+  const input=$('#motion-effect-value');if(!input)return;
+  input.value=effect;
+  document.querySelectorAll('[data-motion-effect-card]').forEach(card=>{const selected=card.dataset.motionEffectCard===effect;card.classList.toggle('is-selected',selected);card.setAttribute('aria-pressed',String(selected));const check=card.querySelector('.motion-effect-check');if(check)check.innerHTML=selected?icon('check'):'';});
 }
 
 const CLOCK_BOOLEAN_FIELDS=new Set(['desktop_clock_hour12','desktop_clock_seconds','desktop_clock_ampm','desktop_clock_date','desktop_clock_weekday','desktop_clock_flip_animation','desktop_clock_number_particles','desktop_clock_background_particles']);
@@ -936,9 +1012,19 @@ async function handleAction(action, target) {
     case 'logout': if(await confirmAction('退出管理端','确定退出当前管理员会话？')){try{await logout();state.session=null;state.data.clear();renderLogin('已安全退出。');}catch(error){toast(error.message,'error');}} break;
     case 'cycle-theme': {const next=readTheme()==='dark'?'light':readTheme()==='light'?'system':'dark';applyTheme(next);renderTopbar(state.route);break;}
     case 'open-settings': navigate('settings');break;
+    case 'motion-effect-select': chooseMotionEffect(target.dataset.value); await playMotionPreview(target.dataset.value); break;
+    case 'motion-play': await playMotionPreview(); break;
+    case 'motion-fullscreen': {const frame=$('#motion-preview-frame');try{if(!document.fullscreenElement)await frame?.requestFullscreen?.();else await document.exitFullscreen();}catch(error){toast(`全屏预览无法启动：${error.message}`,'error',4500);}break;}
+    case 'motion-reset': {chooseMotionEffect('spatial-reflow');const form=$('#motion-settings-form'),slider=form?.querySelector('[name="display_transition_duration"]'),profile=form?.querySelector('[name="display_motion_profile"]');if(slider){slider.value='1.1';slider.dataset.userChanged='true';$('#motion-duration-value').textContent='1.10 秒';}if(profile)profile.value='adaptive';toast('已恢复推荐值；点击保存后才会应用。','info');await playMotionPreview('spatial-reflow');break;}
+    case 'release-notice-dismiss': $('#release-notice-root')?.replaceChildren(); break;
+    case 'release-notice-view': $('#release-notice-root')?.replaceChildren(); navigate('release-history'); break;
+    case 'studio-toast': toast('ToastCapsule：操作状态已由正式通知组件展示。','info'); break;
+    case 'studio-dialog': await openModal({title:'正式共享弹窗',body:'<p>此面板由管理端实际 Dialog 实现，并通过 Overlay Root 管理焦点和滚动锁。</p>',actions:'<button type="button" class="button" data-modal-close>关闭</button>',label:'组件实验室弹窗'}); break;
+    case 'studio-motion': navigate('motion'); break;
+    case 'copy-text': {const value=target.dataset.value||'';try{await navigator.clipboard.writeText(value);toast('已复制到剪贴板。');}catch{toast('复制失败，请手动选择完整提交信息。','error');}break;}
     case 'display-reset-defaults': {
       if(!await confirmAction('恢复展示默认设置','将当前班级或已选择终端的主题、字号、时钟和翻页设置恢复为默认值。','恢复默认'))break;
-      await saveDisplayPatch({theme:'dark',display_transition_effect:'fade',display_motion_profile:'adaptive',display_transition_duration:.36,title_size:58,body_size:30,page_interval:12,show_clock:true,auto_page_turn:false},'默认展示设置已保存；在线终端仍需确认应用。');
+      await saveDisplayPatch({theme:'dark',display_transition_effect:'spatial-reflow',display_motion_profile:'adaptive',display_transition_duration:1.1,title_size:58,body_size:30,page_interval:12,show_clock:true,auto_page_turn:false},'默认展示设置已保存；在线终端仍需确认应用。');
       break;
     }
     case 'change-admin-password': {
@@ -1123,6 +1209,15 @@ async function handleAction(action, target) {
       input.value=target.dataset.value||'#111111';
       localStorage.setItem(`classnote.admin-v2.${state.classId}.whiteboard-color`,input.value);
       document.querySelectorAll('.whiteboard-color-swatch').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.value.toLowerCase()===input.value.toLowerCase())));
+      const custom=document.querySelector('[data-action="whiteboard-color-picker"]');if(custom){custom.querySelector('.whiteboard-color-custom__swatch')?.style.setProperty('--swatch',input.value);custom.setAttribute('aria-pressed','false');}
+      break;
+    }
+    case 'whiteboard-color-picker': {
+      const input=$('#whiteboard-color');if(!input)break;
+      const value=await openColorPicker(input);if(value==null)break;
+      localStorage.setItem(`classnote.admin-v2.${state.classId}.whiteboard-color`,input.value);
+      document.querySelectorAll('.whiteboard-color-swatch').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.value.toLowerCase()===input.value.toLowerCase())));
+      const custom=document.querySelector('[data-action="whiteboard-color-picker"]');if(custom){custom.querySelector('.whiteboard-color-custom__swatch')?.style.setProperty('--swatch',input.value);custom.setAttribute('aria-pressed',String(![...document.querySelectorAll('.whiteboard-color-swatch')].some(button=>button.dataset.value.toLowerCase()===input.value.toLowerCase())));}
       break;
     }
     case 'whiteboard-width-set': {
@@ -1151,7 +1246,7 @@ async function handleAction(action, target) {
     case 'knowledge-filters': {
       const params=parseLocation().params;
       const metadata=state.data.get('knowledge-metadata')||{};
-      openForm('筛选知识点',[field('学科','subject_id',params.subject_id||'',{type:'select',choices:[{value:'',label:'全部学科'},...(metadata.subjects||[]).map(item=>({value:item.id,label:item.name}))]}),field('排序方式','sort',params.sort||'updated',{type:'select',choices:[{value:'updated',label:'最近更新'},{value:'date',label:'日期从新到旧'},{value:'oldest',label:'最早创建'},{value:'title',label:'标题'}]}),field('起始日期','from',params.from||'',{type:'date'}),field('结束日期','to',params.to||'',{type:'date'}),field('标签 ID','tag_id',params.tag_id||''),field('仅收藏','favorite',params.favorite==='1',{type:'checkbox'}),field('仅置顶','pinned',params.pinned==='1',{type:'checkbox'})],async d=>{navigate('knowledge',{...params,subject_id:d.subject_id||'',sort:d.sort||'updated',from:d.from||'',to:d.to||'',tag_id:d.tag_id||'',favorite:checkedModal(d,'favorite')?'1':'',pinned:checkedModal(d,'pinned')?'1':'',offset:''},{replace:true});});break;
+      openForm('筛选知识点',[field('学科','subject_id',params.subject_id||'',{type:'select',choices:[{value:'',label:'全部学科'},...(metadata.subjects||[]).map(item=>({value:item.id,label:item.name}))]}),field('排序方式','sort',params.sort||'updated',{type:'select',choices:[{value:'updated',label:'最近更新'},{value:'date',label:'日期从新到旧'},{value:'oldest',label:'最早创建'},{value:'title',label:'标题'}]}),field('起始日期','from',params.from||'',{type:'date',dateRangePart:'start'}),field('结束日期','to',params.to||'',{type:'date',dateRangePart:'end'}),field('标签 ID','tag_id',params.tag_id||''),field('仅收藏','favorite',params.favorite==='1',{type:'checkbox'}),field('仅置顶','pinned',params.pinned==='1',{type:'checkbox'})],async d=>{navigate('knowledge',{...params,subject_id:d.subject_id||'',sort:d.sort||'updated',from:d.from||'',to:d.to||'',tag_id:d.tag_id||'',favorite:checkedModal(d,'favorite')?'1':'',pinned:checkedModal(d,'pinned')?'1':'',offset:''},{replace:true});});break;
     }
     case 'knowledge-more': {const params=parseLocation().params;navigate('knowledge',{...params,offset:target.dataset.offset||'40'},{replace:true});break;}
     default: if(action.startsWith('go-')&&routes[action.slice(3)])navigate(action.slice(3));else if(routes[action])navigate(action);else toast('此操作暂未配置。','info');
