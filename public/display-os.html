@@ -3,32 +3,38 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="color-scheme" content="light dark">
   <meta name="classnote-version" content="__CLASSNOTE_VERSION__">
   <meta name="classnote-build" content="__CLASSNOTE_BUILD__">
+  <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f2f2f7">
   <title>ClassNote · Display OS</title>
   <link rel="icon" href="/favicon.svg?v=__CLASSNOTE_BUILD__" type="image/svg+xml">
   <link rel="preload" href="/assets/fonts/oppo-sans-4.0.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="stylesheet" href="/vendor/katex/katex.min.css?v=__CLASSNOTE_BUILD__">
   <link rel="stylesheet" href="/assets/display-os/shell.css?v=__CLASSNOTE_BUILD__">
 </head>
 <body class="display-os" data-theme="light">
   <div id="display-os-root" class="dos-root">
     <header class="dos-topbar" aria-label="Display OS 系统栏">
       <button class="dos-brand" data-action="home" aria-label="返回桌面"><span>classnote</span></button>
-      <div class="dos-topbar-center"><span id="dos-class-name"></span><span class="dos-divider" aria-hidden="true"></span><time id="dos-topbar-time"></time></div>
+      <div class="dos-topbar-center"><span id="dos-class-name"></span><span class="dos-divider" aria-hidden="true"></span><time id="dos-topbar-time"></time><button id="dos-topbar-focus" class="dos-focus-indicator" data-action="focus-open" aria-pressed="false" aria-label="课堂专注设置">专注</button></div>
       <div class="dos-topbar-actions">
-        <button class="dos-icon-button" data-action="launcher" aria-label="应用中心"><img src="/assets/icons/layout-grid.svg" alt=""></button>
+        <button class="dos-icon-button dos-notification-button" data-action="notifications" aria-label="通知中心"><img src="/assets/icons/bell.svg" alt=""><span class="dos-notification-badge" data-notification-count hidden></span></button>
+        <button class="dos-icon-button" data-action="launcher" aria-label="应用与窗口"><img src="/assets/icons/layout-grid.svg" alt=""></button>
         <button class="dos-icon-button" data-open-app="settings" aria-label="Display OS 设置"><img src="/assets/icons/settings.svg" alt=""></button>
         <button class="dos-icon-button" data-action="fullscreen" aria-label="全屏"><img src="/assets/icons/maximize.svg" alt=""></button>
       </div>
     </header>
-    <main id="dos-workspace" class="dos-workspace" tabindex="-1"></main>
+    <main id="dos-workspace" class="dos-workspace" tabindex="-1"><div id="dos-primary-surface" class="dos-primary-surface"></div></main>
     <nav id="dos-dock" class="dos-dock" aria-label="应用 Dock"></nav>
     <aside id="dos-status" class="dos-status" role="status" aria-live="polite" hidden></aside>
+    <div id="dos-live-activity-root" class="dos-live-activity-root" hidden></div>
     <div id="dos-overlay-root" class="dos-overlay-root"></div>
     <a id="dos-recovery-link" class="dos-recovery-link" href="/display.html?recover=classic" hidden>返回 Classic OS</a>
   </div>
+  <script src="/vendor/markdown-it.min.js?v=__CLASSNOTE_BUILD__"></script>
+  <script src="/vendor/katex/katex.min.js?v=__CLASSNOTE_BUILD__"></script>
+  <script src="/assets/markdown-renderer.js?v=__CLASSNOTE_BUILD__"></script>
   <script src="/assets/display-os/boot-guard.js?v=__CLASSNOTE_BUILD__"></script>
   <script type="module" data-display-os-entry src="/assets/display-os/app.js?v=__CLASSNOTE_BUILD__"></script>
 </body>

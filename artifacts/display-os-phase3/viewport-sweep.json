@@ -1,0 +1,285 @@
+{
+  "viewports": [
+    {
+      "width": 320,
+      "height": 844,
+      "scrollWidth": 320,
+      "top": {
+        "left": 10,
+        "right": 310,
+        "top": 8,
+        "bottom": 60
+      },
+      "brand": {
+        "left": 18,
+        "right": 103.296875,
+        "top": 16,
+        "bottom": 52
+      },
+      "focus": {
+        "left": 113.703125,
+        "right": 157.578125,
+        "top": 18,
+        "bottom": 50
+      },
+      "actions": {
+        "left": 168,
+        "right": 302,
+        "top": 13,
+        "bottom": 55
+      },
+      "noteBottom": 746.375,
+      "dockTop": 778
+    },
+    {
+      "width": 360,
+      "height": 844,
+      "scrollWidth": 360,
+      "top": {
+        "left": 10,
+        "right": 350,
+        "top": 8,
+        "bottom": 60
+      },
+      "brand": {
+        "left": 18,
+        "right": 103.296875,
+        "top": 16,
+        "bottom": 52
+      },
+      "focus": {
+        "left": 133.703125,
+        "right": 177.578125,
+        "top": 18,
+        "bottom": 50
+      },
+      "actions": {
+        "left": 208,
+        "right": 342,
+        "top": 13,
+        "bottom": 55
+      },
+      "noteBottom": 746.375,
+      "dockTop": 778
+    },
+    {
+      "width": 375,
+      "height": 844,
+      "scrollWidth": 375,
+      "top": {
+        "left": 10,
+        "right": 365,
+        "top": 8,
+        "bottom": 60
+      },
+      "brand": {
+        "left": 18,
+        "right": 103.296875,
+        "top": 16,
+        "bottom": 52
+      },
+      "focus": {
+        "left": 118.203125,
+        "right": 162.078125,
+        "top": 18,
+        "bottom": 50
+      },
+      "actions": {
+        "left": 177,
+        "right": 357,
+        "top": 13,
+        "bottom": 55
+      },
+      "noteBottom": 746.375,
+      "dockTop": 774
+    },
+    {
+      "width": 390,
+      "height": 844,
+      "scrollWidth": 390,
+      "top": {
+        "left": 10,
+        "right": 380,
+        "top": 8,
+        "bottom": 60
+      },
+      "brand": {
+        "left": 18,
+        "right": 103.296875,
+        "top": 16,
+        "bottom": 52
+      },
+      "focus": {
+        "left": 125.703125,
+        "right": 169.578125,
+        "top": 18,
+        "bottom": 50
+      },
+      "actions": {
+        "left": 192,
+        "right": 372,
+        "top": 13,
+        "bottom": 55
+      },
+      "noteBottom": 746.375,
+      "dockTop": 774
+    },
+    {
+      "width": 430,
+      "height": 844,
+      "scrollWidth": 430,
+      "top": {
+        "left": 10,
+        "right": 420,
+        "top": 8,
+        "bottom": 60
+      },
+      "brand": {
+        "left": 18,
+        "right": 103.296875,
+        "top": 16,
+        "bottom": 52
+      },
+      "focus": {
+        "left": 145.703125,
+        "right": 189.578125,
+        "top": 18,
+        "bottom": 50
+      },
+      "actions": {
+        "left": 232,
+        "right": 412,
+        "top": 13,
+        "bottom": 55
+      },
+      "noteBottom": 745.875,
+      "dockTop": 774
+    },
+    {
+      "width": 768,
+      "height": 432,
+      "scrollWidth": 768,
+      "top": {
+        "left": 16.125,
+        "right": 751.875,
+        "top": 4,
+        "bottom": 52
+      },
+      "brand": {
+        "left": 29.125,
+        "right": 130.578125,
+        "top": 8.5,
+        "bottom": 47.5
+      },
+      "focus": {
+        "left": 428.25,
+        "right": 472.125,
+        "top": 12,
+        "bottom": 44
+      },
+      "actions": {
+        "left": 550.875,
+        "right": 738.875,
+        "top": 6,
+        "bottom": 50
+      },
+      "noteBottom": 337.59375,
+      "dockTop": 360
+    },
+    {
+      "width": 1024,
+      "height": 576,
+      "scrollWidth": 1024,
+      "top": {
+        "left": 21.5,
+        "right": 1002.5,
+        "top": 16,
+        "bottom": 72
+      },
+      "brand": {
+        "left": 34.5,
+        "right": 135.953125,
+        "top": 24.5,
+        "bottom": 63.5
+      },
+      "focus": {
+        "left": 556.25,
+        "right": 600.125,
+        "top": 28,
+        "bottom": 60
+      },
+      "actions": {
+        "left": 801.5,
+        "right": 989.5,
+        "top": 22,
+        "bottom": 66
+      },
+      "noteBottom": 444.84375,
+      "dockTop": 496
+    },
+    {
+      "width": 1440,
+      "height": 810,
+      "scrollWidth": 1440,
+      "top": {
+        "left": 30.234375,
+        "right": 1409.765625,
+        "top": 16,
+        "bottom": 72
+      },
+      "brand": {
+        "left": 43.234375,
+        "right": 144.6875,
+        "top": 24.5,
+        "bottom": 63.5
+      },
+      "focus": {
+        "left": 764.234375,
+        "right": 808.109375,
+        "top": 28,
+        "bottom": 60
+      },
+      "actions": {
+        "left": 1208.765625,
+        "right": 1396.765625,
+        "top": 22,
+        "bottom": 66
+      },
+      "noteBottom": 662.640625,
+      "dockTop": 730
+    },
+    {
+      "width": 1920,
+      "height": 1080,
+      "scrollWidth": 1920,
+      "top": {
+        "left": 36,
+        "right": 1884,
+        "top": 16,
+        "bottom": 72
+      },
+      "brand": {
+        "left": 49,
+        "right": 150.453125,
+        "top": 24.5,
+        "bottom": 63.5
+      },
+      "focus": {
+        "left": 1004.25,
+        "right": 1048.125,
+        "top": 28,
+        "bottom": 60
+      },
+      "actions": {
+        "left": 1683,
+        "right": 1871,
+        "top": 22,
+        "bottom": 66
+      },
+      "noteBottom": 887.015625,
+      "dockTop": 1000
+    }
+  ],
+  "checkedAt": "2026-12-04T07:26:58.209Z",
+  "notes": "Real local Chromium browser automation; browser viewport simulation, not physical-device testing."
+}

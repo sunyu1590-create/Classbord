@@ -1,0 +1,27 @@
+{
+  "checks": 8,
+  "initial": {
+    "version": "2.5.0",
+    "heading": "系统诊断",
+    "hasMetrics": 17,
+    "app": "仅展示当前浏览器可实际读取的信息"
+  },
+  "check": {
+    "text": "运行版本\n2.5.0\n构建时间\n12/4/2026, 7:16:26 AM\n终端标识\n…03e823\n当前浏览器视口\n1440 × 900 CSS px\n设备屏幕 / DPR\n800 × 600 CSS px · DPR 1\n运行系统\nDisplay OS · 只读预览\n当前应用\n系统诊断\n窗口布局\nsingle\n网络状态\n浏览器网络在线\n服务连接\n正常 · 状态接口响应\n状态接口耗时\n27 ms\n最近同步\n12/4/2026, 7:16:44 AM\nDisplay OS 配置修订\n0\n本地字体\nOPPO Sans 已加载\n浏览器堆内存\n12 MB\n站点存储用量\n0 B / 8192.0 MB\n最近活动异常\n0",
+    "checked": "最近检测 7:16:44 AM"
+  },
+  "fps": "12 FPS（约 1 秒取样）",
+  "viewport390": {
+    "scrollTop": 546,
+    "scrollHeight": 1196,
+    "clientHeight": 650,
+    "lastBottom": 740.375,
+    "dockTop": 774
+  },
+  "errors": [],
+  "failed": [],
+  "screenshots": [
+    "artifacts/display-os-phase3/diagnostics-1440.png",
+    "artifacts/display-os-phase3/diagnostics-390.png"
+  ]
+}

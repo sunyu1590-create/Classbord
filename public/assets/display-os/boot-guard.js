@@ -2,6 +2,7 @@
   'use strict';
   const link = document.getElementById('dos-recovery-link');
   const entry = document.querySelector('script[data-display-os-entry]');
+  const safeMode = new URLSearchParams(location.search).get('safe') === '1';
   let ready = false;
   let recovering = false;
   let revealTimer = 0;
@@ -16,6 +17,7 @@
 
   async function reportBootstrapFailure(reason) {
     reveal();
+    if (safeMode) return;
     if (recovering || ready) return;
     recovering = true;
     try {
