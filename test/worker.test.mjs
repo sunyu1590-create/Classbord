@@ -1114,19 +1114,22 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(automation.response.status,200,automation.text);assert.equal(automation.result.data.revision,1);assert.equal(automation.result.data.rules[0].revision,1);
     assert.equal((await call('/api/display/automation',{method:'PUT',body:{base_revision:0,rules:[automationRule]},extraHeaders:automationHeaders})).response.status,409,'stale automation updates are rejected');
     assert.equal((await call('/api/display/automation',{method:'PUT',body:{base_revision:1,rules:[automationRule],unexpected:true},extraHeaders:automationHeaders})).response.status,400,'unknown automation fields are rejected');
+    sqlite.prepare('UPDATE display_terminals SET last_seen=? WHERE terminal_id=?').run(new Date(Date.now()-60_000).toISOString(),terminalId);
     sqlite.prepare("INSERT INTO system_logs(action,target,details,created_at) VALUES('entry.publish','test','{}',?)").run(new Date().toISOString());
+    assert.equal(await worker.scheduled({cron:''},env),true,'the existing minute scheduler evaluates active Display OS automation rules');
     let automationState=await call('/api/display/state',{extraHeaders:automationHeaders});
     assert.equal(automationState.response.status,200,automationState.text);
     let deliveries=automationState.result.data.display_os_automation.deliveries;
-    assert.equal(deliveries.length,1,'a real server event becomes a terminal-targeted automation delivery');
-    assert.equal(deliveries[0].sceneId,'teaching-scene');
+    assert.ok(deliveries.length>=1,'the server scheduler creates a recoverable delivery during the five-minute reconnect window');
+    assert.ok(deliveries.every(delivery=>delivery.sceneId==='teaching-scene'));
     const executionId=deliveries[0].executionId;
     const appliedAck=await call('/api/display/automation/ack',{method:'POST',body:{execution_id:executionId,status:'applied',detail:'场景已切换'},extraHeaders:automationHeaders});
     assert.equal(appliedAck.response.status,200,appliedAck.text);
     assert.equal((await call('/api/display/automation/ack',{method:'POST',body:{execution_id:executionId,status:'applied'},extraHeaders:automationHeaders})).result.data.replayed,true,'duplicate terminal acknowledgements are idempotent');
+    for(const delivery of deliveries.slice(1))await call('/api/display/automation/ack',{method:'POST',body:{execution_id:delivery.executionId,status:'applied',detail:'场景已切换'},extraHeaders:automationHeaders});
     automationState=await call('/api/display/state',{extraHeaders:automationHeaders});
     assert.equal(automationState.result.data.display_os_automation.deliveries.length,0,'completed deliveries are not redelivered');
-    assert.equal(automationState.result.data.display_os_automation.history[0].status,'applied');
+    assert.equal(automationState.result.data.display_os_automation.history.find(item=>item.executionId===executionId).status,'applied');
     const deviceAutomation=await call('/api/display/automation',{extraHeaders:{'X-ClassNote-Terminal':remoteWhiteboardTerminalId,'X-ClassNote-Terminal-Token':remoteWhiteboardToken}});
     assert.equal(deviceAutomation.response.status,200,deviceAutomation.text);assert.equal(deviceAutomation.result.data.rules.length,0,'automation rules are isolated per terminal');
     const localBoardHeartbeat=await call('/api/display/heartbeat',{method:'POST',body:{terminal_id:terminalId,terminal_token:terminalToken,terminal_name:'课堂大屏',system_id:'display-os',system_revision:recoveredDisplayOs.result.data.system_revision,display_os_config_revision:2,mode:'whiteboard',page:1,kind:'screen',interaction_state:{whiteboard_active:true,whiteboard_local_active:true,teaching_locked:true,idle_seconds:600}}});
@@ -1264,9 +1267,10 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(result.result.data.terminal.name, '课堂大屏');
     assert.equal(result.result.data.terminal.resolution, '1920x1080');
     assert.equal(result.result.data.terminal.latency_ms, 38);
-    const { last_activity_at:lastActivityAt, teaching_locked:teachingLocked, ...legacyInteractionState } = result.result.data.terminal.interaction_state;
+    const { last_activity_at:lastActivityAt, teaching_locked:teachingLocked, network_reconnected_at:networkReconnectedAt, ...legacyInteractionState } = result.result.data.terminal.interaction_state;
     assert.ok(Number.isFinite(Date.parse(lastActivityAt)), 'the terminal interaction snapshot stores a validated last-activity timestamp');
     assert.equal(teachingLocked, false);
+    assert.ok(Number.isFinite(Date.parse(networkReconnectedAt)), 'the terminal interaction snapshot records when this stale terminal reconnected');
     assert.deepEqual(legacyInteractionState, {
       active_tool: 'annotation', whiteboard_active: false, whiteboard_local_active: false, whiteboard_state: 'IDLE',
       whiteboard_remote_session_id: '', whiteboard_remote_expires_at: '', annotation_active: true, whiteboard_page: 3,

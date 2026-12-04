@@ -1147,15 +1147,19 @@ function displayAutomationEventType(action) {
   return '';
 }
 
-async function evaluateDisplayAutomation(db, terminalId, nowMs = Date.now()) {
-  const [system, terminal, automation, display] = await Promise.all([
+async function evaluateDisplayAutomation(db, terminalId, nowMs = Date.now(), { maxHeartbeatAgeMs = 30_000 } = {}) {
+  const [system, terminal, storedAutomation, display] = await Promise.all([
     readDisplayOSSystem(db, terminalId),
     first(db, "SELECT last_seen,interaction_state_json FROM display_terminals WHERE terminal_id=? AND terminal_kind='screen'", terminalId),
     readDisplayAutomation(db, terminalId),
     readDeviceDisplayState(db, terminalId)
   ]);
+  let automation=storedAutomation;
+  const expired=await run(db, `UPDATE display_os_automation_runs SET status='expired',detail='触发已过期，未在有效期内执行。',finished_at=?
+    WHERE terminal_id=? AND status IN ('pending','received') AND expires_at<=?`, new Date(nowMs).toISOString(), terminalId, new Date(nowMs).toISOString());
+  if(Number(expired.meta?.changes||0)>0)automation=await readDisplayAutomation(db,terminalId);
   const lastSeen = Date.parse(terminal?.last_seen || '');
-  if (system.active_system !== 'display-os' || system.desired_system !== 'display-os' || !Number.isFinite(lastSeen) || nowMs - lastSeen > 30_000) return automation;
+  if (system.active_system !== 'display-os' || system.desired_system !== 'display-os' || !Number.isFinite(lastSeen) || nowMs - lastSeen > maxHeartbeatAgeMs) return automation;
   if (automation.paused || (automation.holdUntil && Date.parse(automation.holdUntil) > nowMs)) return automation;
   const enabledRules = automation.rules.filter(rule => rule.enabled);
   if (!enabledRules.length) return automation;
@@ -1204,8 +1208,6 @@ async function evaluateDisplayAutomation(db, terminalId, nowMs = Date.now()) {
         new Date(nowMs).toISOString(), new Date(nowMs + 5 * 60_000).toISOString(), '', guarded ? new Date(nowMs).toISOString() : '');
     }
   }
-  await run(db, `UPDATE display_os_automation_runs SET status='expired',detail='触发已过期，未在有效期内执行。',finished_at=?
-    WHERE terminal_id=? AND status IN ('pending','received') AND expires_at<=?`, new Date(nowMs).toISOString(), terminalId, new Date(nowMs).toISOString());
   return readDisplayAutomation(db, terminalId);
 }
 
@@ -5692,6 +5694,11 @@ export default {
         const boundDeviceIds = new Set(boundDeviceRows.map(device => device.terminal_id));
         const deviceStates = await all(scoped, 'SELECT terminal_id FROM display_device_states');
         for (const deviceState of deviceStates) if (boundDeviceIds.has(deviceState.terminal_id)) await settleExpiredCountdown(scoped, deviceState.terminal_id);
+        const automationNow=new Date().toISOString();
+        await run(scoped, `UPDATE display_os_automation_runs SET status='expired',detail='触发已过期，未在有效期内执行。',finished_at=?
+          WHERE status IN ('pending','received') AND expires_at<=?`, automationNow, automationNow);
+        const automationSystems=await all(scoped, "SELECT terminal_id FROM display_os_systems WHERE active_system='display-os' AND desired_system='display-os'");
+        for(const device of automationSystems)if(boundDeviceIds.has(device.terminal_id))await evaluateDisplayAutomation(scoped,device.terminal_id,Date.now(),{maxHeartbeatAgeMs:5*60_000});
         await applyCurrentDisplayPlan(scoped);
         await pruneOrphanedDeviceQueues(rootDb, scoped, row.class_id);
       }
