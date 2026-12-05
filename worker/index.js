@@ -10,7 +10,9 @@ const backupOperations = new Map();
 const encoder = new TextEncoder();
 const DISPLAY_OS_DEFAULT_CONFIG = Object.freeze({
   schema_version: 1, theme: 'light', topbar_style: 'minimal', dock_position: 'bottom', show_topbar: true, show_dock: true, dock_auto_hide: false,
-  show_clock: true, show_class: true, startup_app: 'home', reading_layout: 'editorial', title_size: 64, body_size: 38
+  show_clock: true, show_class: true, startup_app: 'home', reading_layout: 'editorial', title_size: 64, body_size: 38,
+  desktop_app_ids: ['knowledge','information','courses','clock','whiteboard','media','timer','announcements'],
+  dock_app_ids: ['knowledge','information','courses','clock','whiteboard','media','timer','announcements']
 });
 const DISPLAY_OS_APPS = new Set(['home','knowledge','information','courses','clock','whiteboard','media','timer','announcements']);
 const DISPLAY_OS_REGISTERED_APPS = new Set([...DISPLAY_OS_APPS,'scenes','diagnostics','settings']);
@@ -30,8 +32,11 @@ const DISPLAY_OS_APP_CATALOG = Object.freeze([
 ]);
 const DISPLAY_OS_RUNTIME_CAPABILITIES = new Set([
   'apps.open','apps.return-home','windows.multiwindow','windows.side-by-side','windows.stacked',
-  'windows.floating','windows.picture-in-picture','windows.focus','windows.minimize','windows.close'
+  'windows.floating','windows.picture-in-picture','windows.focus','windows.minimize','windows.close',
+  'apps.knowledge.navigate','apps.timer.control','apps.media.control','desktop.config',
+  'desktop.dock.order','desktop.dock.auto-hide','screen.capture'
 ]);
+const DISPLAY_OS_PINNABLE_APPS = Object.freeze(['knowledge','information','courses','clock','whiteboard','media','timer','announcements']);
 const DISPLAY_AUTOMATION_TRIGGERS = new Set(['time','date-time','course-start','course-end','announcement-published','knowledge-updated','network-online','timer-ended','idle']);
 const DISPLAY_AUTOMATION_RUN_STATUSES = new Set(['pending','received','applied','failed','skipped','expired']);
 const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
@@ -1042,14 +1047,16 @@ function validateDisplayOSConfig(input, current = DISPLAY_OS_DEFAULT_CONFIG) {
     if (!choices.includes(input[key])) error(400, `Display OS 配置 ${key} 无效。`);
     next[key] = input[key];
   }
-  for (const key of ['show_topbar','show_dock','show_clock','show_class']) {
+  for (const key of ['show_topbar','show_dock','show_clock','show_class','dock_auto_hide']) {
     if (input[key] === undefined) continue;
     if (typeof input[key] !== 'boolean') error(400, `Display OS 配置 ${key} 必须为布尔值。`);
     next[key] = input[key];
   }
-  // Legacy auto-hide was an earlier default, not proof of an administrator's
-  // explicit visibility choice. The current contract is explicit show/hide.
-  next.dock_auto_hide = false;
+  for (const key of ['desktop_app_ids','dock_app_ids']) {
+    if (input[key] === undefined) continue;
+    if (!Array.isArray(input[key]) || input[key].length > DISPLAY_OS_PINNABLE_APPS.length || input[key].some(value => !DISPLAY_OS_PINNABLE_APPS.includes(String(value)))) error(400, `Display OS 配置 ${key} 无效。`);
+    next[key] = [...new Set(input[key].map(String))];
+  }
   for (const [key, min, max] of [['title_size',32,96],['body_size',22,64]]) {
     if (input[key] === undefined) continue;
     const value = Number(input[key]);
@@ -1100,6 +1107,33 @@ function normalizeDisplayOSRuntime(input) {
   };
 }
 
+function normalizeDisplayOSWindowState(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const read = (camel, snake) => input[camel] ?? input[snake];
+  const validApp = value => DISPLAY_OS_REGISTERED_APPS.has(value);
+  const layouts = new Set(['side-by-side','stacked','floating','pip','secondary-maximized']);
+  const recentApps = read('recentApps','recent_apps');
+  const recent = Array.isArray(recentApps) ? [...new Set(recentApps.filter(validApp))].slice(0,8) : [];
+  const secondaryValue = read('secondaryApp','secondary_app');
+  const secondary = validApp(secondaryValue) ? secondaryValue : '';
+  const layout = read('layout','layout');
+  const ratio = read('ratio','ratio');
+  const focusedWindow = read('focusedWindow','focused_window');
+  const secondaryMinimized = read('secondaryMinimized','secondary_minimized');
+  const mainApp = read('mainApp','main_app');
+  const safeMain = validApp(mainApp) ? mainApp : 'home';
+  const safeSecondary = secondary !== safeMain && DISPLAY_OS_APP_CATALOG.find(app=>app.id===secondary)?.windowable !== false ? secondary : '';
+  return {
+    main_app: safeMain,
+    secondary_app: safeSecondary,
+    layout: safeSecondary && layouts.has(layout) ? layout : 'side-by-side',
+    ratio: Number.isFinite(Number(ratio)) ? Math.max(0.3,Math.min(0.7,Number(ratio))) : 0.5,
+    focused_window: focusedWindow === 'secondary' && safeSecondary ? 'secondary' : 'main',
+    secondary_minimized: Boolean(secondaryMinimized && safeSecondary),
+    recent_apps: recent
+  };
+}
+
 function displayOSRuntimeFromInteraction(interaction) {
   const runtime = interaction?.display_os_runtime;
   if (!runtime || typeof runtime !== 'object' || Array.isArray(runtime)) return null;
@@ -1107,6 +1141,7 @@ function displayOSRuntimeFromInteraction(interaction) {
 }
 
 const DISPLAY_AUTOMATION_ACTION_TYPES = new Set(['scene','app','notification','focus','timer']);
+const DISPLAY_AUTOMATION_RESULT_TYPES = new Set([...DISPLAY_AUTOMATION_ACTION_TYPES,'window-control','app-control']);
 const DISPLAY_AUTOMATION_CONDITION_MODES = new Set(['any','on','off']);
 const DISPLAY_AUTOMATION_PRIORITY_MIN = 1;
 const DISPLAY_AUTOMATION_PRIORITY_MAX = 9;
@@ -3130,7 +3165,7 @@ async function routeApi(request, env, url) {
       error(409, '自动化执行已超过有效时间。');
     }
     const results = Array.isArray(body.results) ? body.results.slice(0, 8).map(item => ({
-      type: DISPLAY_AUTOMATION_ACTION_TYPES.has(item?.type) ? item.type : 'unknown',
+      type: DISPLAY_AUTOMATION_RESULT_TYPES.has(item?.type) ? item.type : 'unknown',
       ok: item?.ok === true,
       detail: String(item?.detail || '').replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,160)
     })) : [];
@@ -3221,6 +3256,44 @@ async function routeApi(request, env, url) {
       state.display_os_automation = await dispatchDisplayAutomation(db, displayTerminalId, automation);
     }
     return json(state, 200, '大屏状态已同步。', { 'Cache-Control': 'no-store' });
+  }
+
+  if (path === '/api/display/screen-frame' && method === 'POST') {
+    const terminal = await resolveDisplayTerminal(request,rootDb);
+    if (!(request.headers.get('Content-Type')||'').toLowerCase().startsWith('image/jpeg')) error(415,'终端画面必须是 JPEG 图像。');
+    const contentLengthHeader = request.headers.get('Content-Length');
+    const declaredBytes = contentLengthHeader === null ? Number.NaN : Number(contentLengthHeader);
+    if (Number.isFinite(declaredBytes) && (declaredBytes < 4 || declaredBytes > 400_000)) error(413,'终端画面超过 400 KB 限制。');
+    const width = Number(request.headers.get('X-ClassNote-Frame-Width'));
+    const height = Number(request.headers.get('X-ClassNote-Frame-Height'));
+    if (!Number.isInteger(width)||width<1||width>1920||!Number.isInteger(height)||height<1||height>1080) error(400,'终端画面分辨率无效。');
+    if (!env.BUCKET) error(503,'对象存储未配置，终端画面上传不可用。');
+    const system = await readDisplayOSSystem(terminal.db,terminal.terminalId);
+    if (system.active_system!=='display-os') error(409,'只有当前运行 Display OS 的终端可以上传预览画面。');
+    const interaction = await first(terminal.db,"SELECT last_seen,interaction_state_json FROM display_terminals WHERE terminal_id=? AND terminal_kind='screen'",terminal.terminalId);
+    const lastSeen = Date.parse(interaction?.last_seen||'');
+    if (!Number.isFinite(lastSeen)||Date.now()-lastSeen>30_000) error(409,'终端心跳已过期，请重新连接后再分享画面。');
+    const report = parseStoredJson(interaction?.interaction_state_json,{});
+    const runtime = displayOSRuntimeFromInteraction(report);
+    if (!runtime?.capabilities.includes('screen.capture')||report.screen_capture_active!==true) error(403,'尚未通过终端本地用户授权屏幕预览。');
+    const previous = await first(terminal.db,'SELECT object_key,captured_at FROM display_os_screen_frames WHERE terminal_id=?',terminal.terminalId);
+    if (previous?.captured_at&&Date.now()-Date.parse(previous.captured_at)<1_400) error(429,'屏幕预览帧上传过于频繁，请降低采样频率。');
+    const bytes = new Uint8Array(await request.arrayBuffer());
+    if (bytes.byteLength<4||bytes.byteLength>400_000) error(413,'终端画面必须在 4 字节至 400 KB 之间。');
+    if (bytes[0]!==0xff||bytes[1]!==0xd8||bytes[bytes.length-2]!==0xff||bytes[bytes.length-1]!==0xd9) error(415,'终端画面不是有效的 JPEG 文件。');
+    const capturedAt = timestamp();
+    const objectKey = `display-os/screen-frames/${encodeURIComponent(terminal.binding.class_id)}/${encodeURIComponent(terminal.terminalId)}/${Date.now()}-${randomToken(6)}.jpg`;
+    try {
+      await env.BUCKET.put(objectKey,bytes,{httpMetadata:{contentType:'image/jpeg',cacheControl:'no-store'},customMetadata:{class_id:terminal.binding.class_id,terminal_id:terminal.terminalId,captured_at:capturedAt}});
+      await run(terminal.db,`INSERT INTO display_os_screen_frames(terminal_id,object_key,width,height,byte_count,captured_at) VALUES(?,?,?,?,?,?)
+        ON CONFLICT(class_id,terminal_id) DO UPDATE SET object_key=excluded.object_key,width=excluded.width,height=excluded.height,byte_count=excluded.byte_count,captured_at=excluded.captured_at`,
+        terminal.terminalId,objectKey,width,height,bytes.byteLength,capturedAt);
+    } catch (cause) {
+      try { await env.BUCKET.delete(objectKey); } catch {}
+      throw cause;
+    }
+    if (previous?.object_key&&previous.object_key!==objectKey) try { await env.BUCKET.delete(previous.object_key); } catch {}
+    return json({terminal_id:terminal.terminalId,width,height,byte_count:bytes.byteLength,captured_at:capturedAt},201,'真实终端画面已接收。',{'Cache-Control':'no-store'});
   }
 
   if (path === '/api/display/heartbeat' && method === 'POST') {
@@ -3325,6 +3398,8 @@ async function routeApi(request, env, url) {
       })(),
       teaching_locked: reportedInteraction.teaching_locked === true,
       active_app: DISPLAY_OS_REGISTERED_APPS.has(reportedInteraction.active_app) ? reportedInteraction.active_app : 'home',
+      display_os_window_state: normalizeDisplayOSWindowState(reportedInteraction.display_os_window_state),
+      screen_capture_active: reportedInteraction.screen_capture_active === true,
       do_not_disturb: reportedInteraction.do_not_disturb === true,
       focus_mode: reportedInteraction.focus_mode === true,
       manual_scene_at: (() => {
@@ -3777,10 +3852,10 @@ async function routeApi(request, env, url) {
     const online = Number.isFinite(age) && age <= 30;
     const requestedExecutionId = new URL(request.url).searchParams.get('execution_id') || '';
     if (requestedExecutionId && !/^auto_[A-Za-z0-9_-]{20,80}$/.test(requestedExecutionId)) error(400, '应用任务标识无效。');
-    const history = terminal ? await all(db, `SELECT execution_id,status,detail,created_at,finished_at,actions_json
-      FROM display_os_automation_runs WHERE terminal_id=? AND trigger_type='remote-app' ORDER BY created_at DESC LIMIT 8`, targetTerminalId) : [];
-    const execution = requestedExecutionId && terminal ? await first(db, `SELECT execution_id,status,detail,created_at,finished_at,actions_json
-      FROM display_os_automation_runs WHERE terminal_id=? AND execution_id=? AND trigger_type='remote-app'`, targetTerminalId, requestedExecutionId) : null;
+    const history = terminal ? await all(db, `SELECT execution_id,status,detail,created_at,finished_at,actions_json,trigger_type
+      FROM display_os_automation_runs WHERE terminal_id=? AND trigger_type IN ('remote-app','remote-control') ORDER BY created_at DESC LIMIT 12`, targetTerminalId) : [];
+    const execution = requestedExecutionId && terminal ? await first(db, `SELECT execution_id,status,detail,created_at,finished_at,actions_json,trigger_type
+      FROM display_os_automation_runs WHERE terminal_id=? AND execution_id=? AND trigger_type IN ('remote-app','remote-control')`, targetTerminalId, requestedExecutionId) : null;
     const remoteOpen = runtime?.capabilities.includes('apps.open') === true;
     const returnHome = runtime?.capabilities.includes('apps.return-home') === true;
     return json({
@@ -3788,6 +3863,9 @@ async function routeApi(request, env, url) {
       terminal: terminal ? { id:terminal.terminal_id, name:terminal.terminal_name || '教室大屏', online, last_seen:terminal.last_seen || null } : null,
       active_system: system.active_system, desired_system: system.desired_system,
       current_app: DISPLAY_OS_REGISTERED_APPS.has(interaction.active_app) ? interaction.active_app : null,
+      timer_status: interaction.timer_status || 'idle',
+      window_state: normalizeDisplayOSWindowState(interaction.display_os_window_state),
+      screen_capture_active: interaction.screen_capture_active === true,
       whiteboard_remote_active:remoteWhiteboardActive,
       runtime,
       apps: DISPLAY_OS_APP_CATALOG.map(app => ({ ...app, installed:Boolean(runtime?.app_ids.includes(app.id)), remotely_openable:app.id === 'home' ? returnHome : remoteOpen && Boolean(runtime?.app_ids.includes(app.id)) && (app.id!=='whiteboard'||remoteWhiteboardActive) })),
@@ -3836,6 +3914,91 @@ async function routeApi(request, env, url) {
       executionId, targetTerminalId, 'remote-app', 1, idempotencyKey, '', JSON.stringify(actions), now, expiresAt);
     await logAction(db, 'display-os.app.open.request', executionId, { terminal_id:targetTerminalId, app_id:appId });
     return json({ execution_id:executionId, target_terminal_id:targetTerminalId, terminal_name:terminal.terminal_name || '教室大屏', app_id:appId, status:'pending', created_at:now, expires_at:expiresAt }, 202, '应用命令已发送；终端完成操作后会回报真实结果。', { 'Cache-Control':'no-store' });
+  }
+
+  if (path === '/api/admin/display-os/control' && method === 'POST') {
+    const targetTerminalId = await getDisplayTargetId();
+    if (!targetTerminalId) error(409, '请先选择目标终端；命令不会广播到整个班级。');
+    const body = await readJson(request);
+    if (Object.keys(body).some(key => !['request_id','category','operation','app_id','layout'].includes(key))) error(400, '远程控制请求包含不支持的字段。');
+    const category = body.category === 'window' ? 'window' : body.category === 'app' ? 'app' : '';
+    const operation = String(body.operation || '');
+    const appId = String(body.app_id || '');
+    const system = await readDisplayOSSystem(db, targetTerminalId);
+    if (system.active_system !== 'display-os' || system.desired_system !== 'display-os') error(409, '目标终端当前没有运行 Display OS。');
+    const terminal = await first(db, `SELECT terminal_name,last_seen,interaction_state_json FROM display_terminals WHERE terminal_kind='screen' AND terminal_id=?`, targetTerminalId);
+    const lastSeen = Date.parse(terminal?.last_seen || '');
+    if (!Number.isFinite(lastSeen) || Date.now() - lastSeen > 30_000) error(409, '目标终端离线，无法执行即时控制。');
+    const interaction = parseStoredJson(terminal.interaction_state_json, {});
+    if (interaction.local_controls_enabled === false) error(409, '目标终端已关闭远程控制。');
+    const runtime = displayOSRuntimeFromInteraction(interaction);
+    if (!runtime?.protocol_version) error(409, '终端尚未报告有效 Display OS 协议。');
+    const cap = value => runtime.capabilities.includes(value);
+    const activeApp = DISPLAY_OS_REGISTERED_APPS.has(interaction.active_app) ? interaction.active_app : 'home';
+    const whiteboardExpiry = Date.parse(interaction.whiteboard_remote_expires_at || '');
+    const whiteboardBusy = interaction.whiteboard_state === 'LOCAL_ACTIVE' || (interaction.whiteboard_state === 'REMOTE_ACTIVE' && Number.isFinite(whiteboardExpiry) && whiteboardExpiry > Date.now());
+    let action;
+    if (category === 'window') {
+      const allowed = new Set(['open-secondary','close-secondary','minimize','restore','focus','layout']);
+      if (!allowed.has(operation)) error(400, '不支持的窗口操作。');
+      const required = operation === 'layout' ? ({'side-by-side':'windows.side-by-side','stacked':'windows.stacked','floating':'windows.floating','pip':'windows.picture-in-picture','secondary-maximized':'windows.multiwindow'})[body.layout] : ({'open-secondary':'windows.multiwindow','close-secondary':'windows.close','minimize':'windows.minimize','restore':'windows.minimize','focus':'windows.focus'}[operation]);
+      if (!required || !cap(required)) error(409, '目标终端尚未报告支持该窗口操作。');
+      if (operation === 'open-secondary') {
+        const app = DISPLAY_OS_APP_CATALOG.find(item => item.id === appId);
+        if (!app?.windowable || !runtime.app_ids.includes(appId)) error(400, '该应用不能作为副窗口运行。');
+        if (appId === activeApp) error(409, '该应用已在主窗口运行，不能重复打开为副窗口。');
+      } else if (operation === 'layout' && !['side-by-side','stacked','floating','pip','secondary-maximized'].includes(body.layout)) error(400, '窗口布局无效。');
+      if (whiteboardBusy) error(409, '白板会话正在使用中，不能切换多窗口布局。');
+      action = { type:'window-control', operation, ...(appId ? { appId } : {}), ...(body.layout ? { layout:body.layout } : {}) };
+    } else if (category === 'app') {
+      const allowed = {
+        knowledge: new Set(['previous','next']),
+        timer: new Set(['start','pause','resume','reset','end']),
+        media: new Set(['previous','next','play','pause'])
+      };
+      const capability = ({knowledge:'apps.knowledge.navigate',timer:'apps.timer.control',media:'apps.media.control'})[appId];
+      if (!capability || !allowed[appId]?.has(operation)) error(400, '应用专属操作无效。');
+      if (!cap(capability) || !runtime.app_ids.includes(appId)) error(409, '目标终端尚未报告支持该应用操作。');
+      if (activeApp !== appId) error(409, `请先将${({knowledge:'知识展示',timer:'课堂计时',media:'媒体播放器'})[appId]}切换到前台，再发送应用专属控制。`);
+      if (whiteboardBusy) error(409, '白板正在使用中，不能发送应用控制。');
+      action = { type:'app-control', appId, operation };
+    } else error(400, '控制类别无效。');
+    const requestId = typeof body.request_id === 'string' && /^[A-Za-z0-9_-]{12,80}$/.test(body.request_id) ? body.request_id : randomToken(18);
+    const idempotencyKey = `remote-control:${requestId}`;
+    const existing = await first(db, 'SELECT execution_id,status,detail,created_at,expires_at FROM display_os_automation_runs WHERE terminal_id=? AND idempotency_key=?', targetTerminalId, idempotencyKey);
+    if (existing) return json({ ...existing, target_terminal_id:targetTerminalId, replayed:true }, 200, '该控制任务已存在，返回原任务状态。', { 'Cache-Control':'no-store' });
+    const executionId = `auto_${randomToken(18)}`;
+    const now = timestamp();
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    await run(db, `INSERT INTO display_os_automation_runs(execution_id,terminal_id,rule_id,rule_revision,idempotency_key,scene_id,status,detail,actions_json,trigger_type,priority,created_at,expires_at,received_at,finished_at)
+      VALUES(?,?,?,?,?,?,'pending','等待 Display OS 终端执行并回执。',?,'remote-control',9,?,?, '', '')`,
+      executionId, targetTerminalId, 'remote-control', 1, idempotencyKey, '', JSON.stringify([action]), now, expiresAt);
+    await logAction(db, 'display-os.remote-control.request', executionId, { terminal_id:targetTerminalId, category, operation, app_id:appId });
+    return json({ execution_id:executionId, target_terminal_id:targetTerminalId, terminal_name:terminal.terminal_name || '教室大屏', status:'pending', created_at:now, expires_at:expiresAt }, 202, '远程控制已发送；等待终端执行回执。', { 'Cache-Control':'no-store' });
+  }
+
+  if (path === '/api/admin/display-os/screen-frame' && method === 'GET') {
+    const targetTerminalId = await getDisplayTargetId();
+    if (!targetTerminalId) error(409, '请先选择目标终端。');
+    const system = await readDisplayOSSystem(db,targetTerminalId);
+    const frame = await first(db,'SELECT object_key,width,height,byte_count,captured_at FROM display_os_screen_frames WHERE terminal_id=?',targetTerminalId);
+    const terminal = await first(db,'SELECT last_seen FROM display_terminals WHERE terminal_kind=\'screen\' AND terminal_id=?',targetTerminalId);
+    const ageSeconds = frame ? Math.max(0,(Date.now()-Date.parse(frame.captured_at))/1000) : null;
+    const metadata = { available:Boolean(frame), target_terminal_id:targetTerminalId, active_system:system.active_system,
+      online:Boolean(terminal?.last_seen&&Date.now()-Date.parse(terminal.last_seen)<=30_000),
+      width:Number(frame?.width||0),height:Number(frame?.height||0),byte_count:Number(frame?.byte_count||0),
+      captured_at:frame?.captured_at||null,age_seconds:Number.isFinite(ageSeconds)?ageSeconds:null };
+    if (new URL(request.url).searchParams.get('metadata') === '1') return json(metadata,200,'终端画面状态已读取。',{'Cache-Control':'no-store'});
+    if (!frame) error(404,'目标终端尚未上传真实画面；请在大屏本地允许屏幕预览。',metadata);
+    if (system.active_system!=='display-os') error(409,'目标终端当前未运行 Display OS。',metadata);
+    if (!env.BUCKET) error(503,'对象存储未配置，无法读取终端画面。');
+    const object = await env.BUCKET.get(frame.object_key);
+    if (!object) error(502,'画面记录存在，但对应图片对象暂时不可用。',metadata);
+    return new Response(object.body,{status:200,headers:responseHeaders({
+      'Content-Type':'image/jpeg','Content-Length':String(object.size||frame.byte_count),
+      'Cache-Control':'private, no-store, max-age=0','X-Frame-Captured-At':frame.captured_at,
+      'X-Frame-Width':String(frame.width),'X-Frame-Height':String(frame.height)
+    })});
   }
 
   const snapshotRoute = path.match(/^\/api\/admin\/display-os\/snapshots(?:\/([A-Za-z0-9_-]{8,80}))?(?:\/(apply|diff))?$/);

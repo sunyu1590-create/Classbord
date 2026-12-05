@@ -1,4 +1,4 @@
-import { DisplayWindowManager } from './window-manager.js';
+import { DisplayWindowManager, orderedWorkspaceApps } from './window-manager.js';
 import { DISPLAY_MOTION_EFFECTS, DISPLAY_MOTION_PROFILES, DisplayMotionController } from './motion-engine.js';
 import { ACTIVITY_CATEGORIES, ActivityCenter } from './activity-center.js';
 import { DisplaySceneManager } from './scene-manager.js';
@@ -100,7 +100,13 @@ let clockEditorTab = 'style';
 let clockEditorOpen = false;
 let pairCode = '';
 let dockTemporarilyVisible = false;
+let dockAutoHideRevealed = false;
 let topbarTemporarilyVisible = false;
+let screenCaptureStream = null;
+let screenCaptureVideo = null;
+let screenCaptureTimer = 0;
+let screenCaptureBusy = false;
+let windowStateHeartbeatTimer = 0;
 let courseView = (() => { try { return localStorage.getItem(`classnote.display-os.course-view.${terminalId}`) || 'week'; } catch { return 'week'; } })();
 let secondaryWindowNode = null;
 let splitDividerNode = null;
@@ -305,6 +311,46 @@ async function executeAutomationAction(action){
     if(activeApp!==action.appId)throw new Error(`应用 ${appTitle(action.appId)} 没有成功打开。`);
     return `已打开${appTitle(action.appId)}`;
   }
+  if(action.type==='window-control'){
+    if(embeddedApp)throw new Error('副窗口不能管理主终端的窗口布局。');
+    if(action.operation==='open-secondary')windowManager.openSecondary(action.appId);
+    else if(action.operation==='close-secondary')windowManager.closeSecondary();
+    else if(action.operation==='minimize')windowManager.minimizeSecondary();
+    else if(action.operation==='restore')windowManager.restoreSecondary();
+    else if(action.operation==='focus')windowManager.focus('secondary');
+    else if(action.operation==='layout')windowManager.setLayout(action.layout);
+    else throw new Error('窗口操作无效。');
+    return action.operation==='open-secondary'?`已打开副窗口：${appTitle(action.appId)}`:`窗口已${({ 'close-secondary':'关闭','minimize':'最小化','restore':'恢复','focus':'置前','layout':'调整布局' })[action.operation]||'更新'}`;
+  }
+  if(action.type==='app-control'){
+    if(activeApp!==action.appId)throw new Error('目标应用已不在主工作区前台，操作已取消。');
+    const operation=action.operation;
+    if(action.appId==='knowledge'&&['previous','next'].includes(operation)){
+      const before=selectedEntryId;stepKnowledgeEntry(operation==='next'?1:-1);
+      if(selectedEntryId===before)throw new Error('没有可翻阅的其他知识点。');
+      return operation==='next'?'已翻到下一条知识点':'已翻到上一条知识点';
+    }
+    if(action.appId==='timer'&&['start','pause','resume','reset','end'].includes(operation)){
+      const settings=currentState?.settings||{};
+      await api('/api/display/local-control',{method:'POST',body:{action:'timer',timer_action:operation,timer_type:settings.timer_type||'countdown',display_mode:settings.timer_display_mode||'fullscreen',duration_seconds:Number(settings.countdown_duration_seconds)||2700,title:settings.timer_title||'课堂计时'}});
+      await refreshState({quiet:true});
+      return `计时${({start:'已开始',pause:'已暂停',resume:'已继续',reset:'已重置',end:'已结束'})[operation]}`;
+    }
+    if(action.appId==='media'&&['previous','next','play','pause'].includes(operation)){
+      const queue=currentState?.media_queue||[];
+      if(!queue.length)throw new Error('当前媒体播放队列为空。');
+      if(operation==='previous'||operation==='next'){
+        selectedMediaIndex=(selectedMediaIndex+(operation==='next'?1:-1)+queue.length)%queue.length;
+        mediaPlayback={mediaId:'',error:'',endedAt:0,lastUpdateAt:0};renderMedia();
+      }else{
+        const video=$('video[data-dos-media]',primarySurface);
+        if(!video)throw new Error('当前媒体不支持播放控制。');
+        if(operation==='play')await video.play();else video.pause();
+      }
+      return `媒体已${({previous:'切换到上一项',next:'切换到下一项',play:'继续播放',pause:'暂停'})[operation]}`;
+    }
+    throw new Error('此应用不支持该远程操作。');
+  }
   if(action.type==="notification"){
     activityCenter.push({category:"automation",title:action.title||"课堂提醒",detail:action.message||"",priority:action.level==="important"?"important":"normal",dedupeKey:`automation-note:${action.title}:${action.message}`});
     if(!focusPreferences.doNotDisturb)setStatus(`${action.title||"课堂提醒"}：${action.message||""}`,"info",6000);
@@ -487,7 +533,10 @@ function applyConfig() {
   $('#dos-class-name').hidden = settings.show_class === false || !currentState?.class_info?.name;
   $('#dos-topbar-time').hidden = settings.show_clock === false;
   document.body.dataset.topbar = settings.topbar_style || 'minimal';
-  appliedConfigRevision = Number(currentState?.display_os?.revision || 0);
+  const nextRevision = Number(currentState?.display_os?.revision || 0);
+  const configChanged = nextRevision !== appliedConfigRevision;
+  appliedConfigRevision = nextRevision;
+  if(configChanged&&activeApp==='home'&&!preview&&!embeddedApp)renderHome();
   renderDock();
   renderSystemChrome();
 }
@@ -540,6 +589,9 @@ function renderLiveActivities(){
   }
   liveActivityRoot.innerHTML=`<button class="dos-live-activity-pill" data-action="live-activity-toggle" aria-haspopup="dialog" aria-expanded="${liveActivityOpen}"><span class="dos-live-indicator" aria-hidden="true"></span><span class="dos-live-activity-summary">${escapeHtml(label)}</span>${primary.progress==null?'':`<span class="dos-live-progress dos-live-progress--pill"><i style="--live-progress:${Math.round(primary.progress*100)}%"></i></span>`}${icon('chevron-down')}</button>${liveActivityOpen?renderLiveActivityPanel(activities):''}`;
 }
+function orderedDisplayApps(ids){
+  return orderedWorkspaceApps(apps,ids);
+}
 function tile(item) { return `<button class="dos-app-tile" data-open-app="${item.id}"><span class="dos-app-icon">${icon(item.icon)}</span><span>${escapeHtml(item.name)}</span></button>`; }
 function makeHeader(title, subtitle = '') { return `<header class="dos-app-heading"><div><h1>${escapeHtml(title)}</h1>${subtitle ? `<p>${escapeHtml(subtitle)}</p>` : ''}</div>${preview ? '<span class="dos-readonly-tag">只读预览</span>' : ''}</header>`; }
 function finishPrimaryRender() {
@@ -549,7 +601,7 @@ function finishPrimaryRender() {
   return primary;
 }
 function renderHome() {
-  primarySurface.innerHTML = `<section class="dos-home"><div class="dos-app-grid">${apps.filter(item => !['home','settings','scenes','diagnostics'].includes(item.id)).map(tile).join('')}<button class="dos-app-tile dos-launcher-tile" data-action="launcher"><span class="dos-app-icon">${icon('layout-grid')}</span><span>多任务</span></button></div></section>`;
+  primarySurface.innerHTML = `<section class="dos-home"><div class="dos-app-grid">${orderedDisplayApps(config().desktop_app_ids).map(tile).join('')}<button class="dos-app-tile dos-launcher-tile" data-action="launcher"><span class="dos-app-icon">${icon('layout-grid')}</span><span>多任务</span></button></div></section>`;
   finishPrimaryRender();
 }
 function currentReadingLayout() {
@@ -1559,6 +1611,55 @@ function diagnosticSnapshot(){
     recentErrors:activityCenter.list().filter(item=>['system','network'].includes(item.category)).slice(0,8).map(item=>({category:item.category,title:item.title,detail:item.detail,createdAt:item.createdAt}))
   };
 }
+async function makeScreenFrameBlob(){
+  if(!screenCaptureVideo||screenCaptureVideo.readyState<2)throw new Error('屏幕画面尚未准备好。');
+  let scale=Math.min(1,1280/screenCaptureVideo.videoWidth,720/screenCaptureVideo.videoHeight);
+  for(let attempt=0;attempt<4;attempt++){
+    const width=Math.max(1,Math.round(screenCaptureVideo.videoWidth*scale)),height=Math.max(1,Math.round(screenCaptureVideo.videoHeight*scale));
+    const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
+    canvas.getContext('2d',{alpha:false}).drawImage(screenCaptureVideo,0,0,width,height);
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',Math.max(.45,.68-attempt*.08)));
+    if(blob&&blob.size<=400_000)return {blob,width,height};
+    scale*=.78;
+  }
+  throw new Error('画面压缩后仍超过服务器限制。');
+}
+async function uploadScreenFrame(){
+  if(!screenCaptureStream||screenCaptureBusy||document.hidden)return;
+  screenCaptureBusy=true;
+  try{
+    const frame=await makeScreenFrameBlob();
+    const response=await fetch('/api/display/screen-frame',{method:'POST',headers:requestHeaders({'Content-Type':'image/jpeg','X-ClassNote-Frame-Width':String(frame.width),'X-ClassNote-Frame-Height':String(frame.height)}),body:frame.blob,credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(9000)});
+    const result=await response.json().catch(()=>null);
+    if(!response.ok||result?.success===false)throw new Error(result?.message||`上传失败 (${response.status})`);
+  }catch(error){if(screenCaptureStream&&Date.now()-lastScreenCaptureErrorAt>12000){lastScreenCaptureErrorAt=Date.now();setStatus(`实时画面上传暂停：${error.message}`,'error',4500);}}
+  finally{screenCaptureBusy=false;}
+}
+let lastScreenCaptureErrorAt=0;
+async function startScreenCapture(){
+  if(preview||embeddedApp||safeMode)throw new Error('只允许在正式 Display OS 主终端开启画面预览。');
+  if(globalThis.isSecureContext!==true)throw new Error('浏览器仅允许在 HTTPS 安全页面共享真实屏幕；请先为大屏站点配置有效证书。');
+  if(!navigator.mediaDevices?.getDisplayMedia)throw new Error('当前浏览器不支持屏幕共享，请在新版 Chromium 浏览器的大屏终端上操作。');
+  if(screenCaptureStream)return;
+  const stream=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:{ideal:4,max:6}},audio:false});
+  const video=document.createElement('video');video.muted=true;video.playsInline=true;video.srcObject=stream;video.style.cssText='position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;left:-10px;top:-10px';
+  document.body.append(video);screenCaptureStream=stream;screenCaptureVideo=video;
+  try{await video.play();}catch(error){stopScreenCapture();throw new Error(`无法读取共享画面：${error.message}`);}
+  for(const track of stream.getVideoTracks())track.addEventListener('ended',()=>stopScreenCapture(),{once:true});
+  await sendHeartbeat();await uploadScreenFrame();
+  screenCaptureTimer=window.setInterval(()=>void uploadScreenFrame(),2500);
+  setStatus('已授权屏幕预览；管理员可查看真实终端画面。','info',4000);
+  renderDiagnostics();
+}
+function stopScreenCapture(){
+  window.clearInterval(screenCaptureTimer);screenCaptureTimer=0;
+  const stream=screenCaptureStream;screenCaptureStream=null;
+  stream?.getTracks().forEach(track=>{try{track.stop();}catch{}});
+  if(screenCaptureVideo){screenCaptureVideo.pause();screenCaptureVideo.srcObject=null;screenCaptureVideo.remove();screenCaptureVideo=null;}
+  if(currentState&&!preview&&!embeddedApp)void sendHeartbeat();
+  if(activeApp==='diagnostics')renderDiagnostics();
+}
+window.addEventListener('pagehide',()=>{window.clearInterval(screenCaptureTimer);screenCaptureStream?.getTracks().forEach(track=>{try{track.stop();}catch{}});});
 function serverDiagnosticRows(){
   if(diagnosticServerError)return [['服务端诊断',`不可用 · ${diagnosticServerError}`]];
   if(!diagnosticServer)return [['服务端诊断','尚未读取']];
@@ -1588,6 +1689,8 @@ function renderDiagnostics(){
   finishPrimaryRender();
   const diagnosticToolbar=$('.dos-diagnostics-toolbar');
   if(diagnosticToolbar){
+    const canCaptureScreen=globalThis.isSecureContext===true&&typeof navigator.mediaDevices?.getDisplayMedia==='function';
+    if(!preview&&!embeddedApp)diagnosticToolbar.insertAdjacentHTML('beforeend',`<button class="dos-action ${screenCaptureStream||!canCaptureScreen?'':'dos-action--primary'}" data-action="diagnostic-screen-share" ${!screenCaptureStream&&!canCaptureScreen?'disabled':''}>${screenCaptureStream?'停止分享真实画面':canCaptureScreen?'允许管理员预览真实画面':'HTTPS 后可启用真实画面预览'}</button>`);
     diagnosticToolbar.insertAdjacentHTML('beforeend',safeMode?'<button class="dos-action" data-action="diagnostic-safe-exit">退出安全模式</button>':'<button class="dos-action" data-action="diagnostic-safe-mode">重启至安全模式</button>');
     if(!preview&&!embeddedApp)diagnosticToolbar.insertAdjacentHTML('beforeend','<button class="dos-action" data-action="diagnostic-classic">返回 Classic OS</button>');
   }
@@ -1841,14 +1944,14 @@ function finishWindowPointer(event) {
 }
 document.addEventListener('pointerup',finishWindowPointer);
 document.addEventListener('pointercancel',finishWindowPointer);
-if (!embeddedApp) windowManager.subscribe(() => { applyWindowLayout(); renderDock(); });
+if (!embeddedApp) windowManager.subscribe(() => { applyWindowLayout(); renderDock();window.clearTimeout(windowStateHeartbeatTimer);if(!preview&&!safeMode)windowStateHeartbeatTimer=window.setTimeout(()=>void sendHeartbeat(),650); });
 function renderDock() {
   const active = activeApp;
   const configured = config();
-  const allDockApps=apps.filter(item => !['home','settings','scenes','diagnostics'].includes(item.id));
+  const allDockApps=orderedDisplayApps(configured.dock_app_ids);
   const compact=matchMedia('(max-width: 700px)').matches&&configured.dock_position!=='left';
   const primaryMobileApps=new Set(['knowledge','information','courses','clock','whiteboard']);
-  const visibleDockApps=compact?allDockApps.filter(item=>primaryMobileApps.has(item.id)||item.id===active):allDockApps;
+  const visibleDockApps=compact?allDockApps.filter(item=>primaryMobileApps.has(item.id)):allDockApps;
   dock.dataset.compact=String(compact);
   dock.setAttribute('aria-label',compact?'常用应用 Dock；其他应用可从顶部应用中心打开':'应用 Dock');
   dock.innerHTML = visibleDockApps.map(item => `<button class="dos-dock-button" data-open-app="${item.id}" aria-label="${escapeHtml(item.name)}" aria-current="${active===item.id?'page':'false'}" aria-haspopup="${windowManager.snapshot.secondaryApp===item.id?'true':'false'}" title="${escapeHtml(item.name)}">${icon(item.icon)}</button>`).join('');
@@ -1866,7 +1969,7 @@ function renderSystemChrome() {
   // saved topbar/Dock preferences used by the other Display OS apps.
   const dedicatedWhiteboard=activeApp==='whiteboard';
   const topbarHidden=Boolean(embeddedApp)||dedicatedWhiteboard||(configured.show_topbar===false&&!topbarTemporarilyVisible);
-  const dockHidden=Boolean(embeddedApp)||dedicatedWhiteboard||(configured.show_dock===false&&!dockTemporarilyVisible);
+  const dockHidden=Boolean(embeddedApp)||dedicatedWhiteboard||(configured.show_dock===false&&!dockTemporarilyVisible)||(configured.dock_auto_hide===true&&!dockAutoHideRevealed);
   if(topbar){topbar.inert=topbarHidden;topbar.setAttribute('aria-hidden',String(topbarHidden));topbar.dataset.hidden=String(topbarHidden);}
   dock.inert=dockHidden;
   dock.setAttribute('aria-hidden',String(dockHidden));
@@ -1884,19 +1987,19 @@ function renderSystemChrome() {
 function temporarilyRevealNavigation(which) {
   if(embeddedApp)return;
   if(which==='topbar'&&config().show_topbar===false){topbarTemporarilyVisible=true;renderSystemChrome();}
-  if(which==='dock'&&config().show_dock===false){dockTemporarilyVisible=true;renderDock();}
+  if(which==='dock'&&(config().show_dock===false||config().dock_auto_hide===true)){dockTemporarilyVisible=true;dockAutoHideRevealed=true;renderDock();}
 }
 function temporarilyHideNavigation(which) {
   if(which==='topbar'&&config().show_topbar===false){topbarTemporarilyVisible=false;renderSystemChrome();}
-  if(which==='dock'&&config().show_dock===false){dockTemporarilyVisible=false;renderDock();}
+  if(which==='dock'&&(config().show_dock===false||config().dock_auto_hide===true)){dockTemporarilyVisible=false;dockAutoHideRevealed=false;renderDock();}
 }
 function revealNavigationAtEdge(event) {
   if(embeddedApp||activeApp==='whiteboard')return;
   const configured=config();
   const touch=event.type==='pointerdown'&&event.pointerType==='touch';
   const topbarEdge=configured.show_topbar===false&&!topbarTemporarilyVisible&&event.clientY<=12;
-  const dockEdge=configured.show_dock===false&&!dockTemporarilyVisible&&(
-    configured.dock_position==='left'?event.clientX<=12:event.clientY>=window.innerHeight-12
+  const dockEdge=(configured.show_dock===false||configured.dock_auto_hide===true)&&!dockAutoHideRevealed&&(
+    configured.dock_position==='left'?event.clientX<=18:event.clientY>=window.innerHeight-18
   );
   if(!topbarEdge&&!dockEdge)return;
   // A 12px edge gesture is reserved only when the administrator has hidden
@@ -2032,7 +2135,8 @@ async function sendHeartbeat() {
   heartbeatBusy=true;
   try{
     const state=currentSystem();
-    await api('/api/display/heartbeat',{method:'POST',body:{terminal_id:terminalId,terminal_token:terminalToken,kind:'screen',terminal_name:'ClassNote 教室大屏 · Display OS',system_id:'display-os',system_revision:Number(state.system_revision||0),display_os_config_revision:appliedConfigRevision,display_os_runtime:{protocol_version:1,system_version:buildVersion,build_id:buildTime,app_ids:apps.map(app=>app.id),capabilities:['apps.open','apps.return-home','windows.multiwindow','windows.side-by-side','windows.stacked','windows.floating','windows.picture-in-picture','windows.focus','windows.minimize','windows.close']},mode:appMode(activeApp),entry_id:selectedEntryId,page:1,resolution:`${screen.width}x${screen.height}`,user_agent:navigator.userAgent.slice(0,512),uptime_seconds:Math.floor((Date.now()-startedAt)/1000),received_config_revision:Number(currentState.config_revision||0),applied_config_revision:Number(currentState.config_revision||0),received_control_revision:Number(currentState.control?.revision||0),applied_control_revision:Number(currentState.control?.revision||0),interaction_state:{active_tool:activeApp==='whiteboard'?'whiteboard':'display',active_app:activeApp,whiteboard_active:activeApp==='whiteboard',whiteboard_local_active:activeApp==='whiteboard'&&!boardRemoteControlled,fullscreen:Boolean(document.fullscreenElement),last_activity_at:new Date(lastInteractionAt).toISOString(),idle_seconds:Math.min(86400,Math.max(0,Math.floor((Date.now()-lastInteractionAt)/1000))),teaching_locked:document.body.dataset.teachingLocked==='true',do_not_disturb:focusPreferences.doNotDisturb===true,focus_mode:focusMode===true,manual_scene_at:announcementManualAt?new Date(announcementManualAt).toISOString():'',local_controls_enabled:true}}});
+    const canCaptureScreen=globalThis.isSecureContext===true&&typeof navigator.mediaDevices?.getDisplayMedia==='function';
+    await api('/api/display/heartbeat',{method:'POST',body:{terminal_id:terminalId,terminal_token:terminalToken,kind:'screen',terminal_name:'ClassNote 教室大屏 · Display OS',system_id:'display-os',system_revision:Number(state.system_revision||0),display_os_config_revision:appliedConfigRevision,display_os_runtime:{protocol_version:1,system_version:buildVersion,build_id:buildTime,app_ids:apps.map(app=>app.id),capabilities:['apps.open','apps.return-home','windows.multiwindow','windows.side-by-side','windows.stacked','windows.floating','windows.picture-in-picture','windows.focus','windows.minimize','windows.close','apps.knowledge.navigate','apps.timer.control','apps.media.control','desktop.config','desktop.dock.order','desktop.dock.auto-hide',...(canCaptureScreen?['screen.capture']:[])]},mode:appMode(activeApp),entry_id:selectedEntryId,page:1,resolution:`${screen.width}x${screen.height}`,user_agent:navigator.userAgent.slice(0,512),uptime_seconds:Math.floor((Date.now()-startedAt)/1000),received_config_revision:Number(currentState.config_revision||0),applied_config_revision:Number(currentState.config_revision||0),received_control_revision:Number(currentState.control?.revision||0),applied_control_revision:Number(currentState.control?.revision||0),interaction_state:{active_tool:activeApp==='whiteboard'?'whiteboard':'display',active_app:activeApp,display_os_window_state:windowManager.snapshot,screen_capture_active:Boolean(screenCaptureStream),timer_status:currentState.settings?.timer_status||currentState.settings?.countdown_status||'idle',whiteboard_active:activeApp==='whiteboard',whiteboard_local_active:activeApp==='whiteboard'&&!boardRemoteControlled,fullscreen:Boolean(document.fullscreenElement),last_activity_at:new Date(lastInteractionAt).toISOString(),idle_seconds:Math.min(86400,Math.max(0,Math.floor((Date.now()-lastInteractionAt)/1000))),teaching_locked:document.body.dataset.teachingLocked==='true',do_not_disturb:focusPreferences.doNotDisturb===true,focus_mode:focusMode===true,manual_scene_at:announcementManualAt?new Date(announcementManualAt).toISOString():'',local_controls_enabled:true}}});
   }catch(error){if(navigator.onLine)setStatus(`终端同步中断：${error.message}`,'error');}
   finally{heartbeatBusy=false;}
 }
@@ -2228,6 +2332,8 @@ workspace.addEventListener('input',event=>{
 });
 workspace.addEventListener('scroll',persistKnowledgePosition,true);
 $('#dos-dock').addEventListener('click',event=>{if(event.target.closest('[data-action="dock-temporary-hide"]')){temporarilyHideNavigation('dock');return;}const button=event.target.closest('[data-open-app]');if(button)void openApp(button.dataset.openApp);});
+$('#dos-dock').addEventListener('pointerenter',()=>{if(config().dock_auto_hide===true&&!dockAutoHideRevealed){dockAutoHideRevealed=true;renderSystemChrome();}});
+$('#dos-dock').addEventListener('pointerleave',()=>{if(config().dock_auto_hide===true)window.setTimeout(()=>{if(!dock.matches(':hover')){dockAutoHideRevealed=false;renderSystemChrome();}},180);});
 window.addEventListener('pointermove',revealNavigationAtEdge,{passive:true});
 window.addEventListener('pointerdown',revealNavigationAtEdge,{capture:true});
 $('.dos-topbar').addEventListener('click',event=>{const open=event.target.closest('[data-open-app]');if(open){void openApp(open.dataset.openApp);return;}if(event.target.closest('[data-action="notifications"]'))openNotificationCenter();else if(event.target.closest('[data-action="focus-open"]'))renderFocusCenter();else if(event.target.closest('[data-action="home"]'))void closeToHome();else if(event.target.closest('[data-action="launcher"]'))openWindowManager();else if(event.target.closest('[data-action="topbar-toggle"]'))temporarilyHideNavigation('topbar');else if(event.target.closest('[data-action="fullscreen"]')){if(document.fullscreenElement)void document.exitFullscreen?.();else void document.documentElement.requestFullscreen?.().catch(()=>setStatus('浏览器未允许全屏；请在终端本地确认。','error',4000));}});
@@ -2261,6 +2367,11 @@ workspace.addEventListener('click',event=>{
   const action=event.target.closest('[data-action]')?.dataset.action;
   if(action==='diagnostic-check'){void runDiagnostics();return;}
   if(action==='diagnostic-export'){exportDiagnosticReport();return;}
+  if(action==='diagnostic-screen-share'){
+    if(screenCaptureStream)stopScreenCapture();
+    else void startScreenCapture().catch(error=>setStatus(`无法启动真实画面预览：${error.message}`,'error',6000));
+    return;
+  }
   if(action==='diagnostic-safe-mode'){const next=new URL(location.href);next.searchParams.set('safe','1');location.replace(next);return;}
   if(action==='diagnostic-safe-exit'){const next=new URL(location.href);next.searchParams.delete('safe');location.replace(next);return;}
   if(action==='diagnostic-classic'){openClassicRecoveryDialog();return;}

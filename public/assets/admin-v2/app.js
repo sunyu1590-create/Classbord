@@ -20,6 +20,9 @@ let whiteboardPendingInsertion = null;
 const whiteboardImageCache = new Map();
 let appStarted = false;
 let displayPreviewResizeObserver = null;
+let displayPreviewPollTimer = 0;
+let displayPreviewObjectUrl = '';
+let displayPreviewFetchBusy = false;
 let clockPreviewTimer = 0;
 let clockMotionDemoTimer = 0;
 let clockMotionDemoTimeout = 0;
@@ -119,6 +122,48 @@ function mountDisplayPreviewFrame(route) {
   displayPreviewResizeObserver.observe(wrapper);
   if (frame.contentWindow) frame.addEventListener('load', fit, { once: true });
   requestAnimationFrame(fit);
+}
+
+async function fetchDisplayScreenFrame(){
+  const image=$('[data-live-frame-image]'),status=$('[data-display-frame-status]');
+  if(!image||displayPreviewFetchBusy||document.hidden||!state.targetId)return;
+  displayPreviewFetchBusy=true;
+  try{
+    const response=await fetch('/api/admin/display-os/screen-frame',{credentials:'same-origin',cache:'no-store',headers:{Accept:'image/jpeg','X-ClassNote-Target-Terminal':state.targetId},signal:AbortSignal.timeout(9000)});
+    if(!response.ok){
+      const envelope=await response.json().catch(()=>null);
+      if(status)status.textContent=envelope?.message||`真实画面暂不可用（HTTP ${response.status}）`;
+      image.hidden=true;
+      image.parentElement?.setAttribute('data-empty','true');
+      return;
+    }
+    const blob=await response.blob();
+    const nextUrl=URL.createObjectURL(blob);
+    const previous=displayPreviewObjectUrl;displayPreviewObjectUrl=nextUrl;
+    image.onload=()=>{if(previous)URL.revokeObjectURL(previous);};
+    image.src=nextUrl;image.hidden=false;
+    const capturedAt=response.headers.get('X-Frame-Captured-At')||'';
+    const age=capturedAt?Math.max(0,Math.floor((Date.now()-Date.parse(capturedAt))/1000)):null;
+    const dimensions=`${response.headers.get('X-Frame-Width')||'?'}×${response.headers.get('X-Frame-Height')||'?'}`;
+    if(status)status.textContent=`真实终端画面 · ${dimensions} · ${age===null?'时间未知':age<=6?'实时更新':`${age} 秒前`}`;
+    image.parentElement?.setAttribute('data-empty','false');
+  }catch(error){if(status)status.textContent=`读取终端画面失败：${error.message}`;image.hidden=true;image.parentElement?.setAttribute('data-empty','true');}
+  finally{displayPreviewFetchBusy=false;}
+}
+
+function mountDisplayScreenPreview(route){
+  window.clearInterval(displayPreviewPollTimer);displayPreviewPollTimer=0;
+  if(route!=='display'){
+    if(displayPreviewObjectUrl){URL.revokeObjectURL(displayPreviewObjectUrl);displayPreviewObjectUrl='';}
+    return;
+  }
+  const mode=state.data.get('display-preview-mode')||'config';
+  if(mode==='config'){
+    if(displayPreviewObjectUrl){URL.revokeObjectURL(displayPreviewObjectUrl);displayPreviewObjectUrl='';}
+    return;
+  }
+  void fetchDisplayScreenFrame();
+  if(mode==='live')displayPreviewPollTimer=window.setInterval(()=>void fetchDisplayScreenFrame(),3000);
 }
 
 function hexLuminance(value) {
@@ -234,6 +279,7 @@ async function renderCurrent({ preserveScroll = false } = {}) {
     enhanceControls(root);
     renderTopbar(route);
     mountDisplayPreviewFrame(route);
+    mountDisplayScreenPreview(route);
     mountClockPreview(route);
     if (activeId) {
       const replacement = document.getElementById(activeId);
@@ -684,7 +730,7 @@ function bindGlobalEvents() {
       event.preventDefault();
       if(!form.reportValidity())return;
       const data=new FormData(form),current=state.data.get('display-os-config')||{};
-      const settings={theme:data.get('theme'),topbar_style:data.get('topbar_style'),dock_position:data.get('dock_position'),startup_app:data.get('startup_app'),title_size:Number(data.get('title_size')),body_size:Number(data.get('body_size')),show_clock:data.has('show_clock'),show_class:data.has('show_class'),show_topbar:data.has('show_topbar'),show_dock:data.has('show_dock')};
+      const settings={theme:data.get('theme'),topbar_style:data.get('topbar_style'),dock_position:data.get('dock_position'),startup_app:data.get('startup_app'),title_size:Number(data.get('title_size')),body_size:Number(data.get('body_size')),show_clock:data.has('show_clock'),show_class:data.has('show_class'),show_topbar:data.has('show_topbar'),show_dock:data.has('show_dock'),dock_auto_hide:data.has('dock_auto_hide'),desktop_app_ids:data.getAll('desktop_app_ids'),dock_app_ids:data.getAll('dock_app_ids')};
       void api('/api/admin/display-os/config',{method:'PUT',body:{settings,base_revision:Number(current.revision||0)}}).then(result=>{state.data.set('display-os-config',result);toast(result.scope==='terminal'?'Display OS 设置已保存；等待该终端应用。':'Display OS 班级默认设置已保存。');return renderCurrent({preserveScroll:true});}).catch(error=>toast(error.message,'error',5000));
       return;
     }
@@ -1106,7 +1152,7 @@ async function monitorDisplayOSAppExecution(executionId, terminalId, classId, ap
       const execution=result.execution;
       if(!execution)break;
       if(['applied','failed','expired','cancelled'].includes(execution.status)){
-        if(execution.status==='applied')toast(`${appName}已由终端打开。`);
+        if(execution.status==='applied')toast(`终端已确认${appName}操作。`);
         else toast(`${appName}操作${displayOSRunStatusLabel(execution.status)}${execution.detail?`：${execution.detail}`:''}`,'error',5000);
         if(state.route==='display')await renderCurrent({preserveScroll:true});
         return;
@@ -1126,6 +1172,15 @@ async function handleAction(action, target) {
   const id=target?.dataset.id||'';
   if (routes[action]) { navigate(action); return; }
   switch(action) {
+    case 'display-os-order-move': {
+      const row=target?.closest('[data-order-row]'),list=row?.parentElement,direction=target.dataset.direction;
+      const sibling=direction==='up'?row?.previousElementSibling:row?.nextElementSibling;
+      if(row&&sibling?.matches('[data-order-row]')){
+        if(direction==='up')list.insertBefore(row,sibling);else list.insertBefore(sibling,row);
+        list.querySelectorAll('[data-order-row]').forEach((item,index)=>item.querySelectorAll('[data-direction]').forEach(button=>button.disabled=button.dataset.direction==='up'?index===0:index===list.children.length-1));
+      }
+      break;
+    }
     case 'back': back(); break;
     case 'go-knowledge': navigate('knowledge',{view:'published'}); break;
     case 'go-display': navigate('display'); break;
@@ -1298,6 +1353,22 @@ async function handleAction(action, target) {
       }catch(error){toast(error.message,'error',5000);if(appButton)appButton.disabled=false;}
       break;
     }
+    case 'display-os-window-control':
+    case 'display-os-app-control': {
+      if(!state.targetId){toast('请先选择目标终端。','error');break;}
+      const category=action==='display-os-window-control'?'window':'app';
+      const operation=target.dataset.operation||'';
+      const appId=category==='app'?target.dataset.appId||'':operation==='open-secondary'?$('#display-os-secondary-app')?.value||'':'';
+      const payload={category,operation,request_id:crypto.randomUUID().replaceAll('-',''),...(appId?{app_id:appId}:{}),...(target.dataset.layout?{layout:target.dataset.layout}:{})};
+      const name=category==='window'?({ 'open-secondary':'打开副窗口','close-secondary':'关闭副窗口','minimize':'最小化副窗口','restore':'恢复副窗口','focus':'副窗口置前','layout':'调整窗口布局' })[operation]||'窗口控制':({knowledge:'知识展示',timer:'课堂计时',media:'媒体播放器'})[appId]||'应用';
+      const terminalId=state.targetId,classId=state.classId;
+      target.disabled=true;
+      try{
+        const result=await api('/api/admin/display-os/control',{method:'POST',body:payload});
+        if(result.execution_id){toast(`已向目标终端发送${name}，等待执行回执。`,'info',3500);void monitorDisplayOSAppExecution(result.execution_id,terminalId,classId,name);}
+      }catch(error){toast(error.message,'error',5000);target.disabled=false;}
+      break;
+    }
     case 'automation-copy': {
       try{
         const data=await api(`/api/admin/display-automation?terminal_id=${encodeURIComponent(id)}`);
@@ -1317,7 +1388,10 @@ async function handleAction(action, target) {
       }catch(error){toast(error.message,'error',5000);}
       break;
     }
-    case 'refresh-display': await renderCurrent({preserveScroll:true}); break;
+    case 'refresh-display': if(state.route==='display'&&state.data.get('display-preview-mode')!=='config')await fetchDisplayScreenFrame();else await renderCurrent({preserveScroll:true}); break;
+    case 'display-preview-source':
+      state.data.set('display-preview-mode',['config','live','last'].includes(target.dataset.source)?target.dataset.source:'config');
+      await renderCurrent({preserveScroll:true});break;
     case 'set-mode': await saveDisplayPatch({mode:target.dataset.value},'展示模式已保存；等待目标终端确认。'); break;
     case 'set-display-style': await saveDisplayPatch({display_style:target.dataset.value},'大屏视觉风格已保存；等待目标终端确认。'); break;
     case 'set-display-system': {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DisplayWindowManager } from '../public/assets/display-os/window-manager.js';
+import { DisplayWindowManager, orderedWorkspaceApps } from '../public/assets/display-os/window-manager.js';
 
 const apps = [
   { id:'home', windowable:false },
@@ -10,6 +10,12 @@ const apps = [
   { id:'whiteboard', windowable:false, exclusiveSurface:true },
   { id:'settings', windowable:false }
 ];
+
+test('desktop and Dock app lists preserve configured visibility and order', () => {
+  assert.deepEqual(orderedWorkspaceApps(apps, ['clock','knowledge','clock','not-installed']).map(app=>app.id), ['clock','knowledge']);
+  assert.deepEqual(orderedWorkspaceApps(apps, []).map(app=>app.id), []);
+  assert.deepEqual(orderedWorkspaceApps(apps, undefined).map(app=>app.id), ['knowledge','clock','media','whiteboard']);
+});
 
 function harness({ width=1440, height=900, storage=new Map() }={}) {
   const adapter = {

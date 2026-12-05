@@ -1094,13 +1094,16 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(result.result.data.settings.show_dock, true, 'fresh Display OS configuration shows the Dock');
     assert.equal(result.result.data.settings.dock_auto_hide, false, 'legacy auto-hide is disabled by default');
     assert.equal(result.result.data.settings.reading_layout, 'editorial', 'fresh Display OS configuration uses the balanced reader layout');
-    const classDisplayOsDefault = { ...result.result.data.settings, theme: 'dark', title_size: 70, show_topbar:false, show_dock:false };
+    const classDisplayOsDefault = { ...result.result.data.settings, theme: 'dark', title_size: 70, show_topbar:false, show_dock:false, dock_auto_hide:true, desktop_app_ids:['media','knowledge'], dock_app_ids:['timer','clock'] };
     selectedDisplayTerminalId = '';
     result = await call('/api/admin/display-os/config', { method:'PUT', body:{ settings:classDisplayOsDefault, base_revision:0 }, cookie, csrf });
     assert.equal(result.response.status, 200, result.text);
     assert.equal(result.result.data.scope, 'default');
     assert.equal(result.result.data.settings.show_topbar, false);
     assert.equal(result.result.data.settings.show_dock, false);
+    assert.equal(result.result.data.settings.dock_auto_hide,true);
+    assert.deepEqual(result.result.data.settings.desktop_app_ids,['media','knowledge']);
+    assert.deepEqual(result.result.data.settings.dock_app_ids,['timer','clock']);
     selectedDisplayTerminalId = terminalId;
     result = await call('/api/admin/display-os/config', { cookie });
     assert.equal(result.result.data.scope, 'default', 'terminal without an override reads the class default');
@@ -1142,14 +1145,17 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.match(failedInitHeartbeat.result.data.system_error, /测试初始化失败/);
     const recoveredDisplayOs = await call('/api/admin/display-os/system', { method:'PUT', body:{ system_id:'display-os', base_revision:failedInitHeartbeat.result.data.system_revision }, cookie, csrf });
     assert.equal(recoveredDisplayOs.response.status, 202, recoveredDisplayOs.text);
-    const runningDisplayOs = await call('/api/display/heartbeat', { method:'POST', body:{ terminal_id:terminalId, terminal_token:terminalToken, terminal_name:'课堂大屏', system_id:'display-os', system_revision:recoveredDisplayOs.result.data.system_revision, display_os_config_revision:2, display_os_runtime:{protocol_version:1,system_version:'2.5.0',build_id:'test-build',app_ids:['home','knowledge','information','courses','clock','whiteboard','media','timer','announcements','scenes','diagnostics','settings'],capabilities:['apps.open','apps.return-home','windows.multiwindow','unexpected.capability']}, mode:'standard', page:1, kind:'screen', interaction_state:{active_app:'home'} } });
+    const displayOsCapabilities=['apps.open','apps.return-home','windows.multiwindow','windows.side-by-side','windows.stacked','windows.floating','windows.picture-in-picture','windows.focus','windows.minimize','windows.close','apps.knowledge.navigate','apps.timer.control','apps.media.control','desktop.config','desktop.dock.order','desktop.dock.auto-hide','screen.capture'];
+    const runningDisplayOs = await call('/api/display/heartbeat', { method:'POST', body:{ terminal_id:terminalId, terminal_token:terminalToken, terminal_name:'课堂大屏', system_id:'display-os', system_revision:recoveredDisplayOs.result.data.system_revision, display_os_config_revision:2, display_os_runtime:{protocol_version:1,system_version:'2.5.0',build_id:'test-build',app_ids:['home','knowledge','information','courses','clock','whiteboard','media','timer','announcements','scenes','diagnostics','settings'],capabilities:[...displayOsCapabilities,'unexpected.capability']}, mode:'standard', page:1, kind:'screen', interaction_state:{active_app:'home',display_os_window_state:{mainApp:'home',secondaryApp:null,layout:'single',ratio:.5,focusedWindow:'main',secondaryMinimized:false,recentApps:['home']}} } });
     assert.equal(runningDisplayOs.result.data.active_system, 'display-os');
     const automationHeaders={'X-ClassNote-Terminal':terminalId,'X-ClassNote-Terminal-Token':terminalToken};
+    const advancedRuntime={protocol_version:1,system_version:'2.5.0',build_id:'test-build',app_ids:['home','knowledge','information','courses','clock','whiteboard','media','timer','announcements','scenes','diagnostics','settings'],capabilities:displayOsCapabilities};
     let appCatalog=await call('/api/admin/display-os/apps',{cookie});
     assert.equal(appCatalog.response.status,200,appCatalog.text);
     assert.equal(appCatalog.result.data.runtime.protocol_version,1);
     assert.equal(appCatalog.result.data.runtime.system_version,'2.5.0');
-    assert.deepEqual(appCatalog.result.data.runtime.capabilities,['apps.open','apps.return-home','windows.multiwindow'],'unknown capability claims are discarded while supported capabilities are retained');
+    assert.deepEqual(appCatalog.result.data.runtime.capabilities,displayOsCapabilities,'unknown capability claims are discarded while supported capabilities are retained');
+    assert.equal(appCatalog.result.data.window_state.main_app,'home');
     assert.equal(appCatalog.result.data.apps.find(app=>app.id==='knowledge').remotely_openable,true);
     const openDisplayApp=await call('/api/admin/display-os/apps',{method:'POST',body:{app_id:'knowledge',request_id:'request_1234567890'},cookie,csrf});
     assert.equal(openDisplayApp.response.status,202,openDisplayApp.text);
@@ -1162,6 +1168,38 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(appAck.response.status,200,appAck.text);
     appCatalog=await call(`/api/admin/display-os/apps?execution_id=${encodeURIComponent(openDisplayApp.result.data.execution_id)}`,{cookie});
     assert.equal(appCatalog.result.data.execution.status,'applied','the app action is complete only after terminal acknowledgement');
+    const windowOpen=await call('/api/admin/display-os/control',{method:'POST',body:{category:'window',operation:'open-secondary',app_id:'timer',request_id:'window_request_001'},cookie,csrf});
+    assert.equal(windowOpen.response.status,202,windowOpen.text);
+    const windowDeliveryState=await call('/api/display/state',{extraHeaders:automationHeaders});
+    const windowDelivery=windowDeliveryState.result.data.display_os_automation.deliveries.find(item=>item.executionId===windowOpen.result.data.execution_id);
+    assert.deepEqual(windowDelivery.actions[0],{type:'window-control',operation:'open-secondary',appId:'timer'});
+    const windowAck=await call('/api/display/automation/ack',{method:'POST',body:{execution_id:windowOpen.result.data.execution_id,status:'applied',detail:'副窗口已打开',results:[{type:'window-control',ok:true,detail:'副窗口已打开'}]},extraHeaders:automationHeaders});
+    assert.equal(windowAck.response.status,200,windowAck.text);
+    const windowStateHeartbeat=await call('/api/display/heartbeat',{method:'POST',body:{terminal_id:terminalId,terminal_token:terminalToken,terminal_name:'课堂大屏',system_id:'display-os',system_revision:recoveredDisplayOs.result.data.system_revision,display_os_runtime:advancedRuntime,kind:'screen',interaction_state:{active_app:'home',display_os_window_state:{mainApp:'home',secondaryApp:'timer',layout:'side-by-side',ratio:.55,focusedWindow:'secondary',secondaryMinimized:false,recentApps:['timer','home']}}}});
+    assert.equal(windowStateHeartbeat.response.status,200,windowStateHeartbeat.text);
+    appCatalog=await call('/api/admin/display-os/apps',{cookie});
+    assert.equal(appCatalog.result.data.window_state.secondary_app,'timer',JSON.stringify({windowStateHeartbeat:windowStateHeartbeat.result,appCatalog:appCatalog.result}));
+    assert.equal(appCatalog.result.data.window_state.focused_window,'secondary');
+    await call('/api/display/heartbeat',{method:'POST',body:{terminal_id:terminalId,terminal_token:terminalToken,terminal_name:'课堂大屏',system_id:'display-os',system_revision:recoveredDisplayOs.result.data.system_revision,display_os_runtime:advancedRuntime,kind:'screen',interaction_state:{active_app:'knowledge',display_os_window_state:{mainApp:'knowledge',secondaryApp:null,layout:'single',ratio:.5,focusedWindow:'main',secondaryMinimized:false,recentApps:['knowledge']}}}});
+    const appSpecificControl=await call('/api/admin/display-os/control',{method:'POST',body:{category:'app',operation:'next',app_id:'knowledge',request_id:'knowledge_next_001'},cookie,csrf});
+    assert.equal(appSpecificControl.response.status,202,appSpecificControl.text);
+    const appSpecificDeliveryState=await call('/api/display/state',{extraHeaders:automationHeaders});
+    const appSpecificDelivery=appSpecificDeliveryState.result.data.display_os_automation.deliveries.find(item=>item.executionId===appSpecificControl.result.data.execution_id);
+    assert.deepEqual(appSpecificDelivery.actions[0],{type:'app-control',appId:'knowledge',operation:'next'});
+    assert.equal((await call('/api/display/automation/ack',{method:'POST',body:{execution_id:appSpecificControl.result.data.execution_id,status:'applied',detail:'已翻到下一条知识点',results:[{type:'app-control',ok:true,detail:'已翻到下一条知识点'}]},extraHeaders:automationHeaders})).response.status,200);
+    const screenshotHeartbeat=await call('/api/display/heartbeat',{method:'POST',body:{terminal_id:terminalId,terminal_token:terminalToken,terminal_name:'课堂大屏',system_id:'display-os',system_revision:recoveredDisplayOs.result.data.system_revision,display_os_runtime:advancedRuntime,kind:'screen',interaction_state:{active_app:'home',screen_capture_active:true}}});
+    assert.equal(screenshotHeartbeat.response.status,200);
+    const fakeJpeg=new Uint8Array([0xff,0xd8,0xff,0xd9]);
+    const uploadedFrame=await call('/api/display/screen-frame',{method:'POST',raw:fakeJpeg,type:'image/jpeg',extraHeaders:{...automationHeaders,'X-ClassNote-Frame-Width':'320','X-ClassNote-Frame-Height':'180'}});
+    assert.equal(uploadedFrame.response.status,201,uploadedFrame.text);
+    const frameMetadata=await call('/api/admin/display-os/screen-frame?metadata=1',{cookie});
+    assert.equal(frameMetadata.response.status,200);
+    assert.equal(frameMetadata.result.data.available,true);
+    assert.equal(frameMetadata.result.data.width,320);
+    const realFrame=await call('/api/admin/display-os/screen-frame',{cookie});
+    assert.equal(realFrame.response.status,200);
+    assert.equal(realFrame.response.headers.get('Content-Type'),'image/jpeg');
+    assert.equal((await call('/api/display/screen-frame',{method:'POST',raw:fakeJpeg,type:'image/jpeg',extraHeaders:{...automationHeaders,'X-ClassNote-Frame-Width':'320','X-ClassNote-Frame-Height':'180'}})).response.status,429,'terminal screenshot rate limit protects the small server');
     assert.equal(appCatalog.result.data.apps.find(app=>app.id==='whiteboard').remotely_openable,false,'whiteboard is not advertised as remotely openable without an active controlled session');
     assert.equal((await call('/api/admin/display-os/apps',{method:'POST',body:{app_id:'whiteboard'},cookie,csrf})).response.status,409,'the Display OS app catalog cannot bypass remote whiteboard session ownership');
     const displayOsBoardSession=await call('/api/admin/whiteboard/session',{method:'POST',body:{action:'begin'},cookie,csrf});
@@ -1359,7 +1397,8 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
       active_tool: 'annotation', active_app: 'home', do_not_disturb: false, focus_mode: false, manual_scene_at: '', whiteboard_active: false, whiteboard_local_active: false, whiteboard_state: 'IDLE',
       whiteboard_remote_session_id: '', whiteboard_remote_expires_at: '', annotation_active: true, whiteboard_page: 3,
       whiteboard_pages: 5, whiteboard_sync: '已同步', timer_status: 'running', timer_type: 'countdown',
-      timer_remaining_seconds: 241, image_zoom_active: true, image_zoom_scale: 1.75,
+      timer_remaining_seconds: 241, display_os_window_state: null, screen_capture_active: false,
+      image_zoom_active: true, image_zoom_scale: 1.75,
       fullscreen: true, toolbar_visible: false, local_controls_enabled: true
     });
     assert.equal(result.result.data.sync_status, 'applied');

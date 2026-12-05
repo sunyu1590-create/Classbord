@@ -2,6 +2,15 @@ const LAYOUTS = new Set(['single', 'side-by-side', 'stacked', 'floating', 'pip',
 const MIN_RATIO = 0.3;
 const MAX_RATIO = 0.7;
 
+/** Return visible registered apps in their configured order; an explicit empty list hides every app tile. */
+export function orderedWorkspaceApps(apps, ids, excluded = ['home','settings','scenes','diagnostics']) {
+  const catalog = Array.isArray(apps) ? apps.filter(item => item && typeof item.id === 'string' && !excluded.includes(item.id)) : [];
+  const byId = new Map(catalog.map(item => [item.id, item]));
+  const defaults = catalog.map(item => item.id);
+  const order = Array.isArray(ids) ? [...new Set(ids.filter(id => byId.has(id)))] : defaults;
+  return order.map(id => byId.get(id)).filter(Boolean);
+}
+
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, Number.isFinite(Number(value)) ? Number(value) : min));
 }
