@@ -9,7 +9,7 @@ const SESSION_TTL = 14 * 24 * 60 * 60;
 const backupOperations = new Map();
 const encoder = new TextEncoder();
 const DISPLAY_OS_DEFAULT_CONFIG = Object.freeze({
-  schema_version: 1, theme: 'light', topbar_style: 'minimal', dock_position: 'bottom', dock_auto_hide: true,
+  schema_version: 1, theme: 'light', topbar_style: 'minimal', dock_position: 'bottom', show_topbar: true, show_dock: true, dock_auto_hide: false,
   show_clock: true, show_class: true, startup_app: 'home', reading_layout: 'editorial', title_size: 64, body_size: 38
 });
 const DISPLAY_OS_APPS = new Set(['home','knowledge','information','courses','clock','whiteboard','media','timer','announcements']);
@@ -1042,11 +1042,14 @@ function validateDisplayOSConfig(input, current = DISPLAY_OS_DEFAULT_CONFIG) {
     if (!choices.includes(input[key])) error(400, `Display OS 配置 ${key} 无效。`);
     next[key] = input[key];
   }
-  for (const key of ['dock_auto_hide','show_clock','show_class']) {
+  for (const key of ['show_topbar','show_dock','show_clock','show_class']) {
     if (input[key] === undefined) continue;
     if (typeof input[key] !== 'boolean') error(400, `Display OS 配置 ${key} 必须为布尔值。`);
     next[key] = input[key];
   }
+  // Legacy auto-hide was an earlier default, not proof of an administrator's
+  // explicit visibility choice. The current contract is explicit show/hide.
+  next.dock_auto_hide = false;
   for (const [key, min, max] of [['title_size',32,96],['body_size',22,64]]) {
     if (input[key] === undefined) continue;
     const value = Number(input[key]);

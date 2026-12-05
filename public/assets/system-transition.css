@@ -1,38 +1,96 @@
-/* Six distinct cross-system transition mechanisms. Each effect animates a
-   different property so switching systems is not the same fade with different
-   timing. Exit and entrance are the same mechanism in opposite directions. */
-html[data-system-transition] body{will-change:opacity,transform,filter,clip-path;transform-origin:50% 50%}
+/* Spatial Focus is reserved for switching between the two system documents.
+   The sharp loading label is a separate layer so it stays legible. */
+html[data-system-transition] body {
+  transform-origin: 50% 50%;
+  will-change: opacity, transform, filter;
+}
 
-html[data-system-transition="spatial"][data-system-transition-phase="exit"] body{animation:cn-spatial-out .62s cubic-bezier(.4,0,.2,1) both}
-html[data-system-transition="spatial"][data-system-transition-phase="enter"] body{animation:cn-spatial-in .62s cubic-bezier(.2,.8,.2,1) both}
-@keyframes cn-spatial-out{from{opacity:1;transform:scale(1)}to{opacity:0;transform:scale(1.045)}}
-@keyframes cn-spatial-in{from{opacity:0;transform:scale(.955)}to{opacity:1;transform:scale(1)}}
+html[data-system-transition="spatial-focus"][data-system-transition-phase="exit"] body {
+  animation: classnote-spatial-focus-out 720ms cubic-bezier(.22, 1, .36, 1) both;
+}
 
-html[data-system-transition="glass"][data-system-transition-phase="exit"] body{animation:cn-glass-out .55s ease-in both}
-html[data-system-transition="glass"][data-system-transition-phase="enter"] body{animation:cn-glass-in .55s ease-out both}
-@keyframes cn-glass-out{from{opacity:1;filter:blur(0)}to{opacity:0;filter:blur(22px)}}
-@keyframes cn-glass-in{from{opacity:0;filter:blur(22px)}to{opacity:1;filter:blur(0)}}
+html[data-system-transition="spatial-focus"][data-system-transition-phase="waiting"] body {
+  opacity: .92;
+  transform: scale(1.06);
+  filter: blur(24px);
+}
 
-html[data-system-transition="layered"][data-system-transition-phase="exit"] body{animation:cn-layered-out .6s cubic-bezier(.4,0,.2,1) both}
-html[data-system-transition="layered"][data-system-transition-phase="enter"] body{animation:cn-layered-in .6s cubic-bezier(.2,.8,.2,1) both}
-@keyframes cn-layered-out{from{opacity:1;transform:translateY(0)}to{opacity:0;transform:translateY(-6%)}}
-@keyframes cn-layered-in{from{opacity:0;transform:translateY(6%)}to{opacity:1;transform:translateY(0)}}
+html[data-system-transition="spatial-focus"][data-system-transition-phase="enter"] body {
+  animation: classnote-spatial-focus-in 820ms cubic-bezier(.22, 1, .36, 1) both;
+}
 
-html[data-system-transition="reveal"][data-system-transition-phase="exit"] body{animation:cn-reveal-out .6s cubic-bezier(.6,0,.3,1) both}
-html[data-system-transition="reveal"][data-system-transition-phase="enter"] body{animation:cn-reveal-in .6s cubic-bezier(.4,0,.2,1) both}
-@keyframes cn-reveal-out{from{clip-path:inset(0 0 0 0);opacity:1}to{clip-path:inset(0 0 100% 0);opacity:.4}}
-@keyframes cn-reveal-in{from{clip-path:inset(100% 0 0 0);opacity:.4}to{clip-path:inset(0 0 0 0);opacity:1}}
+@keyframes classnote-spatial-focus-out {
+  0% { opacity: 1; transform: scale(1); filter: blur(0); }
+  70% { opacity: .96; transform: scale(1.045); filter: blur(16px); }
+  100% { opacity: .92; transform: scale(1.06); filter: blur(24px); }
+}
 
-html[data-system-transition="travel"][data-system-transition-phase="exit"] body{animation:cn-travel-out .66s cubic-bezier(.4,0,.2,1) both;perspective:1200px}
-html[data-system-transition="travel"][data-system-transition-phase="enter"] body{animation:cn-travel-in .66s cubic-bezier(.2,.8,.2,1) both;perspective:1200px}
-@keyframes cn-travel-out{from{opacity:1;transform:translateZ(0) rotateX(0)}to{opacity:0;transform:translateZ(-160px) rotateX(7deg)}}
-@keyframes cn-travel-in{from{opacity:0;transform:translateZ(-160px) rotateX(-7deg)}to{opacity:1;transform:translateZ(0) rotateX(0)}}
+@keyframes classnote-spatial-focus-in {
+  0% { opacity: .92; transform: scale(1.06); filter: blur(24px); }
+  30% { opacity: .96; transform: scale(1.045); filter: blur(16px); }
+  100% { opacity: 1; transform: scale(1); filter: blur(0); }
+}
 
-html[data-system-transition="rearrange"][data-system-transition-phase="exit"] body{animation:cn-rearrange-out .55s cubic-bezier(.4,0,.2,1) both}
-html[data-system-transition="rearrange"][data-system-transition-phase="enter"] body{animation:cn-rearrange-in .55s cubic-bezier(.2,.8,.2,1) both}
-@keyframes cn-rearrange-out{from{opacity:1;transform:translateX(0) scale(1)}to{opacity:0;transform:translateX(-3.5%) scale(.98)}}
-@keyframes cn-rearrange-in{from{opacity:0;transform:translateX(3.5%) scale(.98)}to{opacity:1;transform:translateX(0) scale(1)}}
+.classnote-system-transition-status {
+  position: fixed;
+  z-index: 2147483647;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 10px;
+  pointer-events: none;
+  color: #f5f5f7;
+  font: 500 14px/1.4 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  letter-spacing: .01em;
+  text-shadow: 0 1px 12px rgba(0, 0, 0, .32);
+  animation: classnote-transition-label-in 180ms ease-out both;
+}
 
-@media (prefers-reduced-motion:reduce){
-  html[data-system-transition] body{animation:none!important}
+.classnote-system-transition-status strong {
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -.035em;
+}
+
+.classnote-system-transition-status span {
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(25, 25, 27, .78);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+
+.classnote-system-transition-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 8px;
+  pointer-events: auto;
+}
+
+.classnote-system-transition-actions[hidden] { display: none; }
+
+.classnote-system-transition-actions button {
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid rgba(255,255,255,.22);
+  border-radius: 999px;
+  background: rgba(30,30,32,.92);
+  color: #f5f5f7;
+  font: inherit;
+  cursor: pointer;
+}
+
+@keyframes classnote-transition-label-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-system-transition] body,
+  .classnote-system-transition-status {
+    animation: none !important;
+  }
 }

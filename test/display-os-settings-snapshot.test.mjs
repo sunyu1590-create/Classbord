@@ -36,7 +36,7 @@ function makeSnapshot() {
     windows:windows.snapshot,
     motion:{effect:'glass',profile:'adaptive',duration:900,intensity:40},
     liveActivities:{enabled:true,types:{timer:false},position:'top'},
-    whiteboard:{penType:'pencil',shapeType:'arrow',color:'#123456',width:7,eraserWidth:30,background:'grid'},
+    whiteboard:{penType:'brush',pens:{pen:{color:'#223344',width:4,opacity:1},brush:{color:'#123456',width:7,opacity:.7}},recentColors:['#aabbcc','#223344'],shapeType:'arrow',color:'#123456',width:7,opacity:.7,eraserWidth:30,eraserMode:'stroke',background:'custom',backgroundColor:'#eeeeee'},
     readingLayout:'dual',
     scenes,
     automation,
@@ -58,7 +58,14 @@ test('settings snapshot exports only Display OS preferences and disables importe
   assert.equal(restored.system,'display-os');
   assert.equal(restored.preferences.clock.style,'analog');
   assert.equal(restored.preferences.windows.mainApp,'knowledge');
-  assert.equal(restored.preferences.whiteboard.penType,'pencil');
+  assert.equal(restored.preferences.whiteboard.penType,'brush');
+  assert.equal(restored.preferences.whiteboard.opacity,.7);
+  assert.deepEqual(restored.preferences.whiteboard.pens.brush,{color:'#123456',width:7,opacity:.7});
+  assert.deepEqual(restored.preferences.whiteboard.pens.pen,{color:'#223344',width:4,opacity:1});
+  assert.deepEqual(restored.preferences.whiteboard.recentColors,['#aabbcc','#223344']);
+  assert.equal(restored.preferences.whiteboard.eraserMode,'stroke');
+  assert.equal(restored.preferences.whiteboard.background,'custom');
+  assert.equal(restored.preferences.whiteboard.backgroundColor,'#eeeeee');
   assert.equal(restored.classroom.scenes.scenes.some(item=>item.id==='math-class'),true);
   assert.equal(restored.classroom.automation.rules[0].enabled,false);
   assert.equal(restored.classroom.automation.paused,true);

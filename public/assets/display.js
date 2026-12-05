@@ -2581,6 +2581,11 @@
     }
     scheduleFallbackHeartbeat(0);
   }
+  function signalClassicSystemReady(source='server') {
+    if(window.__classnoteSystemReady===true)return;
+    window.__classnoteSystemReady=true;
+    window.dispatchEvent(new CustomEvent('classnote-system-ready',{detail:{ok:true,system:'classic',source}}));
+  }
   async function refresh() {
     if (pollBusy) return;
     pollBusy = true;
@@ -2591,10 +2596,8 @@
         const desiredSystem = remote.display_system?.desired_system === 'display-os' ? 'display-os' : 'classic';
         displaySystemRevision = Math.max(0, Number(remote.display_system?.system_revision) || 0);
         if (desiredSystem !== 'classic' && !forceClassicRecovery) {
-          const effectMap={ 'spatial-reflow':'spatial','glass-focus':'glass','layered-reveal':'layered','light-curtain':'reveal','spatial-travel':'travel','module-recompose':'rearrange','fade':'spatial','push':'layered','zoom':'spatial','blur':'glass','veil':'reveal','dissolve':'glass' };
-          const effect=effectMap[String(settings.display_transition_effect||'')]||'spatial';
           const transition=window.ClassNoteSystemTransition;
-          if(transition){ void transition.leave(effect,'/display-os.html'); }
+          if(transition){ void transition.leave('spatial-focus','/display-os.html'); }
           else location.replace('/display-os.html');
           return;
         }
@@ -2646,6 +2649,7 @@
       if (settings.frozen && selectedId) {
         saveCache({ state: remote, entries, all_entries: allEntries, saved_at: Date.now() });
         setConnection(true);
+        signalClassicSystemReady('server');
         await sendHeartbeat();
         return;
       }
@@ -2695,6 +2699,7 @@
       refreshAutoDisplay();
       saveCache({ state: remote, entries, all_entries: allEntries, saved_at: Date.now() });
       setConnection(true);
+      signalClassicSystemReady('server');
       await sendHeartbeat();
     } catch (error) {
       displayStateLoadFailed=true;
@@ -2720,6 +2725,7 @@
         entries = cached.entries; allEntries = cached.all_entries || cached.entries;
         const target = entries.find(item => Number(item.id) === Number(selectedId)) || entries[0] || null;
         applySettings(); selectEntry(target, { remote: true, animate: false });
+        signalClassicSystemReady('cache');
       }
       setConnection(false, error?.name === 'TimeoutError' ? '连接超时，正在重连' : '连接中断，正在重连');
     } finally {

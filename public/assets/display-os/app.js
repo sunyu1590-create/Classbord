@@ -87,16 +87,16 @@ let boardResizeFrame = 0;
 let boardPages = [];
 let boardPageIndex = 0;
 let boardPreferences = null;
+let boardInitialToolTapPending = false;
+let boardToolPressTimer = 0;
+let suppressBoardToolClickUntil = 0;
 let pendingBoardDestination = 'home';
 let clockPreferences = null;
 let clockEditorTab = 'style';
 let clockEditorOpen = false;
 let pairCode = '';
-let dockHideTimer = 0;
-let dockRevealTimer = 0;
 let dockTemporarilyVisible = false;
-let topbarRevealTimer = 0;
-let topbarCollapsed = false;
+let topbarTemporarilyVisible = false;
 let courseView = (() => { try { return localStorage.getItem(`classnote.display-os.course-view.${terminalId}`) || 'week'; } catch { return 'week'; } })();
 let secondaryWindowNode = null;
 let splitDividerNode = null;
@@ -472,7 +472,7 @@ function appMode(id) {
   return ({knowledge:'standard',information:'information',courses:'information',clock:'desktop_clock',whiteboard:'whiteboard',media:'media',timer:'countdown',announcements:'information'})[id] || 'standard';
 }
 function currentSystem() { return currentState?.display_system || {active_system:'classic',desired_system:'classic',system_revision:0}; }
-function config() { return currentState?.display_os?.settings || {theme:'light',topbar_style:'minimal',dock_position:'bottom',dock_auto_hide:true,show_clock:true,show_class:true,reading_layout:'editorial',title_size:64,body_size:38}; }
+function config() { return currentState?.display_os?.settings || {theme:'light',topbar_style:'minimal',dock_position:'bottom',show_topbar:true,show_dock:true,dock_auto_hide:false,show_clock:true,show_class:true,reading_layout:'editorial',title_size:64,body_size:38}; }
 function applyConfig() {
   const settings = config();
   document.body.dataset.theme = settings.theme === 'dark' ? 'dark' : 'light';
@@ -484,6 +484,8 @@ function applyConfig() {
   $('#dos-topbar-time').hidden = settings.show_clock === false;
   document.body.dataset.topbar = settings.topbar_style || 'minimal';
   appliedConfigRevision = Number(currentState?.display_os?.revision || 0);
+  renderDock();
+  renderSystemChrome();
 }
 function dateString(value) {
   if (!value) return '';
@@ -1172,21 +1174,69 @@ function handleSettingsTransferClick(event){
   return false;
 }
 const BOARD_COLORS = ['#202124','#ffffff','#0a84ff','#34c759','#ff9f0a','#ff3b30','#af52de','#ff2d55','#5ac8fa','#ffd60a'];
-const BOARD_BACKGROUNDS = ['white','grid','dark'];
+const BOARD_PEN_TYPES = ['pen','pencil','marker','highlighter','brush','laser'];
+const BOARD_BACKGROUNDS = ['white','cream','gray','green','blue','black','grid','lines','dots','graph','custom'];
+const BOARD_PEN_DEFAULTS = Object.freeze({
+  pen:{color:'#202124',width:4,opacity:1},
+  pencil:{color:'#202124',width:3,opacity:.82},
+  marker:{color:'#202124',width:9,opacity:.9},
+  highlighter:{color:'#ffd60a',width:14,opacity:.55},
+  brush:{color:'#202124',width:8,opacity:.94},
+  laser:{color:'#ff3b30',width:7,opacity:1}
+});
+function normalizeBoardPen(source,fallback){
+  const value=source&&typeof source==='object'?source:{};
+  const color=typeof value.color==='string'&&/^#[0-9a-f]{6}$/i.test(value.color)?value.color.toLowerCase():fallback.color;
+  const width=Number.isFinite(Number(value.width))?Math.max(1,Math.min(24,Number(value.width))):fallback.width;
+  const opacity=Number.isFinite(Number(value.opacity))?Math.max(.1,Math.min(1,Number(value.opacity))):fallback.opacity;
+  return{color,width,opacity};
+}
+function activeBoardPenPreferences(prefs=readBoardPreferences(),type=prefs.penType){
+  if(!prefs.pens||typeof prefs.pens!=='object')prefs.pens={};
+  if(!prefs.pens[type])prefs.pens[type]=normalizeBoardPen(null,BOARD_PEN_DEFAULTS[type]||BOARD_PEN_DEFAULTS.pen);
+  return prefs.pens[type];
+}
+function selectBoardPen(prefs,type){
+  if(!BOARD_PEN_TYPES.includes(type))return activeBoardPenPreferences(prefs);
+  prefs.penType=type;
+  const selected=activeBoardPenPreferences(prefs,type);
+  Object.assign(prefs,selected);
+  return selected;
+}
+function updateBoardPenPreference(prefs,key,value,type=prefs.penType){
+  const selected=activeBoardPenPreferences(prefs,type);
+  selected[key]=value;
+  if(type===prefs.penType)prefs[key]=value;
+  return selected;
+}
+function rememberBoardColor(prefs,color){
+  const recent=Array.isArray(prefs.recentColors)?prefs.recentColors:[];
+  prefs.recentColors=[color,...recent.filter(value=>value.toLowerCase()!==color.toLowerCase())].slice(0,6);
+}
+function updateBoardRecentColorControl(){
+  const root=$('[data-board-recent-colors]');if(!root)return;const prefs=readBoardPreferences(),selected=activeBoardPenPreferences(prefs),colors=prefs.recentColors.filter(color=>!BOARD_COLORS.includes(color));
+  root.hidden=!colors.length;root.innerHTML=colors.map(color=>`<button class="dos-board-swatch" data-board-color="${color}" aria-label="最近使用的画笔颜色 ${color}" aria-pressed="${selected.color.toLowerCase()===color.toLowerCase()}" style="--swatch:${color}"></button>`).join('');
+}
 function readBoardPreferences() {
   if (boardPreferences) return boardPreferences;
-  const defaults = { penType:'pen', shapeType:'rectangle', color:'#202124', width:4, eraserWidth:24, background:'white' };
+  const pens=Object.fromEntries(BOARD_PEN_TYPES.map(type=>[type,{...BOARD_PEN_DEFAULTS[type]}]));
+  const defaults = { penType:'pen', pens, recentColors:[], shapeType:'rectangle', color:'#202124', width:4, opacity:1, eraserWidth:24, eraserMode:'area', background:'white', backgroundColor:'#ffffff' };
   try {
     const saved = JSON.parse(localStorage.getItem(`classnote.display-os.whiteboard.${terminalId}`) || 'null');
     if (saved && typeof saved === 'object') {
-      if (['pen','pencil','highlighter'].includes(saved.penType)) defaults.penType = saved.penType;
+      if (BOARD_PEN_TYPES.includes(saved.penType)) defaults.penType = saved.penType;
       if (['line','rectangle','ellipse','arrow'].includes(saved.shapeType)) defaults.shapeType = saved.shapeType;
-      if (typeof saved.color === 'string' && /^#[0-9a-f]{6}$/i.test(saved.color)) defaults.color = saved.color;
-      if (Number.isFinite(Number(saved.width))) defaults.width = Math.max(1,Math.min(24,Number(saved.width)));
+      if(saved.pens&&typeof saved.pens==='object')for(const type of BOARD_PEN_TYPES)defaults.pens[type]=normalizeBoardPen(saved.pens[type],BOARD_PEN_DEFAULTS[type]);
+      else defaults.pens[defaults.penType]=normalizeBoardPen(saved,BOARD_PEN_DEFAULTS[defaults.penType]);
+      if (Array.isArray(saved.recentColors)) defaults.recentColors=[...new Set(saved.recentColors.filter(value=>typeof value==='string'&&/^#[0-9a-f]{6}$/i.test(value)).map(value=>value.toLowerCase()))].slice(0,6);
       if (Number.isFinite(Number(saved.eraserWidth))) defaults.eraserWidth = Math.max(8,Math.min(72,Number(saved.eraserWidth)));
+      if (['area','stroke'].includes(saved.eraserMode)) defaults.eraserMode = saved.eraserMode;
       if (BOARD_BACKGROUNDS.includes(saved.background)) defaults.background = saved.background;
+      else if (saved.background === 'dark') defaults.background = 'black';
+      if(typeof saved.backgroundColor==='string'&&/^#[0-9a-f]{6}$/i.test(saved.backgroundColor))defaults.backgroundColor=saved.backgroundColor.toLowerCase();
     }
   } catch { /* Local preferences are optional; safe defaults remain available. */ }
+  Object.assign(defaults,defaults.pens[defaults.penType]);
   boardPreferences = defaults;
   return defaults;
 }
@@ -1194,8 +1244,9 @@ function saveBoardPreferences() {
   if (!boardPreferences) return;
   try { localStorage.setItem(`classnote.display-os.whiteboard.${terminalId}`,JSON.stringify(boardPreferences)); } catch { /* A private browsing storage limit must not block drawing. */ }
 }
-function newBoardPage({ title, history, redo, background } = {}) {
-  return { id:crypto.randomUUID?.() || `page_${Date.now()}_${Math.random().toString(36).slice(2)}`, title:title || `页面 ${boardPages.length+1}`, history:history || [], redo:redo || [], background:background || readBoardPreferences().background };
+function newBoardPage({ title, history, redo, background, backgroundColor } = {}) {
+  const prefs=readBoardPreferences();
+  return { id:crypto.randomUUID?.() || `page_${Date.now()}_${Math.random().toString(36).slice(2)}`, title:title || `页面 ${boardPages.length+1}`, history:history || [], redo:redo || [], background:background || prefs.background, backgroundColor:backgroundColor||prefs.backgroundColor };
 }
 function ensureBoardPages() {
   if (!boardPages.length) { boardPageIndex=0; boardPages=[newBoardPage()]; }
@@ -1209,6 +1260,33 @@ function closeBoardPanels() {
   $('#dos-board-toolbar')?.querySelectorAll('[aria-expanded]').forEach(button=>button.setAttribute('aria-expanded','false'));
   $('#dos-board-toolbar [data-action="board-pages"]')?.setAttribute('aria-expanded','false');
 }
+function setBoardSettingsPanel(tool,open) {
+  const panel=$('#dos-board-settings-panel');
+  if(!panel)return;
+  if(open)syncBoardSettingsControls(tool);
+  panel.hidden=!open;
+  panel.querySelectorAll('[data-board-settings]').forEach(section=>{section.hidden=section.dataset.boardSettings!==tool;});
+  $('#dos-board-toolbar')?.querySelectorAll('[data-action="board-pen"],[data-action="board-eraser"],[data-action="board-shape"]').forEach(button=>button.setAttribute('aria-expanded',String(open&&button.dataset.action===`board-${tool}`)));
+}
+function syncBoardSettingsControls(tool){
+  const panel=$('#dos-board-settings-panel'),prefs=readBoardPreferences();if(!panel)return;
+  if(tool==='pen'){
+    const type=boardContext?.penType||prefs.penType,pen=activeBoardPenPreferences(prefs,type);
+    updateBoardRecentColorControl();
+    panel.querySelectorAll('[data-board-pen-type]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.boardPenType===type)));
+    panel.querySelectorAll('[data-board-color]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.boardColor.toLowerCase()===pen.color.toLowerCase())));
+    const color=panel.querySelector('[data-board-custom-color]'),width=panel.querySelector('[data-board-width]'),opacity=panel.querySelector('[data-board-opacity]');
+    if(color)color.value=pen.color;
+    if(width){width.value=String(pen.width);width.nextElementSibling.value=`${pen.width}px`;}
+    if(opacity){opacity.value=String(Math.round(pen.opacity*100));opacity.nextElementSibling.value=`${Math.round(pen.opacity*100)}%`;}
+  }else if(tool==='eraser'){
+    panel.querySelectorAll('[data-board-eraser-mode]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.boardEraserMode===prefs.eraserMode)));
+    const width=panel.querySelector('[data-board-eraser-width]');if(width){width.value=String(prefs.eraserWidth);width.nextElementSibling.value=`${prefs.eraserWidth}px`;}
+  }else if(tool==='shape'){
+    panel.querySelectorAll('[data-board-background]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.boardBackground===currentBoardPage().background)));
+    const color=panel.querySelector('[data-board-custom-background]');if(color)color.value=currentBoardPage().backgroundColor||prefs.backgroundColor;
+  }
+}
 function renderBoardPagePanel() {
   const panel=$('#dos-board-pages-panel');if(!panel)return;
   panel.innerHTML=`<div class="dos-board-pages-heading"><strong>白板页面</strong><span>${boardPages.length} 页</span></div><div class="dos-board-page-list">${boardPages.map((page,index)=>`<div class="dos-board-page-item" data-current="${index===boardPageIndex}"><button data-action="board-page-select" data-page-index="${index}">${escapeHtml(page.title)}</button><span><button data-action="board-page-up" data-page-index="${index}" aria-label="上移" ${index===0?'disabled':''}>${icon('chevron-up')}</button><button data-action="board-page-down" data-page-index="${index}" aria-label="下移" ${index===boardPages.length-1?'disabled':''}>${icon('chevron-down')}</button><button data-action="board-page-duplicate" data-page-index="${index}" aria-label="复制页面">${icon('copy')}</button>${boardPages.length>1?`<button data-action="board-page-delete" data-page-index="${index}" aria-label="删除页面">${icon('trash-2')}</button>`:''}</span></div>`).join('')}</div>`;
@@ -1216,43 +1294,64 @@ function renderBoardPagePanel() {
 function renderWhiteboard() {
   boardResizeObserver?.disconnect();
   boardResizeObserver=null;
+  if(boardContext?.laserTimer)window.clearTimeout(boardContext.laserTimer);
   if(boardResizeFrame){cancelAnimationFrame(boardResizeFrame);boardResizeFrame=0;}
   ensureBoardPages();
   const page=currentBoardPage(), previous=boardContext, prefs=readBoardPreferences();
   const tool=previous?.tool || 'pen';
   const active = previous?.penType || prefs.penType;
-  const colors=BOARD_COLORS.map(color=>`<button class="dos-board-swatch" data-board-color="${color}" aria-label="画笔颜色 ${color}" aria-pressed="${prefs.color.toLowerCase()===color.toLowerCase()}" style="--swatch:${color}"></button>`).join('');
+  const activePrefs=activeBoardPenPreferences(prefs,active);
+  const colors=BOARD_COLORS.map(color=>`<button class="dos-board-swatch" data-board-color="${color}" aria-label="画笔颜色 ${color}" aria-pressed="${activePrefs.color.toLowerCase()===color.toLowerCase()}" style="--swatch:${color}"></button>`).join('');
+  const recentColors=prefs.recentColors.filter(color=>!BOARD_COLORS.includes(color)).map(color=>`<button class="dos-board-swatch" data-board-color="${color}" aria-label="最近使用的画笔颜色 ${color}" aria-pressed="${activePrefs.color.toLowerCase()===color.toLowerCase()}" style="--swatch:${color}"></button>`).join('');
   const shapeButtons=[['line','直线','minus'],['rectangle','矩形','square'],['ellipse','椭圆','circle'],['arrow','箭头','arrow-up-right']].map(([id,label,glyph])=>`<button data-board-shape="${id}" aria-pressed="${prefs.shapeType===id}">${icon(glyph)}<span>${label}</span></button>`).join('');
-  primarySurface.innerHTML=`<section class="dos-app-view dos-board-app"><div class="dos-board" id="dos-board" data-background="${page.background}"><button class="dos-board-home" type="button" data-action="home" aria-label="返回大屏桌面">${icon('arrow-left')}</button><canvas id="dos-board-canvas" aria-label="白板绘图区域"></canvas><canvas id="dos-board-preview-canvas" aria-hidden="true"></canvas><div id="dos-board-settings-panel" class="dos-board-settings-panel" hidden><div class="dos-board-tool-types" role="group" aria-label="画笔类型">${[['pen','圆珠笔','pen-tool'],['pencil','铅笔','pencil'],['highlighter','荧光笔','highlighter']].map(([id,label,glyph])=>`<button data-board-pen-type="${id}" aria-pressed="${active===id}">${icon(glyph)}<span>${label}</span></button>`).join('')}</div><div class="dos-board-shapes" role="group" aria-label="几何图形">${shapeButtons}</div><div class="dos-board-colors" role="group" aria-label="常用颜色">${colors}</div><label class="dos-board-size"><span>笔画粗细</span><input type="range" min="1" max="24" value="${prefs.width}" data-board-width><output>${prefs.width}px</output></label><label class="dos-board-size"><span>橡皮大小</span><input type="range" min="8" max="72" step="2" value="${prefs.eraserWidth}" data-board-eraser-width><output>${prefs.eraserWidth}px</output></label><div class="dos-board-backgrounds" role="group" aria-label="画布背景">${[['white','白色'],['grid','网格'],['dark','深色']].map(([id,label])=>`<button data-board-background="${id}" aria-pressed="${page.background===id}">${label}</button>`).join('')}</div></div><div id="dos-board-pages-panel" class="dos-board-pages-panel" hidden></div><div id="dos-board-toolbar" class="dos-board-toolbar"><div class="dos-board-tools-left"><button data-action="board-undo" aria-label="撤销" ${page.history.length?'':'disabled'}>${icon('undo-2')}</button><button data-action="board-redo" aria-label="重做" ${page.redo.length?'':'disabled'}>${icon('redo-2')}</button></div><div class="dos-board-tools-main"><button data-action="board-pen" aria-label="画笔设置" aria-pressed="${tool==='pen'}" aria-expanded="false">${icon(active==='pencil'?'pencil':active==='highlighter'?'highlighter':'pen-tool')}<i style="--swatch:${prefs.color}"></i></button><button data-action="board-eraser" aria-label="橡皮擦" aria-pressed="${tool==='eraser'}" aria-expanded="false">${icon('eraser')}</button><button data-action="board-shape" aria-label="几何图形" aria-pressed="${tool==='shape'}" aria-expanded="false">${icon(prefs.shapeType==='ellipse'?'circle':prefs.shapeType==='line'?'minus':prefs.shapeType==='arrow'?'arrow-up-right':'square')}</button><button data-action="board-clear" aria-label="清空当前页面">${icon('trash-2')}</button></div><div class="dos-board-page-controls"><button data-action="board-page-prev" aria-label="上一页" ${boardPageIndex===0?'disabled':''}>${icon('chevron-left')}</button><button data-action="board-pages" aria-label="管理白板页面" aria-expanded="false">${boardPageIndex+1} / ${boardPages.length}</button><button data-action="board-page-next" aria-label="下一页" ${boardPageIndex===boardPages.length-1?'disabled':''}>${icon('chevron-right')}</button><button data-action="board-page-new" aria-label="新建白板页面">${icon('plus')}</button></div></div></div></section>`;
+  primarySurface.innerHTML=`<section class="dos-app-view dos-board-app"><div class="dos-board" id="dos-board" data-background="${page.background}" style="--board-custom-background:${/^#[0-9a-f]{6}$/i.test(page.backgroundColor||'')?page.backgroundColor:'#ffffff'}"><canvas id="dos-board-canvas" aria-label="白板绘图区域"></canvas><canvas id="dos-board-preview-canvas" aria-hidden="true"></canvas>
+    <div id="dos-board-settings-panel" class="dos-board-settings-panel" hidden>
+      <section data-board-settings="pen" ${tool==='pen'?'':'hidden'}><div class="dos-board-tool-types" role="group" aria-label="画笔类型">${[['pen','圆珠笔','pen-tool'],['pencil','铅笔','pencil'],['marker','马克笔','highlighter'],['highlighter','荧光笔','highlighter'],['brush','毛笔','paintbrush'],['laser','激光笔','pointer']].map(([id,label,glyph])=>`<button data-board-pen-type="${id}" aria-pressed="${active===id}">${icon(glyph)}<span>${label}</span></button>`).join('')}</div>
+        <div class="dos-board-colors" role="group" aria-label="常用颜色">${colors}</div><div class="dos-board-recent-colors" data-board-recent-colors role="group" aria-label="最近使用的颜色" ${recentColors?'':'hidden'}>${recentColors}</div>
+        <label class="dos-board-custom-color"><span>自定义 HEX</span><input type="text" inputmode="text" maxlength="7" pattern="#[0-9a-fA-F]{6}" placeholder="#202124" value="${activePrefs.color}" data-board-custom-color aria-label="自定义画笔颜色"></label>
+        <label class="dos-board-size"><span>笔画粗细</span><input type="range" min="1" max="24" value="${activePrefs.width}" data-board-width><output>${activePrefs.width}px</output></label>
+        <label class="dos-board-size"><span>透明度</span><input type="range" min="10" max="100" step="5" value="${Math.round(activePrefs.opacity*100)}" data-board-opacity><output>${Math.round(activePrefs.opacity*100)}%</output></label></section>
+      <section data-board-settings="eraser" ${tool==='eraser'?'':'hidden'}><div class="dos-board-eraser-modes" role="group" aria-label="擦除方式"><button type="button" data-board-eraser-mode="area" aria-pressed="${prefs.eraserMode==='area'}">区域擦除</button><button type="button" data-board-eraser-mode="stroke" aria-pressed="${prefs.eraserMode==='stroke'}">整笔擦除</button></div><label class="dos-board-size"><span>橡皮大小</span><input type="range" min="8" max="72" step="2" value="${prefs.eraserWidth}" data-board-eraser-width><output>${prefs.eraserWidth}px</output></label><p class="dos-board-setting-note">区域擦除按接触范围擦除；整笔擦除删除命中的完整笔迹或图形。</p></section>
+      <section data-board-settings="shape" ${tool==='shape'?'':'hidden'}><div class="dos-board-shapes" role="group" aria-label="几何图形">${shapeButtons}</div><div class="dos-board-backgrounds" role="group" aria-label="画布背景">${[['white','白色'],['cream','米色'],['gray','浅灰'],['green','黑板绿'],['blue','深蓝'],['black','纯黑'],['grid','网格'],['lines','横线'],['dots','点阵'],['graph','方格'],['custom','自定义色']].map(([id,label])=>`<button data-board-background="${id}" aria-pressed="${page.background===id}">${label}</button>`).join('')}</div><label class="dos-board-custom-color dos-board-custom-background"><span>背景 HEX</span><input type="text" inputmode="text" maxlength="7" pattern="#[0-9a-fA-F]{6}" placeholder="#ffffff" value="${/^#[0-9a-f]{6}$/i.test(page.backgroundColor||'')?page.backgroundColor:'#ffffff'}" data-board-custom-background aria-label="自定义画布背景颜色"></label></section>
+    </div><div id="dos-board-pages-panel" class="dos-board-pages-panel" hidden></div>
+    <div id="dos-board-toolbar" class="dos-board-toolbar"><div class="dos-board-tools-left"><button class="dos-board-home" type="button" data-action="home" aria-label="返回大屏桌面" title="返回大屏桌面">${icon('arrow-left')}</button><button data-action="board-undo" aria-label="撤销" ${page.history.length?'':'disabled'}>${icon('undo-2')}</button><button data-action="board-redo" aria-label="重做" ${page.redo.length?'':'disabled'}>${icon('redo-2')}</button></div>
+      <div class="dos-board-tools-main"><button data-action="board-pen" aria-label="画笔" title="点击切换画笔，再次点击设置" aria-pressed="${tool==='pen'}" aria-expanded="false">${icon(active==='pencil'?'pencil':active==='highlighter'?'highlighter':active==='brush'?'paintbrush':active==='marker'?'highlighter':'pen-tool')}<i style="--swatch:${activePrefs.color}"></i></button><button data-action="board-eraser" aria-label="橡皮擦" aria-pressed="${tool==='eraser'}" aria-expanded="false">${icon('eraser')}</button><button data-action="board-shape" aria-label="几何图形" aria-pressed="${tool==='shape'}" aria-expanded="false">${icon(prefs.shapeType==='ellipse'?'circle':prefs.shapeType==='line'?'minus':prefs.shapeType==='arrow'?'arrow-up-right':'square')}</button><button data-action="board-clear" aria-label="清空当前页面">${icon('trash-2')}</button></div>
+      <div class="dos-board-page-controls"><button data-action="board-page-prev" aria-label="上一页" ${boardPageIndex===0?'disabled':''}>${icon('chevron-left')}</button><button data-action="board-pages" aria-label="管理白板页面" aria-expanded="false">${boardPageIndex+1} / ${boardPages.length}</button><button data-action="board-page-next" aria-label="下一页" ${boardPageIndex===boardPages.length-1?'disabled':''}>${icon('chevron-right')}</button><button data-action="board-page-new" aria-label="新建白板页面">${icon('plus')}</button></div></div></div></section>`;
   finishPrimaryRender();
   const canvas=$('#dos-board-canvas'),previewCanvas=$('#dos-board-preview-canvas'),bounds=canvas.getBoundingClientRect(),dpr=Math.min(2,window.devicePixelRatio||1);
   canvas.width=Math.max(1,Math.floor(bounds.width*dpr));canvas.height=Math.max(1,Math.floor(bounds.height*dpr));
   const ctx=canvas.getContext('2d');ctx.scale(dpr,dpr);ctx.lineCap='round';ctx.lineJoin='round';
   previewCanvas.width=canvas.width;previewCanvas.height=canvas.height;const previewCtx=previewCanvas.getContext('2d');previewCtx.scale(dpr,dpr);previewCtx.lineCap='round';previewCtx.lineJoin='round';
-  boardContext={canvas,ctx,previewCanvas,previewCtx,dpr,width:bounds.width,height:bounds.height,tool,penType:active,shapeType:prefs.shapeType,color:prefs.color,brushWidth:prefs.width,eraserWidth:prefs.eraserWidth,drawing:false,currentStroke:null,history:page.history,redo:page.redo,page};
+  boardContext={canvas,ctx,previewCanvas,previewCtx,dpr,width:bounds.width,height:bounds.height,tool,penType:active,shapeType:prefs.shapeType,color:prefs.color,opacity:prefs.opacity,brushWidth:prefs.width,eraserWidth:prefs.eraserWidth,eraserMode:prefs.eraserMode,drawing:false,currentStroke:null,history:page.history,redo:page.redo,page};
   redrawBoard();
   canvas.addEventListener('pointerdown',event=>{
     if(event.button!==undefined&&event.button!==0)return;
+    boardInitialToolTapPending=false;
     event.preventDefault();closeBoardPanels();
     try{canvas.setPointerCapture(event.pointerId);}catch{}
     const point=boardPoint(event,canvas),kind=boardContext.tool==='eraser'?'eraser':boardContext.tool==='shape'?'shape':boardContext.penType;
     const pressure=event.pointerType==='pen'&&event.pressure>0?event.pressure:1;
-    const stroke={tool:kind,shape:boardContext.shapeType,color:boardContext.color,width:kind==='eraser'?boardContext.eraserWidth:boardContext.brushWidth,points:[{...point,pressure}]};
-    boardContext.drawing=true;boardContext.currentStroke=stroke;if(kind==='shape')drawBoardShapePreview();else drawBoardDot(stroke,stroke.points[0]);
+    const stroke={id:crypto.randomUUID?.()||`stroke_${Date.now()}_${Math.random().toString(36).slice(2)}`,tool:kind==='eraser'&&boardContext.eraserMode==='stroke'?'erase-strokes':kind,shape:boardContext.shapeType,color:boardContext.color,width:kind==='eraser'?boardContext.eraserWidth:boardContext.brushWidth,opacity:boardContext.opacity,points:[{...point,pressure}]};
+    if(stroke.tool==='erase-strokes'){
+      boardContext.drawing=true;boardContext.currentStroke=stroke;boardContext.currentEraseTargets=new Set();collectBoardEraserTargets(point);drawBoardEraserCursor(point);
+      return;
+    }
+    boardContext.drawing=true;boardContext.currentStroke=stroke;if(kind==='shape')drawBoardShapePreview();else if(kind==='laser')drawBoardDot(stroke,stroke.points[0],previewCtx);else{drawBoardDot(stroke,stroke.points[0]);if(kind==='eraser')drawBoardEraserCursor(point);}
   });
   canvas.addEventListener('pointermove',event=>{
-    if(!boardContext?.drawing||!boardContext.currentStroke)return;
+    if(!boardContext?.drawing||!boardContext.currentStroke){if(boardContext?.tool==='eraser'&&event.pointerType!=='touch')drawBoardEraserCursor(boardPoint(event,canvas));return;}
     event.preventDefault();const point=boardPoint(event,canvas),stroke=boardContext.currentStroke;
     const pressure=event.pointerType==='pen'&&event.pressure>0?event.pressure:1;
+    if(stroke.tool==='erase-strokes'){stroke.points.push({...point,pressure});collectBoardEraserTargets(point);drawBoardEraserCursor(point);return;}
     if(stroke.tool==='shape'){stroke.points[1]={...point,pressure};drawBoardShapePreview();return;}
     stroke.points.push({...point,pressure});
-    const from=boardXY(stroke.points[stroke.points.length-2]),to=boardXY(point);
-    ctx.globalCompositeOperation=stroke.tool==='eraser'?'destination-out':'source-over';ctx.globalAlpha=stroke.tool==='highlighter'?.24:stroke.tool==='pencil'?.72:1;
-    ctx.strokeStyle=stroke.color;ctx.lineWidth=stroke.width*(stroke.tool==='highlighter'?2.6:1)*((stroke.tool==='pen'&&event.pointerType==='pen')?.45+.55*pressure:1);
-    ctx.beginPath();ctx.moveTo(from.x,from.y);ctx.lineTo(to.x,to.y);ctx.stroke();ctx.globalAlpha=1;
+    if(stroke.tool==='laser'){clearBoardPreview();drawBoardStroke(stroke,previewCtx);return;}
+    drawBoardSegment(ctx,stroke,stroke.points[stroke.points.length-2],stroke.points[stroke.points.length-1]);
+    if(stroke.tool==='eraser')drawBoardEraserCursor(point);
   });
-  const finish=event=>{if(!boardContext?.drawing)return;if(event.pointerId!=null&&canvas.hasPointerCapture(event.pointerId))canvas.releasePointerCapture(event.pointerId);boardContext.drawing=false;const stroke=boardContext.currentStroke;if(stroke?.tool==='shape'){clearBoardPreview();if(stroke.points.length>1&&Math.hypot(stroke.points[1].x-stroke.points[0].x,stroke.points[1].y-stroke.points[0].y)>=3){boardContext.history.push(stroke);redrawBoard();}}else if(stroke)boardContext.history.push(stroke);boardContext.currentStroke=null;boardContext.redo.length=0;ctx.globalCompositeOperation='source-over';ctx.globalAlpha=1;updateBoardHistoryButtons();resizeBoard();};
+  const finish=event=>{if(!boardContext?.drawing)return;if(event.pointerId!=null&&canvas.hasPointerCapture(event.pointerId))canvas.releasePointerCapture(event.pointerId);boardContext.drawing=false;const stroke=boardContext.currentStroke;let committed=false;if(stroke?.tool==='shape'){clearBoardPreview();if(stroke.points.length>1&&Math.hypot(stroke.points[1].x-stroke.points[0].x,stroke.points[1].y-stroke.points[0].y)>=3){boardContext.history.push(stroke);committed=true;redrawBoard();}}else if(stroke?.tool==='erase-strokes'){const targetIds=[...(boardContext.currentEraseTargets||[])];if(targetIds.length){boardContext.history.push({tool:'erase-strokes',id:stroke.id,targetIds,points:[]});committed=true;redrawBoard();}clearBoardPreview();boardContext.currentEraseTargets=null;}else if(stroke?.tool==='laser'){clearBoardPreview();drawBoardStroke(stroke,previewCtx);window.clearTimeout(boardContext.laserTimer);boardContext.laserTimer=window.setTimeout(clearBoardPreview,900);}else if(stroke){boardContext.history.push(stroke);committed=true;}boardContext.currentStroke=null;if(committed)boardContext.redo.length=0;ctx.globalCompositeOperation='source-over';ctx.globalAlpha=1;updateBoardHistoryButtons();resizeBoard();};
   canvas.addEventListener('pointerup',finish);canvas.addEventListener('pointercancel',finish);canvas.addEventListener('lostpointercapture',finish);
+  canvas.addEventListener('pointerleave',()=>{if(!boardContext?.drawing&&boardContext?.tool==='eraser')clearBoardPreview();});
   if(typeof ResizeObserver==='function'){
     boardResizeObserver=new ResizeObserver(resizeBoard);
     boardResizeObserver.observe(canvas.parentElement);
@@ -1260,13 +1359,21 @@ function renderWhiteboard() {
 }
 function boardPoint(event,canvas){const rect=canvas.getBoundingClientRect();const x=Math.max(0,Math.min(rect.width,event.clientX-rect.left)),y=Math.max(0,Math.min(rect.height,event.clientY-rect.top));return{x,y,nx:rect.width?x/rect.width:0,ny:rect.height?y/rect.height:0};}
 function boardXY(point){return{x:Number.isFinite(point?.nx)?point.nx*(boardContext?.width||1):Number(point?.x)||0,y:Number.isFinite(point?.ny)?point.ny*(boardContext?.height||1):Number(point?.y)||0};}
-function drawBoardDot(stroke,point){const {ctx}=boardContext,location=boardXY(point);ctx.globalCompositeOperation=stroke.tool==='eraser'?'destination-out':'source-over';ctx.globalAlpha=stroke.tool==='highlighter'?.24:stroke.tool==='pencil'?.72:1;ctx.beginPath();ctx.arc(location.x,location.y,stroke.width*(stroke.tool==='highlighter'?1.3:.5),0,Math.PI*2);ctx.fillStyle=stroke.color;ctx.fill();ctx.globalAlpha=1;}
-function drawBoardShape(ctx,stroke){if(!stroke?.points?.[0]||!stroke?.points?.[1])return;const start=boardXY(stroke.points[0]),end=boardXY(stroke.points[1]),left=Math.min(start.x,end.x),top=Math.min(start.y,end.y),width=Math.abs(end.x-start.x),height=Math.abs(end.y-start.y);ctx.globalCompositeOperation='source-over';ctx.globalAlpha=1;ctx.strokeStyle=stroke.color;ctx.lineWidth=stroke.width;ctx.lineCap='round';ctx.lineJoin='round';ctx.beginPath();if(stroke.shape==='rectangle')ctx.rect(left,top,width,height);else if(stroke.shape==='ellipse')ctx.ellipse(left+width/2,top+height/2,width/2,height/2,0,0,Math.PI*2);else{ctx.moveTo(start.x,start.y);ctx.lineTo(end.x,end.y);if(stroke.shape==='arrow'){const angle=Math.atan2(end.y-start.y,end.x-start.x),head=Math.min(24,Math.max(10,stroke.width*3.5));ctx.moveTo(end.x,end.y);ctx.lineTo(end.x-head*Math.cos(angle-Math.PI/6),end.y-head*Math.sin(angle-Math.PI/6));ctx.moveTo(end.x,end.y);ctx.lineTo(end.x-head*Math.cos(angle+Math.PI/6),end.y-head*Math.sin(angle+Math.PI/6));}}ctx.stroke();}
+function boardStrokeAlpha(stroke){const opacity=Number.isFinite(Number(stroke?.opacity))?Math.max(0,Math.min(1,Number(stroke.opacity))):1;return opacity*(stroke?.tool==='highlighter'?.24:stroke?.tool==='pencil'?.68:stroke?.tool==='marker'?.88:stroke?.tool==='brush'?.9:1);}
+function boardStrokeWidth(stroke,point){const pressure=Number.isFinite(Number(point?.pressure))?Math.max(.25,Math.min(1,Number(point.pressure))):1;const factor=stroke?.tool==='highlighter'?2.6:stroke?.tool==='marker'?1.9:stroke?.tool==='brush'?1.4:stroke?.tool==='pencil'?.78:1;const pressureFactor=['pen','brush'].includes(stroke?.tool)?(.35+.65*pressure):1;return Math.max(1,Number(stroke?.width)||1)*factor*pressureFactor;}
+function drawBoardDot(stroke,point,target=boardContext?.ctx){if(!target)return;const location=boardXY(point);target.globalCompositeOperation=stroke.tool==='eraser'?'destination-out':'source-over';target.globalAlpha=boardStrokeAlpha(stroke);target.beginPath();target.arc(location.x,location.y,boardStrokeWidth(stroke,point)/2,0,Math.PI*2);target.fillStyle=stroke.color;target.fill();target.globalAlpha=1;target.globalCompositeOperation='source-over';}
+function drawBoardSegment(target,stroke,fromPoint,toPoint){const from=boardXY(fromPoint),to=boardXY(toPoint);target.globalCompositeOperation=stroke.tool==='eraser'?'destination-out':'source-over';target.globalAlpha=boardStrokeAlpha(stroke);target.strokeStyle=stroke.color;target.lineWidth=(boardStrokeWidth(stroke,fromPoint)+boardStrokeWidth(stroke,toPoint))/2;target.lineCap=stroke.tool==='marker'?'square':'round';target.lineJoin='round';target.beginPath();target.moveTo(from.x,from.y);target.lineTo(to.x,to.y);target.stroke();target.globalAlpha=1;target.globalCompositeOperation='source-over';}
+function drawBoardShape(ctx,stroke){if(!stroke?.points?.[0]||!stroke?.points?.[1])return;const start=boardXY(stroke.points[0]),end=boardXY(stroke.points[1]),left=Math.min(start.x,end.x),top=Math.min(start.y,end.y),width=Math.abs(end.x-start.x),height=Math.abs(end.y-start.y);ctx.globalCompositeOperation='source-over';ctx.globalAlpha=boardStrokeAlpha(stroke);ctx.strokeStyle=stroke.color;ctx.lineWidth=stroke.width;ctx.lineCap='round';ctx.lineJoin='round';ctx.beginPath();if(stroke.shape==='rectangle')ctx.rect(left,top,width,height);else if(stroke.shape==='ellipse')ctx.ellipse(left+width/2,top+height/2,width/2,height/2,0,0,Math.PI*2);else{ctx.moveTo(start.x,start.y);ctx.lineTo(end.x,end.y);if(stroke.shape==='arrow'){const angle=Math.atan2(end.y-start.y,end.x-start.x),head=Math.min(24,Math.max(10,stroke.width*3.5));ctx.moveTo(end.x,end.y);ctx.lineTo(end.x-head*Math.cos(angle-Math.PI/6),end.y-head*Math.sin(angle-Math.PI/6));ctx.moveTo(end.x,end.y);ctx.lineTo(end.x-head*Math.cos(angle+Math.PI/6),end.y-head*Math.sin(angle+Math.PI/6));}}ctx.stroke();ctx.globalAlpha=1;}
 function clearBoardPreview(){if(!boardContext?.previewCtx)return;const {previewCanvas,previewCtx,dpr}=boardContext;previewCtx.clearRect(0,0,previewCanvas.width/dpr,previewCanvas.height/dpr);}
 function drawBoardShapePreview(){if(!boardContext?.currentStroke||boardContext.currentStroke.tool!=='shape')return;clearBoardPreview();drawBoardShape(boardContext.previewCtx,boardContext.currentStroke);}
-function drawBoardStroke(stroke){if(!stroke?.points?.length)return;if(stroke.tool==='shape'){drawBoardShape(boardContext.ctx,stroke);return;}drawBoardDot(stroke,stroke.points[0]);if(stroke.points.length<2)return;const {ctx}=boardContext;ctx.globalCompositeOperation=stroke.tool==='eraser'?'destination-out':'source-over';ctx.globalAlpha=stroke.tool==='highlighter'?.24:stroke.tool==='pencil'?.72:1;ctx.strokeStyle=stroke.color;ctx.lineWidth=stroke.width*(stroke.tool==='highlighter'?2.6:1);ctx.beginPath();const first=boardXY(stroke.points[0]);ctx.moveTo(first.x,first.y);for(const point of stroke.points.slice(1)){const location=boardXY(point);ctx.lineTo(location.x,location.y);}ctx.stroke();ctx.globalAlpha=1;}
-function redrawBoard(){if(!boardContext)return;const {canvas,ctx,dpr}=boardContext;ctx.clearRect(0,0,canvas.width/dpr,canvas.height/dpr);for(const stroke of boardContext.history)drawBoardStroke(stroke);ctx.globalCompositeOperation='source-over';ctx.globalAlpha=1;clearBoardPreview();}
-function syncBoardToolbar(){if(!boardContext)return;const toolbar=$('#dos-board-toolbar');toolbar?.querySelectorAll('[data-action="board-pen"],[data-action="board-eraser"],[data-action="board-shape"]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.action===`board-${boardContext.tool}`)));const pen=toolbar?.querySelector('[data-action="board-pen"] img'),shape=toolbar?.querySelector('[data-action="board-shape"] img');if(pen)pen.src=`/assets/icons/${boardContext.penType==='pencil'?'pencil':boardContext.penType==='highlighter'?'highlighter':'pen-tool'}.svg`;if(shape)shape.src=`/assets/icons/${boardContext.shapeType==='ellipse'?'circle':boardContext.shapeType==='line'?'minus':boardContext.shapeType==='arrow'?'arrow-up-right':'square'}.svg`;toolbar?.querySelector('[data-action="board-pen"] i')?.style.setProperty('--swatch',boardContext.color);}
+function drawBoardStroke(stroke,target=boardContext?.ctx){if(!target||!stroke?.points?.length||['clear-page','erase-strokes'].includes(stroke.tool))return;if(stroke.tool==='shape'){drawBoardShape(target,stroke);return;}drawBoardDot(stroke,stroke.points[0],target);for(let index=1;index<stroke.points.length;index++)drawBoardSegment(target,stroke,stroke.points[index-1],stroke.points[index]);}
+function redrawBoard(){if(!boardContext)return;const {canvas,ctx,dpr}=boardContext;ctx.clearRect(0,0,canvas.width/dpr,canvas.height/dpr);const history=boardContext.history,lastClear=history.map(item=>item?.tool).lastIndexOf('clear-page'),visibleHistory=lastClear<0?history:history.slice(lastClear+1),erased=new Set(visibleHistory.filter(item=>item?.tool==='erase-strokes').flatMap(item=>item.targetIds||[]));for(const id of boardContext.currentEraseTargets||[])erased.add(id);for(const stroke of visibleHistory)if(!['clear-page','erase-strokes'].includes(stroke?.tool)&&!erased.has(stroke.id))drawBoardStroke(stroke,ctx);ctx.globalCompositeOperation='source-over';ctx.globalAlpha=1;clearBoardPreview();}
+function boardSegmentDistance(point,a,b){const dx=b.x-a.x,dy=b.y-a.y,length=dx*dx+dy*dy,t=length?Math.max(0,Math.min(1,((point.x-a.x)*dx+(point.y-a.y)*dy)/length)):0;return Math.hypot(point.x-(a.x+t*dx),point.y-(a.y+t*dy));}
+function boardStrokeHitTest(stroke,point,radius){if(!stroke?.points?.length)return false;const target=boardXY(point),points=stroke.points.map(boardXY),hitRadius=radius+(Number(stroke.width)||1)/2;if(stroke.tool==='shape'&&points.length>1){const [a,b]=points,left=Math.min(a.x,b.x),right=Math.max(a.x,b.x),top=Math.min(a.y,b.y),bottom=Math.max(a.y,b.y);if(stroke.shape==='rectangle'){const edges=[[{x:left,y:top},{x:right,y:top}],[{x:right,y:top},{x:right,y:bottom}],[{x:right,y:bottom},{x:left,y:bottom}],[{x:left,y:bottom},{x:left,y:top}]];return edges.some(([start,end])=>boardSegmentDistance(target,start,end)<=hitRadius);}if(stroke.shape==='ellipse'){const rx=(right-left)/2,ry=(bottom-top)/2,cx=left+rx,cy=top+ry;if(!rx||!ry)return false;let previous={x:cx+rx,y:cy};for(let index=1;index<=48;index++){const angle=index/48*Math.PI*2,next={x:cx+Math.cos(angle)*rx,y:cy+Math.sin(angle)*ry};if(boardSegmentDistance(target,previous,next)<=hitRadius)return true;previous=next;}return false;}}
+  if(points.length===1)return Math.hypot(points[0].x-target.x,points[0].y-target.y)<=hitRadius;for(let index=1;index<points.length;index++)if(boardSegmentDistance(target,points[index-1],points[index])<=hitRadius)return true;return false;}
+function collectBoardEraserTargets(point){if(!boardContext?.currentEraseTargets)return;const history=boardContext.history,lastClear=history.map(item=>item?.tool).lastIndexOf('clear-page'),visible=lastClear<0?history:history.slice(lastClear+1),erased=new Set(visible.filter(item=>item?.tool==='erase-strokes').flatMap(item=>item.targetIds||[]));let changed=false;for(const stroke of visible){if(!stroke?.id||erased.has(stroke.id)||boardContext.currentEraseTargets.has(stroke.id)||['eraser','laser','clear-page','erase-strokes'].includes(stroke.tool))continue;if(boardStrokeHitTest(stroke,point,boardContext.eraserWidth/2)){boardContext.currentEraseTargets.add(stroke.id);changed=true;}}if(changed)redrawBoard();}
+function drawBoardEraserCursor(point){if(!boardContext?.previewCtx)return;clearBoardPreview();const target=boardXY(point),ctx=boardContext.previewCtx,radius=boardContext.eraserWidth/2;ctx.save();ctx.globalAlpha=.8;ctx.strokeStyle='#007aff';ctx.lineWidth=1.5;ctx.setLineDash([4,3]);ctx.beginPath();ctx.arc(target.x,target.y,radius,0,Math.PI*2);ctx.stroke();ctx.restore();}
+function syncBoardToolbar(){if(!boardContext)return;const toolbar=$('#dos-board-toolbar');toolbar?.querySelectorAll('[data-action="board-pen"],[data-action="board-eraser"],[data-action="board-shape"]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.action===`board-${boardContext.tool}`)));const pen=toolbar?.querySelector('[data-action="board-pen"] img'),shape=toolbar?.querySelector('[data-action="board-shape"] img');if(pen)pen.src=`/assets/icons/${boardContext.penType==='pencil'?'pencil':boardContext.penType==='highlighter'?'highlighter':boardContext.penType==='brush'||boardContext.penType==='marker'?'paintbrush':'pen-tool'}.svg`;if(shape)shape.src=`/assets/icons/${boardContext.shapeType==='ellipse'?'circle':boardContext.shapeType==='line'?'minus':boardContext.shapeType==='arrow'?'arrow-up-right':'square'}.svg`;toolbar?.querySelector('[data-action="board-pen"] i')?.style.setProperty('--swatch',boardContext.color);}
 function resizeBoard(){
   if(activeApp!=='whiteboard'||boardContext?.drawing||boardResizeFrame)return;
   const canvas=$('#dos-board-canvas'),rect=canvas?.getBoundingClientRect(),dpr=Math.min(2,window.devicePixelRatio||1);
@@ -1275,17 +1382,17 @@ function resizeBoard(){
   boardResizeFrame=requestAnimationFrame(()=>{boardResizeFrame=0;if(activeApp==='whiteboard'&&!boardContext?.drawing)renderWhiteboard();});
 }
 function updateBoardHistoryButtons(){const page=currentBoardPage(),undo=$('#dos-board-toolbar [data-action="board-undo"]'),redo=$('#dos-board-toolbar [data-action="board-redo"]');if(undo)undo.disabled=!page.history.length;if(redo)redo.disabled=!page.redo.length;}
-function clearBoard(){if(!boardContext)return;boardContext.history.length=0;boardContext.redo.length=0;redrawBoard();updateBoardHistoryButtons();}
-function clearBoardSession(){boardResizeObserver?.disconnect();boardResizeObserver=null;if(boardResizeFrame){cancelAnimationFrame(boardResizeFrame);boardResizeFrame=0;}for(const page of boardPages){page.history.length=0;page.redo.length=0;}boardPages=[];boardPageIndex=0;boardContext=null;}
+function clearBoard(){if(!boardContext)return;boardContext.history.push({tool:'clear-page',id:crypto.randomUUID?.()||`clear_${Date.now()}`,points:[]});boardContext.redo.length=0;redrawBoard();updateBoardHistoryButtons();}
+function clearBoardSession(){boardResizeObserver?.disconnect();boardResizeObserver=null;if(boardResizeFrame){cancelAnimationFrame(boardResizeFrame);boardResizeFrame=0;}if(boardContext?.laserTimer)window.clearTimeout(boardContext.laserTimer);for(const page of boardPages){page.history.length=0;page.redo.length=0;}boardPages=[];boardPageIndex=0;boardContext=null;}
 function undoBoard(){if(!boardContext||!boardContext.history.length)return;boardContext.redo.push(boardContext.history.pop());redrawBoard();updateBoardHistoryButtons();}
 function redoBoard(){if(!boardContext||!boardContext.redo.length)return;boardContext.history.push(boardContext.redo.pop());redrawBoard();updateBoardHistoryButtons();}
 function switchBoardPage(index){if(index<0||index>=boardPages.length)return;closeBoardPanels();boardPageIndex=index;boardContext=null;renderWhiteboard();}
-function createBoardPage(){const prefs=readBoardPreferences();boardPages.push(newBoardPage({background:currentBoardPage().background||prefs.background}));boardPageIndex=boardPages.length-1;boardContext=null;renderWhiteboard();}
-function duplicateBoardPage(index=boardPageIndex){const source=boardPages[index];if(!source||boardPages.length>=100){setStatus('白板最多保留 100 页。','info',2200);return;}const clone=newBoardPage({title:`${source.title} 副本`,background:source.background,history:structuredClone(source.history),redo:[]});boardPages.splice(index+1,0,clone);boardPageIndex=index+1;boardContext=null;renderWhiteboard();}
+function createBoardPage(){const prefs=readBoardPreferences(),current=currentBoardPage();boardPages.push(newBoardPage({background:current.background||prefs.background,backgroundColor:current.backgroundColor||prefs.backgroundColor}));boardPageIndex=boardPages.length-1;boardContext=null;renderWhiteboard();}
+function duplicateBoardPage(index=boardPageIndex){const source=boardPages[index];if(!source||boardPages.length>=100){setStatus('白板最多保留 100 页。','info',2200);return;}const clone=newBoardPage({title:`${source.title} 副本`,background:source.background,backgroundColor:source.backgroundColor,history:structuredClone(source.history),redo:[]});boardPages.splice(index+1,0,clone);boardPageIndex=index+1;boardContext=null;renderWhiteboard();}
 function deleteBoardPage(index=boardPageIndex){if(boardPages.length<=1)return;const activeId=boardPages[boardPageIndex]?.id,wasActive=boardPages[index]?.id===activeId;boardPages.splice(index,1);boardPageIndex=wasActive?Math.min(index,boardPages.length-1):Math.max(0,boardPages.findIndex(page=>page.id===activeId));boardContext=null;renderWhiteboard();}
 function openClearBoardDialog(){overlayRoot.innerHTML='<div class="dos-dialog-backdrop" data-board-dialog-backdrop><section class="dos-dialog" role="alertdialog" aria-modal="true" aria-labelledby="dos-clear-board-title"><h2 id="dos-clear-board-title">清空本页白板？</h2><p>当前本地笔迹将被清除。退出白板时也会按规则清空本次会话内容。</p><div class="dos-dialog-actions"><button class="dos-action" data-action="cancel-board-clear">取消</button><button class="dos-action dos-action--primary" data-action="confirm-board-clear">清空画布</button></div></section></div>';overlayRoot.querySelector('[data-action="cancel-board-clear"]')?.focus();}
 function closeBoardDialog(){overlayRoot.replaceChildren();pendingBoardDestination='home';}
-function boardHasContent(){return boardPages.some(page=>Array.isArray(page.history)&&page.history.length>0);}
+function boardHasContent(){return boardPages.some(page=>{const history=Array.isArray(page.history)?page.history:[],lastClear=history.map(item=>item?.tool).lastIndexOf('clear-page'),visible=lastClear<0?history:history.slice(lastClear+1),erased=new Set(visible.filter(item=>item?.tool==='erase-strokes').flatMap(item=>item.targetIds||[]));return visible.some(item=>!['clear-page','erase-strokes'].includes(item?.tool)&&!erased.has(item?.id));});}
 function openBoardExitDialog(destination='home'){
   pendingBoardDestination=apps.some(item=>item.id===destination)?destination:'home';
   overlayRoot.innerHTML='<div class="dos-dialog-backdrop" data-board-exit-backdrop><section class="dos-dialog" role="alertdialog" aria-modal="true" aria-labelledby="dos-board-exit-title"><h2 id="dos-board-exit-title">结束白板会话？</h2><p>离开后会按白板规则清除本次会话笔迹，并保留画布背景与画笔偏好。可先下载当前页图片。</p><div class="dos-dialog-actions"><button class="dos-action" data-action="board-exit-stay">继续绘制</button><button class="dos-action" data-action="board-exit-export">下载当前页 PNG</button><button class="dos-action dos-action--primary" data-action="board-exit-confirm">退出并清空</button></div></section></div>';
@@ -1295,11 +1402,12 @@ async function exportCurrentBoardPage(){
   const source=boardContext?.canvas;if(!source)return false;
   const output=document.createElement('canvas');output.width=source.width;output.height=source.height;
   const context=output.getContext('2d');if(!context)return false;
-  const background=boardContext.page?.background||'white';context.fillStyle=background==='dark'?'#1c1c1e':'#ffffff';context.fillRect(0,0,output.width,output.height);
-  if(background==='grid'){
-    const step=Math.max(12,Math.round(24*boardContext.dpr));context.strokeStyle='#e5e5ea';context.lineWidth=Math.max(1,boardContext.dpr);
-    context.beginPath();for(let x=0;x<output.width;x+=step){context.moveTo(x,0);context.lineTo(x,output.height);}for(let y=0;y<output.height;y+=step){context.moveTo(0,y);context.lineTo(output.width,y);}context.stroke();
-  }
+  const background=boardContext.page?.background||'white',backgroundColors={white:'#ffffff',cream:'#f5f0e6',gray:'#e8e8ed',green:'#173f35',blue:'#163354',black:'#111111',grid:'#ffffff',graph:'#ffffff',lines:'#ffffff',dots:'#ffffff',custom:boardContext.page?.backgroundColor||'#ffffff'};
+  context.fillStyle=backgroundColors[background]||'#ffffff';context.fillRect(0,0,output.width,output.height);
+  const step=Math.max(12,Math.round(24*boardContext.dpr));
+  if(['grid','graph'].includes(background)){context.strokeStyle='rgba(60,60,67,.16)';context.lineWidth=Math.max(1,boardContext.dpr);context.beginPath();for(let x=0;x<output.width;x+=step){context.moveTo(x,0);context.lineTo(x,output.height);}for(let y=0;y<output.height;y+=step){context.moveTo(0,y);context.lineTo(output.width,y);}context.stroke();}
+  else if(background==='lines'){context.strokeStyle='rgba(60,60,67,.18)';context.lineWidth=Math.max(1,boardContext.dpr);context.beginPath();for(let y=0;y<output.height;y+=Math.round(step*1.16)){context.moveTo(0,y);context.lineTo(output.width,y);}context.stroke();}
+  else if(background==='dots'){context.fillStyle='rgba(60,60,67,.3)';for(let x=0;x<output.width;x+=step)for(let y=0;y<output.height;y+=step){context.beginPath();context.arc(x,y,Math.max(1,boardContext.dpr),0,Math.PI*2);context.fill();}}
   context.drawImage(source,0,0);
   const blob=await new Promise(resolve=>output.toBlob(resolve,'image/png'));
   if(!blob)throw new Error('浏览器无法生成白板图片。');
@@ -1628,74 +1736,62 @@ function renderDock() {
   dock.setAttribute('aria-label',compact?'常用应用 Dock；其他应用可从顶部应用中心打开':'应用 Dock');
   dock.innerHTML = visibleDockApps.map(item => `<button class="dos-dock-button" data-open-app="${item.id}" aria-label="${escapeHtml(item.name)}" aria-current="${active===item.id?'page':'false'}" aria-haspopup="${windowManager.snapshot.secondaryApp===item.id?'true':'false'}" title="${escapeHtml(item.name)}">${icon(item.icon)}</button>`).join('');
   dock.dataset.position = configured.dock_position === 'left' ? 'left' : 'bottom';
-  const hideForWorkspace = activeApp === 'whiteboard' || Boolean(embeddedApp);
-  const hideForPreference = configured.dock_auto_hide !== false && activeApp !== 'home' && !dockTemporarilyVisible;
-  const hideForFocus = document.body.dataset.focusHideDock === 'true';
-  setDockHidden(hideForWorkspace || hideForPreference || hideForFocus);
-}
-function setDockHidden(hidden) {
-  dock.dataset.hidden = String(hidden);
-  dock.inert = hidden;
-  dock.setAttribute('aria-hidden', String(hidden));
-  document.body.dataset.dockHidden=String(hidden);
-  const reveal=$('#dos-dock-reveal');
-  const canReveal=hidden&&activeApp!=='whiteboard'&&!embeddedApp&&document.body.dataset.focusHideDock!=='true';
-  if(reveal)reveal.hidden=!canReveal;
-  window.clearTimeout(dockRevealTimer);
-  if(canReveal)dockRevealTimer=window.setTimeout(()=>{if(reveal&&!reveal.matches(':hover,:focus-visible'))reveal.hidden=true;},900);
-}
-function setTopbarCollapsed(collapsed){
-  topbarCollapsed=Boolean(collapsed)&&!embeddedApp&&activeApp!=='whiteboard';
-  document.body.dataset.topbarCollapsed=String(topbarCollapsed);
-  const toggle=$('.dos-topbar-collapse'),reveal=$('#dos-topbar-reveal');
-  toggle?.setAttribute('aria-expanded',String(!topbarCollapsed));
-  if(toggle)toggle.setAttribute('aria-label',topbarCollapsed?'显示系统栏':'收起系统栏');
-  const canReveal=topbarCollapsed&&activeApp!=='whiteboard'&&!embeddedApp;
-  if(reveal)reveal.hidden=!canReveal;
-  window.clearTimeout(topbarRevealTimer);
-  if(canReveal)topbarRevealTimer=window.setTimeout(()=>{if(reveal&&!reveal.matches(':hover,:focus-visible'))reveal.hidden=true;},900);
-}
-function revealTopbarAtEdge(event){
-  if(!topbarCollapsed||activeApp==='home'||activeApp==='whiteboard'||embeddedApp||event.clientY>10||event.target.closest('#dos-topbar-reveal'))return;
-  if(event.type==='pointerdown'&&event.pointerType==='touch'){setTopbarCollapsed(false);return;}
-  const reveal=$('#dos-topbar-reveal');
-  if(!reveal)return;
-  reveal.hidden=false;
-  window.clearTimeout(topbarRevealTimer);
-  topbarRevealTimer=window.setTimeout(()=>{if(reveal&&!reveal.matches(':hover,:focus-visible'))reveal.hidden=true;},900);
-}
-function revealDockAtEdge(event) {
-  const configured = config();
-  if (!configured.dock_auto_hide || activeApp === 'home' || activeApp === 'whiteboard') return;
-  const atEdge = configured.dock_position === 'left'
-    ? event.clientX <= 14
-    : event.clientY >= window.innerHeight - 16;
-  if (!atEdge && !dock.contains(event.target)) {
-    if (dockTemporarilyVisible) {
-      window.clearTimeout(dockHideTimer);
-      dockHideTimer = window.setTimeout(() => {
-        dockTemporarilyVisible = false;
-        renderDock();
-      }, 1800);
-    }
-    return;
+  if (configured.show_dock === false && dockTemporarilyVisible && !embeddedApp) {
+    dock.insertAdjacentHTML('beforeend', `<button class="dos-dock-button dos-dock-dismiss" data-action="dock-temporary-hide" aria-label="暂时收起 Dock" title="暂时收起 Dock">${icon('chevron-down')}</button>`);
   }
-  dockTemporarilyVisible = true;
-  setDockHidden(false);
-  window.clearTimeout(dockHideTimer);
-  dockHideTimer = window.setTimeout(() => {
-    dockTemporarilyVisible = false;
-    renderDock();
-  }, 1800);
+  renderSystemChrome();
+}
+function renderSystemChrome() {
+  const configured=config();
+  const topbar=$('#dos-topbar');
+  // Whiteboard is an exclusive, full-screen workspace with its own return and
+  // tool navigation. This is a transient workspace rule: it never changes the
+  // saved topbar/Dock preferences used by the other Display OS apps.
+  const dedicatedWhiteboard=activeApp==='whiteboard';
+  const topbarHidden=Boolean(embeddedApp)||dedicatedWhiteboard||(configured.show_topbar===false&&!topbarTemporarilyVisible);
+  const dockHidden=Boolean(embeddedApp)||dedicatedWhiteboard||(configured.show_dock===false&&!dockTemporarilyVisible);
+  if(topbar){topbar.inert=topbarHidden;topbar.setAttribute('aria-hidden',String(topbarHidden));topbar.dataset.hidden=String(topbarHidden);}
+  dock.inert=dockHidden;
+  dock.setAttribute('aria-hidden',String(dockHidden));
+  dock.dataset.hidden=String(dockHidden);
+  document.body.dataset.topbarHidden=String(topbarHidden);
+  document.body.dataset.dockHidden=String(dockHidden);
+  document.body.dataset.dockPosition=configured.dock_position==='left'?'left':'bottom';
+  const topbarToggle=$('.dos-topbar-collapse');
+  if(topbarToggle){
+    topbarToggle.hidden=configured.show_topbar!==false||topbarHidden;
+    topbarToggle.setAttribute('aria-label','暂时收起系统栏');
+    topbarToggle.setAttribute('aria-expanded',String(!topbarHidden));
+  }
+}
+function temporarilyRevealNavigation(which) {
+  if(embeddedApp)return;
+  if(which==='topbar'&&config().show_topbar===false){topbarTemporarilyVisible=true;renderSystemChrome();}
+  if(which==='dock'&&config().show_dock===false){dockTemporarilyVisible=true;renderDock();}
+}
+function temporarilyHideNavigation(which) {
+  if(which==='topbar'&&config().show_topbar===false){topbarTemporarilyVisible=false;renderSystemChrome();}
+  if(which==='dock'&&config().show_dock===false){dockTemporarilyVisible=false;renderDock();}
+}
+function revealNavigationAtEdge(event) {
+  if(embeddedApp||activeApp==='whiteboard')return;
+  const configured=config();
+  const touch=event.type==='pointerdown'&&event.pointerType==='touch';
+  const topbarEdge=configured.show_topbar===false&&!topbarTemporarilyVisible&&event.clientY<=12;
+  const dockEdge=configured.show_dock===false&&!dockTemporarilyVisible&&(
+    configured.dock_position==='left'?event.clientX<=12:event.clientY>=window.innerHeight-12
+  );
+  if(!topbarEdge&&!dockEdge)return;
+  // A 12px edge gesture is reserved only when the administrator has hidden
+  // that navigation surface; it does not leave an invisible click overlay.
+  if(touch){event.preventDefault();event.stopImmediatePropagation();}
+  temporarilyRevealNavigation(topbarEdge?'topbar':'dock');
 }
 function setActiveApp(id) {
   if (!['home',...apps.map(item=>item.id)].includes(id)) id='home';
   const previousApp=activeApp;
   if(previousApp==='clock'&&id!=='clock')clockEditorOpen=false;
   activeApp=id;
-  // Teaching apps use the full work surface; the system bar remains available
-  // through its explicit reveal control but does not sit over the first content row.
-  setTopbarCollapsed(id !== 'home');
   if (id==='whiteboard') { /* ownership is acquired before changing the view */ }
   if (!preview && !embeddedApp && id!=='whiteboard') { try { localStorage.setItem(`classnote.display-os.app.${terminalId}`,id); } catch {} }
   const commit=()=>{renderApp(id);renderDock();renderLiveActivities();if(!embeddedApp&&!safeMode)void sendHeartbeat();};
@@ -1734,8 +1830,11 @@ async function openApp(id) {
     if(embeddedApp){setStatus('白板必须在主工作区打开。','info',2500);return;}
     try{await setBoardOwnership(true);}catch(error){setStatus(`白板暂不可用：${error.message}`,'error',6000);return;}
     if(revision!==appOpenRevision){await setBoardOwnership(false).catch(()=>{});return;}
+    // Temporary reveals from another app must not leak past the dedicated
+    // whiteboard workspace; the saved visibility preferences remain intact.
+    topbarTemporarilyVisible=false;dockTemporarilyVisible=false;
   }
-  if(id==='whiteboard'&&activeApp!=='whiteboard'){boardPages=[];boardPageIndex=0;boardContext=null;boardPreferences=readBoardPreferences();ensureBoardPages();}
+  if(id==='whiteboard'&&activeApp!=='whiteboard'){boardPages=[];boardPageIndex=0;boardContext=null;boardInitialToolTapPending=true;boardPreferences=readBoardPreferences();ensureBoardPages();}
   if(!embeddedApp) windowManager.openMain(id);
   selectedEntryId=null;
   if(id==='knowledge'||id==='information') await loadKnowledge({force:true});
@@ -1764,7 +1863,7 @@ async function leaveForClassicOS(){
   if(preview||safeMode||embeddedApp||activeApp==='whiteboard'||params.get('recover')||!window.ClassNoteSystemTransition){location.replace('/display.html');return;}
   try{
     await motionController.preload(['/display.html','/assets/display.js','/assets/system-transition.js'],{timeoutMs:1200});
-    await window.ClassNoteSystemTransition.leave(motionController.snapshot().effect,'/display.html');
+    await window.ClassNoteSystemTransition.leave('spatial-focus','/display.html');
   }catch{location.replace('/display.html');}
 }
 async function refreshState({quiet=false}={}) {
@@ -1817,12 +1916,21 @@ async function timerAction(action){
   try{await api('/api/display/local-control',{method:'POST',body:{action:'timer',timer_action:action,timer_type:settings.timer_type||'countdown',display_mode:settings.timer_display_mode||'fullscreen',duration_seconds:Number(settings.countdown_duration_seconds)||2700,title:settings.timer_title||'课堂计时'}});await refreshState({quiet:true});setStatus('计时指令已发送；状态以终端确认和同步数据为准。','info',3500);}catch(error){setStatus(`计时指令失败：${error.message}`,'error',5000);}
 }
 const clockTick = () => { updateClock(); tickAnnouncements(); };
+workspace.addEventListener('pointerdown',event=>{
+  const control=event.target.closest('[data-action="board-pen"],[data-action="board-eraser"],[data-action="board-shape"]');
+  if(!control||activeApp!=='whiteboard'||!boardContext)return;
+  window.clearTimeout(boardToolPressTimer);
+  const targetTool=control.dataset.action==='board-pen'?'pen':control.dataset.action==='board-eraser'?'eraser':'shape';
+  boardToolPressTimer=window.setTimeout(()=>{
+    if(!boardContext||activeApp!=='whiteboard')return;
+    boardToolPressTimer=0;boardContext.tool=targetTool;closeBoardPanels();setBoardSettingsPanel(targetTool,true);syncBoardToolbar();suppressBoardToolClickUntil=Date.now()+700;
+  },420);
+});
+document.addEventListener('pointerup',()=>{window.clearTimeout(boardToolPressTimer);boardToolPressTimer=0;},true);
+document.addEventListener('pointercancel',()=>{window.clearTimeout(boardToolPressTimer);boardToolPressTimer=0;},true);
 workspace.addEventListener('click',event=>{
   if(!event.target.closest('.dos-secondary-window')&&windowManager.snapshot.focusedWindow!=='main')windowManager.focus('main');
-  const dockControl=event.target.closest('[data-action="dock-toggle"]');
-  if(dockControl){dockTemporarilyVisible=true;renderDock();window.clearTimeout(dockHideTimer);dockHideTimer=window.setTimeout(()=>{dockTemporarilyVisible=false;renderDock();},3500);return;}
-  const topbarControl=event.target.closest('[data-action="topbar-toggle"]');
-  if(topbarControl){setTopbarCollapsed(!topbarCollapsed);return;}
+  if(event.target.closest('[data-action="dock-temporary-hide"]')){temporarilyHideNavigation('dock');return;}
   const open=event.target.closest('[data-open-app]');if(open){void openApp(open.dataset.openApp);return;}
   if(activeApp==='settings'&&handleSettingsTransferClick(event))return;
   if(activeApp==='settings'&&handleMotionSettingsClick(event))return;
@@ -1834,13 +1942,15 @@ workspace.addEventListener('click',event=>{
   if(requestedCourseView&&['week','today','next'].includes(requestedCourseView)){courseView=requestedCourseView;try{localStorage.setItem(`classnote.display-os.course-view.${terminalId}`,courseView);}catch{}renderCourses();return;}
   const entry=event.target.closest('button[data-entry-id]');if(entry){selectedEntryId=entry.dataset.entryId;knowledgeHistoryOpen=false;knowledgeToolsOpen=false;saveKnowledgeSelection(selectedEntryId);renderKnowledge();return;}
   const penType=event.target.closest('[data-board-pen-type]')?.dataset.boardPenType;
-  if(penType&&boardContext){const prefs=readBoardPreferences();prefs.penType=penType;boardContext.penType=penType;boardContext.tool='pen';saveBoardPreferences();closeBoardPanels();syncBoardToolbar();return;}
+  if(penType&&boardContext&&BOARD_PEN_TYPES.includes(penType)){const prefs=readBoardPreferences(),pen=selectBoardPen(prefs,penType);boardContext.penType=penType;boardContext.color=pen.color;boardContext.brushWidth=pen.width;boardContext.opacity=pen.opacity;boardContext.tool='pen';saveBoardPreferences();closeBoardPanels();syncBoardToolbar();return;}
+  const eraserMode=event.target.closest('[data-board-eraser-mode]')?.dataset.boardEraserMode;
+  if(eraserMode&&boardContext&&['area','stroke'].includes(eraserMode)){const prefs=readBoardPreferences();prefs.eraserMode=eraserMode;boardContext.eraserMode=eraserMode;saveBoardPreferences();$('#dos-board-settings-panel').querySelectorAll('[data-board-eraser-mode]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.boardEraserMode===eraserMode)));return;}
   const shapeType=event.target.closest('button[data-board-shape]')?.dataset.boardShape;
   if(shapeType&&boardContext&&['line','rectangle','ellipse','arrow'].includes(shapeType)){const prefs=readBoardPreferences();prefs.shapeType=shapeType;boardContext.shapeType=shapeType;boardContext.tool='shape';saveBoardPreferences();closeBoardPanels();syncBoardToolbar();$('#dos-board-settings-panel').querySelectorAll('[data-board-shape]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.boardShape===shapeType)));return;}
   const swatch=event.target.closest('button[data-board-color]')?.dataset.boardColor;
-  if(swatch&&boardContext){readBoardPreferences().color=swatch;boardContext.color=swatch;saveBoardPreferences();$('#dos-board-settings-panel').querySelectorAll('[data-board-color]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.boardColor.toLowerCase()===swatch.toLowerCase())));syncBoardToolbar();return;}
+  if(swatch&&boardContext){const prefs=readBoardPreferences();updateBoardPenPreference(prefs,'color',swatch);rememberBoardColor(prefs,swatch);boardContext.color=swatch;saveBoardPreferences();const customColor=$('[data-board-custom-color]');if(customColor)customColor.value=swatch;$('#dos-board-settings-panel').querySelectorAll('[data-board-color]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.boardColor.toLowerCase()===swatch.toLowerCase())));updateBoardRecentColorControl();syncBoardToolbar();return;}
   const background=event.target.closest('button[data-board-background]')?.dataset.boardBackground;
-  if(background&&BOARD_BACKGROUNDS.includes(background)&&boardContext){boardContext.page.background=background;const prefs=readBoardPreferences();prefs.background=background;if(background==='dark'&&['#202124','#1c1c1e','#000000'].includes(prefs.color.toLowerCase()))prefs.color='#ffffff';if(background!=='dark'&&prefs.color.toLowerCase()==='#ffffff')prefs.color='#202124';boardContext.color=prefs.color;saveBoardPreferences();$('#dos-board').dataset.background=background;$('#dos-board-toolbar [data-action="board-pen"] i')?.style.setProperty('--swatch',prefs.color);$('#dos-board-settings-panel').querySelectorAll('[data-board-color]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.boardColor.toLowerCase()===prefs.color.toLowerCase())));$('#dos-board-settings-panel').querySelectorAll('[data-board-background]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.boardBackground===background)));return;}
+  if(background&&BOARD_BACKGROUNDS.includes(background)&&boardContext){const prefs=readBoardPreferences();boardContext.page.background=background;if(background==='custom'){boardContext.page.backgroundColor=boardContext.page.backgroundColor||prefs.backgroundColor;prefs.backgroundColor=boardContext.page.backgroundColor;}prefs.background=background;saveBoardPreferences();$('#dos-board').dataset.background=background;$('#dos-board').style.setProperty('--board-custom-background',boardContext.page.backgroundColor||prefs.backgroundColor);$('#dos-board-settings-panel').querySelectorAll('[data-board-background]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.boardBackground===background)));const color=$('[data-board-custom-background]');if(color)color.value=boardContext.page.backgroundColor||prefs.backgroundColor;return;}
   const actionControl=event.target.closest('[data-action]');const action=actionControl?.dataset.action;if(!action)return;
   if(action==='home'){void closeToHome();return;}if(action==='launcher'){if(!embeddedApp)openWindowManager();return;}
   if(action==='knowledge-tools'){knowledgeToolsOpen=!knowledgeToolsOpen;renderKnowledge();return;}
@@ -1855,7 +1965,7 @@ workspace.addEventListener('click',event=>{
   if(action==='wm-close'){windowManager.closeSecondary();return;}
   if(action==='wm-restore'){windowManager.restoreSecondary();return;}
   if(action==='wm-focus'){windowManager.focus('secondary');return;}
-  if(['board-pen','board-eraser','board-shape'].includes(action)&&boardContext){const targetTool=action==='board-pen'?'pen':action==='board-eraser'?'eraser':'shape';if(boardContext.tool===targetTool){const panel=$('#dos-board-settings-panel');panel.hidden=!panel.hidden;actionControl.setAttribute('aria-expanded',String(!panel.hidden));$('#dos-board-pages-panel').hidden=true;$('#dos-board-toolbar [data-action="board-pages"]')?.setAttribute('aria-expanded','false');}else{boardContext.tool=targetTool;closeBoardPanels();}syncBoardToolbar();return;}
+  if(['board-pen','board-eraser','board-shape'].includes(action)&&boardContext){if(Date.now()<suppressBoardToolClickUntil){suppressBoardToolClickUntil=0;event.preventDefault();return;}const targetTool=action==='board-pen'?'pen':action==='board-eraser'?'eraser':'shape';if(boardContext.tool===targetTool){if(boardInitialToolTapPending){boardInitialToolTapPending=false;closeBoardPanels();syncBoardToolbar();return;}const opening=$('#dos-board-settings-panel').hidden;setBoardSettingsPanel(targetTool,opening);$('#dos-board-pages-panel').hidden=true;$('#dos-board-toolbar [data-action="board-pages"]')?.setAttribute('aria-expanded','false');}else{boardContext.tool=targetTool;boardInitialToolTapPending=false;closeBoardPanels();}syncBoardToolbar();return;}
   if(action==='board-pages'){const panel=$('#dos-board-pages-panel');if(!panel)return;const opening=panel.hidden;closeBoardPanels();panel.hidden=!opening;actionControl.setAttribute('aria-expanded',String(opening));if(opening)renderBoardPagePanel();return;}
   if(action==='board-page-prev'){switchBoardPage(boardPageIndex-1);return;}
   if(action==='board-page-next'){switchBoardPage(boardPageIndex+1);return;}
@@ -1939,9 +2049,27 @@ overlayRoot.addEventListener('input',event=>{if(event.target.matches('[data-wm-r
 workspace.addEventListener('input',event=>{
   if(!boardContext)return;
   const prefs=readBoardPreferences();
-  if(event.target.matches('[data-board-width]')){prefs.width=Number(event.target.value);boardContext.brushWidth=prefs.width;event.target.nextElementSibling.value=`${prefs.width}px`;}
+  if(event.target.matches('[data-board-width]')){const pen=updateBoardPenPreference(prefs,'width',Number(event.target.value));boardContext.brushWidth=pen.width;event.target.nextElementSibling.value=`${pen.width}px`;}
+  if(event.target.matches('[data-board-opacity]')){const pen=updateBoardPenPreference(prefs,'opacity',Number(event.target.value)/100);boardContext.opacity=pen.opacity;event.target.nextElementSibling.value=`${event.target.value}%`;}
   if(event.target.matches('[data-board-eraser-width]')){prefs.eraserWidth=Number(event.target.value);boardContext.eraserWidth=prefs.eraserWidth;event.target.nextElementSibling.value=`${prefs.eraserWidth}px`;}
-  if(event.target.matches('[data-board-width],[data-board-eraser-width]'))saveBoardPreferences();
+  if(event.target.matches('[data-board-width],[data-board-opacity],[data-board-eraser-width]'))saveBoardPreferences();
+});
+workspace.addEventListener('change',event=>{
+  const input=event.target.closest('[data-board-custom-color]');
+  const backgroundInput=event.target.closest('[data-board-custom-background]');
+  if(!boardContext)return;
+  if(backgroundInput){
+    const value=backgroundInput.value.trim();
+    if(!/^#[0-9a-fA-F]{6}$/.test(value)){backgroundInput.setCustomValidity('请输入 # 加 6 位十六进制颜色，例如 #ffffff。');backgroundInput.reportValidity();backgroundInput.value=boardContext.page.backgroundColor||'#ffffff';return;}
+    backgroundInput.setCustomValidity('');const prefs=readBoardPreferences(),color=value.toLowerCase();prefs.background='custom';prefs.backgroundColor=color;boardContext.page.background='custom';boardContext.page.backgroundColor=color;$('#dos-board').dataset.background='custom';$('#dos-board').style.setProperty('--board-custom-background',color);saveBoardPreferences();$('#dos-board-settings-panel').querySelectorAll('[data-board-background]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.boardBackground==='custom')));return;
+  }
+  if(!input)return;
+  const value=input.value.trim();
+  if(!/^#[0-9a-fA-F]{6}$/.test(value)){input.setCustomValidity('请输入 # 加 6 位十六进制颜色，例如 #202124。');input.reportValidity();input.value=boardContext.color;return;}
+  input.setCustomValidity('');
+  const color=value.toLowerCase(),prefs=readBoardPreferences();updateBoardPenPreference(prefs,'color',color);rememberBoardColor(prefs,color);boardContext.color=color;saveBoardPreferences();updateBoardRecentColorControl();
+  $('#dos-board-settings-panel').querySelectorAll('[data-board-color]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.boardColor.toLowerCase()===color)));
+  syncBoardToolbar();
 });
 workspace.addEventListener('input',event=>{if(!event.target.matches('[data-clock-setting]'))return;const prefs=readClockPreferences(),key=event.target.dataset.clockSetting;if(!['size','weight','spacing'].includes(key))return;prefs[key]=Number(event.target.value);const output=event.target.nextElementSibling;if(output)output.value=key==='size'?`${prefs[key]}px`:key==='spacing'?`${prefs[key]}px`:String(prefs[key]);saveClockPreferences();applyClockPreferences();updateClock();});
 workspace.addEventListener('input',event=>{
@@ -1964,24 +2092,18 @@ workspace.addEventListener('input',event=>{
   if(next&&cursor!=null)next.setSelectionRange(cursor,cursor);
 });
 workspace.addEventListener('scroll',persistKnowledgePosition,true);
-$('#dos-dock').addEventListener('click',event=>{const button=event.target.closest('[data-open-app]');if(button)void openApp(button.dataset.openApp);});
-window.addEventListener('pointermove',revealDockAtEdge,{passive:true});
-window.addEventListener('pointerdown',revealDockAtEdge,{passive:true});
-window.addEventListener('pointermove',revealTopbarAtEdge,{passive:true});
-window.addEventListener('pointerdown',revealTopbarAtEdge,{passive:true});
-$('#dos-dock').addEventListener('focusin',event=>{if(event.target.closest('[data-open-app]')){dockTemporarilyVisible=true;setDockHidden(false);window.clearTimeout(dockHideTimer);}});
-$('#dos-dock').addEventListener('focusout',()=>{window.clearTimeout(dockHideTimer);dockHideTimer=window.setTimeout(()=>{dockTemporarilyVisible=false;renderDock();},1800);});
-$('.dos-topbar').addEventListener('click',event=>{const open=event.target.closest('[data-open-app]');if(open){void openApp(open.dataset.openApp);return;}if(event.target.closest('[data-action="notifications"]'))openNotificationCenter();else if(event.target.closest('[data-action="focus-open"]'))renderFocusCenter();else if(event.target.closest('[data-action="home"]'))void closeToHome();else if(event.target.closest('[data-action="launcher"]'))openWindowManager();else if(event.target.closest('[data-action="topbar-toggle"]'))setTopbarCollapsed(true);else if(event.target.closest('[data-action="fullscreen"]')){if(document.fullscreenElement)void document.exitFullscreen?.();else void document.documentElement.requestFullscreen?.().catch(()=>setStatus('浏览器未允许全屏；请在终端本地确认。','error',4000));}});
-$('#dos-dock-reveal')?.addEventListener('click',()=>{dockTemporarilyVisible=true;renderDock();window.clearTimeout(dockHideTimer);dockHideTimer=window.setTimeout(()=>{dockTemporarilyVisible=false;renderDock();},3500);});
-$('#dos-topbar-reveal')?.addEventListener('click',()=>setTopbarCollapsed(false));
+$('#dos-dock').addEventListener('click',event=>{if(event.target.closest('[data-action="dock-temporary-hide"]')){temporarilyHideNavigation('dock');return;}const button=event.target.closest('[data-open-app]');if(button)void openApp(button.dataset.openApp);});
+window.addEventListener('pointermove',revealNavigationAtEdge,{passive:true});
+window.addEventListener('pointerdown',revealNavigationAtEdge,{capture:true});
+$('.dos-topbar').addEventListener('click',event=>{const open=event.target.closest('[data-open-app]');if(open){void openApp(open.dataset.openApp);return;}if(event.target.closest('[data-action="notifications"]'))openNotificationCenter();else if(event.target.closest('[data-action="focus-open"]'))renderFocusCenter();else if(event.target.closest('[data-action="home"]'))void closeToHome();else if(event.target.closest('[data-action="launcher"]'))openWindowManager();else if(event.target.closest('[data-action="topbar-toggle"]'))temporarilyHideNavigation('topbar');else if(event.target.closest('[data-action="fullscreen"]')){if(document.fullscreenElement)void document.exitFullscreen?.();else void document.documentElement.requestFullscreen?.().catch(()=>setStatus('浏览器未允许全屏；请在终端本地确认。','error',4000));}});
 document.addEventListener('click',event=>{
   const dismiss=event.target.closest('[data-action="announcement-dismiss"]');
   if(dismiss){announcementCenter.dismiss(Number(dismiss.dataset.id),announcementContext());renderAnnouncementLayer();return;}
   if(event.target.closest('[data-open-app],[data-action="home"],[data-action="announcement-open-app"]'))announcementManualAt=Date.now();
 },true);
-document.addEventListener('keydown',event=>{if(event.key==='F2'){event.preventDefault();setTopbarCollapsed(!topbarCollapsed);return;}if(event.key==='Escape'){if(windowManagerOpen){dismissWindowManager();return;}if(liveActivityOpen){liveActivityOpen=false;renderLiveActivities();return;}if(overlayRoot.querySelector('.dos-notification-backdrop')){closeNotificationCenter();return;}if(overlayRoot.querySelector('.dos-focus-backdrop')){closeFocusCenter();return;}if(overlayRoot.firstElementChild){closeBoardDialog();return;}if(activeApp!=='home')void closeToHome();}else if(event.key==='Home'&&event.altKey){event.preventDefault();void closeToHome();}});
+document.addEventListener('keydown',event=>{if(event.key==='F2'||event.key==='F3'){event.preventDefault();if(activeApp==='whiteboard')return;const c=config(),target=event.key==='F3'?'dock':'topbar',hidden=target==='topbar'?c.show_topbar===false:c.show_dock===false,visible=target==='topbar'?topbarTemporarilyVisible:dockTemporarilyVisible;if(hidden){if(visible)temporarilyHideNavigation(target);else temporarilyRevealNavigation(target);}return;}if(event.key==='Escape'){if(windowManagerOpen){dismissWindowManager();return;}if(liveActivityOpen){liveActivityOpen=false;renderLiveActivities();return;}if(overlayRoot.querySelector('.dos-notification-backdrop')){closeNotificationCenter();return;}if(overlayRoot.querySelector('.dos-focus-backdrop')){closeFocusCenter();return;}if(overlayRoot.firstElementChild){closeBoardDialog();return;}if(activeApp!=='home')void closeToHome();}else if(event.key==='Home'&&event.altKey){event.preventDefault();void closeToHome();}});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&!safeMode){void refreshState({quiet:true}).then(sendHeartbeat).catch(()=>{});}});
-document.addEventListener('fullscreenchange',()=>{renderLiveActivities();setTopbarCollapsed(Boolean(document.fullscreenElement));});
+document.addEventListener('fullscreenchange',()=>{renderLiveActivities();});
 for(const activityEvent of ['pointerdown','pointermove','keydown','wheel','touchstart'])document.addEventListener(activityEvent,()=>{const now=Date.now();if(now-lastInteractionAt>=1000)lastInteractionAt=now;},{passive:true,capture:true});
 window.addEventListener('offline',()=>{activityCenter.push({category:'network',title:'网络连接已断开',detail:'本终端将继续显示已加载内容；依赖服务端的更新暂不可用。',priority:'important',dedupeKey:'network-offline'});if($('.dos-notification-list',overlayRoot))renderNotificationList();setStatus('网络连接已断开，正在使用已加载内容。','info',4500);});
 window.addEventListener('online',()=>{activityCenter.push({category:'network',title:'浏览器网络已恢复',detail:safeMode?'安全模式下不会启动后台同步。':'正在重新校验 ClassNote 服务状态。',dedupeKey:'network-online'});if($('.dos-notification-list',overlayRoot))renderNotificationList();if(!safeMode)void refreshState({quiet:true}).then(sendHeartbeat).catch(()=>{});});
@@ -2022,6 +2144,8 @@ async function boot(){
     const requested=safeMode?'home':apps.some(item=>item.id===appCandidate&&(!embeddedApp||item.windowable!==false))?appCandidate:apps.some(item=>item.id===savedMain)?savedMain:apps.some(item=>item.id===remembered)?remembered:initial;
     await openApp(requested);
     ensureSceneSystem();
+    window.__classnoteSystemReady=true;
+    window.dispatchEvent(new Event('classnote-system-ready'));
     window.dispatchEvent(new Event('classnote-display-os-ready'));
     updateClock();
     if(safeMode)setStatus('安全模式已启用：仅开放桌面、设置与诊断；未清除本地偏好。','info');
