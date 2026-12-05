@@ -184,6 +184,25 @@ export class DisplayWindowManager {
     return this.#commit({ ...this.state, secondaryMinimized: false, focusedWindow: 'secondary' });
   }
 
+  promoteSecondary() {
+    const promoted = this.state.secondaryApp;
+    if (!promoted) return this.snapshot;
+    const previousMain = this.registry.get(this.state.mainApp);
+    const keepPreviousMain = this.state.mainApp !== 'home'
+      && previousMain?.windowable !== false
+      && !previousMain?.exclusiveSurface
+      && !previousMain?.mediaExclusive;
+    return this.#commit({
+      ...this.state,
+      mainApp: promoted,
+      secondaryApp: keepPreviousMain ? this.state.mainApp : null,
+      layout: keepPreviousMain ? this.state.layout : 'single',
+      secondaryMinimized: false,
+      focusedWindow: 'main',
+      recentApps: this.#remember(promoted)
+    });
+  }
+
   closeSecondary() {
     if (!this.state.secondaryApp) return this.snapshot;
     return this.#commit({ ...this.state, secondaryApp: null, layout: 'single', secondaryMinimized: false, focusedWindow: 'main' });

@@ -224,11 +224,6 @@
     touch-action: pan-x;
   }
 
-  .dos-dock[data-position="bottom"][data-compact="true"] {
-    justify-content: center;
-    overflow: hidden;
-  }
-
   .dos-dock[data-position="bottom"]::-webkit-scrollbar {
     display: none;
   }

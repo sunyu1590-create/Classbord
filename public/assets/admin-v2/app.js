@@ -1359,8 +1359,8 @@ async function handleAction(action, target) {
       const category=action==='display-os-window-control'?'window':'app';
       const operation=target.dataset.operation||'';
       const appId=category==='app'?target.dataset.appId||'':operation==='open-secondary'?$('#display-os-secondary-app')?.value||'':'';
-      const payload={category,operation,request_id:crypto.randomUUID().replaceAll('-',''),...(appId?{app_id:appId}:{}),...(target.dataset.layout?{layout:target.dataset.layout}:{})};
-      const name=category==='window'?({ 'open-secondary':'打开副窗口','close-secondary':'关闭副窗口','minimize':'最小化副窗口','restore':'恢复副窗口','focus':'副窗口置前','layout':'调整窗口布局' })[operation]||'窗口控制':({knowledge:'知识展示',timer:'课堂计时',media:'媒体播放器'})[appId]||'应用';
+      const payload={category,operation,request_id:crypto.randomUUID().replaceAll('-',''),...(appId?{app_id:appId}:{}),...(target.dataset.layout?{layout:target.dataset.layout}:{}),...(target.dataset.value?{value:target.dataset.value}:{})};
+      const name=category==='window'?({ 'open-secondary':'打开副窗口','close-secondary':'关闭副窗口','minimize':'最小化副窗口','restore':'恢复副窗口','focus':'副窗口置前','focus-main':'主窗口置前','promote-secondary':'副窗口升为主应用','layout':'调整窗口布局' })[operation]||'窗口控制':({knowledge:'知识展示',courses:'课程表',clock:'桌面时钟',timer:'课堂计时',media:'媒体播放器'})[appId]||'应用';
       const terminalId=state.targetId,classId=state.classId;
       target.disabled=true;
       try{

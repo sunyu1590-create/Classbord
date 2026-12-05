@@ -593,3 +593,7 @@ body[data-focus-hide-dock="true"] .dos-dock{opacity:0;pointer-events:none}
   .dos-rule-action{grid-template-columns:24px minmax(0,1fr);grid-template-areas:"order type" "params params" "tools tools"}
   .dos-rule-action-order{grid-area:order}.dos-rule-action>select{grid-area:type}.dos-rule-action-params{grid-area:params}.dos-rule-action-tools{grid-area:tools;justify-content:flex-end}
 }
+
+/* Dock entries retain the configured app list at every viewport width. */
+.dos-dock-button[data-running="true"]::after{content:"";position:absolute;bottom:3px;width:4px;height:4px;border-radius:50%;background:currentColor;opacity:.78}
+.dos-dock-button[data-window-focused="true"]{background:color-mix(in srgb,var(--accent) 12%,var(--surface-solid));color:var(--accent)}

@@ -33,7 +33,7 @@ const DISPLAY_OS_APP_CATALOG = Object.freeze([
 const DISPLAY_OS_RUNTIME_CAPABILITIES = new Set([
   'apps.open','apps.return-home','windows.multiwindow','windows.side-by-side','windows.stacked',
   'windows.floating','windows.picture-in-picture','windows.focus','windows.minimize','windows.close',
-  'apps.knowledge.navigate','apps.timer.control','apps.media.control','desktop.config',
+  'windows.promote','apps.knowledge.navigate','apps.information.refresh','apps.courses.view','apps.clock.control','apps.announcements.refresh','apps.timer.control','apps.media.control','desktop.config',
   'desktop.dock.order','desktop.dock.auto-hide','screen.capture'
 ]);
 const DISPLAY_OS_PINNABLE_APPS = Object.freeze(['knowledge','information','courses','clock','whiteboard','media','timer','announcements']);
@@ -1122,14 +1122,16 @@ function normalizeDisplayOSWindowState(input) {
   const secondaryMinimized = read('secondaryMinimized','secondary_minimized');
   const mainApp = read('mainApp','main_app');
   const safeMain = validApp(mainApp) ? mainApp : 'home';
-  const safeSecondary = secondary !== safeMain && DISPLAY_OS_APP_CATALOG.find(app=>app.id===secondary)?.windowable !== false ? secondary : '';
+  const secondaryMetadata = DISPLAY_OS_APP_CATALOG.find(app=>app.id===secondary);
+  const safeSecondary = secondary !== safeMain && secondaryMetadata?.windowable === true && !secondaryMetadata.exclusiveSurface ? secondary : '';
+  const safeSecondaryMinimized = Boolean(secondaryMinimized && safeSecondary);
   return {
     main_app: safeMain,
     secondary_app: safeSecondary,
     layout: safeSecondary && layouts.has(layout) ? layout : 'side-by-side',
     ratio: Number.isFinite(Number(ratio)) ? Math.max(0.3,Math.min(0.7,Number(ratio))) : 0.5,
-    focused_window: focusedWindow === 'secondary' && safeSecondary ? 'secondary' : 'main',
-    secondary_minimized: Boolean(secondaryMinimized && safeSecondary),
+    focused_window: focusedWindow === 'secondary' && safeSecondary && !safeSecondaryMinimized ? 'secondary' : 'main',
+    secondary_minimized: safeSecondaryMinimized,
     recent_apps: recent
   };
 }
@@ -3399,6 +3401,18 @@ async function routeApi(request, env, url) {
       teaching_locked: reportedInteraction.teaching_locked === true,
       active_app: DISPLAY_OS_REGISTERED_APPS.has(reportedInteraction.active_app) ? reportedInteraction.active_app : 'home',
       display_os_window_state: normalizeDisplayOSWindowState(reportedInteraction.display_os_window_state),
+      display_os_media_state: (() => {
+        const value=reportedInteraction.display_os_media_state;
+        if(!value||typeof value!=='object'||Array.isArray(value))return {kind:'',playing:false,index:0,count:0,current_time:0,duration:0};
+        const finite=value=>Number.isFinite(Number(value))?Math.max(0,Math.min(86_400_000,Number(value))):0;
+        return {
+          kind:['image','video','pdf'].includes(value.kind)?value.kind:'',
+          playing:value.playing===true,
+          index:Number.isSafeInteger(Number(value.index))?Math.max(0,Math.min(499,Number(value.index))):0,
+          count:Number.isSafeInteger(Number(value.count))?Math.max(0,Math.min(500,Number(value.count))):0,
+          current_time:finite(value.current_time),duration:finite(value.duration)
+        };
+      })(),
       screen_capture_active: reportedInteraction.screen_capture_active === true,
       do_not_disturb: reportedInteraction.do_not_disturb === true,
       focus_mode: reportedInteraction.focus_mode === true,
@@ -3858,13 +3872,19 @@ async function routeApi(request, env, url) {
       FROM display_os_automation_runs WHERE terminal_id=? AND execution_id=? AND trigger_type IN ('remote-app','remote-control')`, targetTerminalId, requestedExecutionId) : null;
     const remoteOpen = runtime?.capabilities.includes('apps.open') === true;
     const returnHome = runtime?.capabilities.includes('apps.return-home') === true;
+    const windowState=normalizeDisplayOSWindowState(interaction.display_os_window_state);
+    const mainApp=DISPLAY_OS_REGISTERED_APPS.has(interaction.active_app)?interaction.active_app:'home';
+    const focusedApp=windowState?.focused_window==='secondary'&&windowState.secondary_app?windowState.secondary_app:mainApp;
+    const media=interaction.display_os_media_state&&typeof interaction.display_os_media_state==='object'?interaction.display_os_media_state:{};
     return json({
       target_terminal_id: targetTerminalId,
       terminal: terminal ? { id:terminal.terminal_id, name:terminal.terminal_name || '教室大屏', online, last_seen:terminal.last_seen || null } : null,
       active_system: system.active_system, desired_system: system.desired_system,
       current_app: DISPLAY_OS_REGISTERED_APPS.has(interaction.active_app) ? interaction.active_app : null,
+      focused_app:focusedApp,
       timer_status: interaction.timer_status || 'idle',
-      window_state: normalizeDisplayOSWindowState(interaction.display_os_window_state),
+      window_state: windowState,
+      media_state:{kind:['image','video','pdf'].includes(media.kind)?media.kind:'',playing:media.playing===true,index:Number(media.index)||0,count:Number(media.count)||0,current_time:Number(media.current_time)||0,duration:Number(media.duration)||0},
       screen_capture_active: interaction.screen_capture_active === true,
       whiteboard_remote_active:remoteWhiteboardActive,
       runtime,
@@ -3920,7 +3940,7 @@ async function routeApi(request, env, url) {
     const targetTerminalId = await getDisplayTargetId();
     if (!targetTerminalId) error(409, '请先选择目标终端；命令不会广播到整个班级。');
     const body = await readJson(request);
-    if (Object.keys(body).some(key => !['request_id','category','operation','app_id','layout'].includes(key))) error(400, '远程控制请求包含不支持的字段。');
+    if (Object.keys(body).some(key => !['request_id','category','operation','app_id','layout','value'].includes(key))) error(400, '远程控制请求包含不支持的字段。');
     const category = body.category === 'window' ? 'window' : body.category === 'app' ? 'app' : '';
     const operation = String(body.operation || '');
     const appId = String(body.app_id || '');
@@ -3939,29 +3959,45 @@ async function routeApi(request, env, url) {
     const whiteboardBusy = interaction.whiteboard_state === 'LOCAL_ACTIVE' || (interaction.whiteboard_state === 'REMOTE_ACTIVE' && Number.isFinite(whiteboardExpiry) && whiteboardExpiry > Date.now());
     let action;
     if (category === 'window') {
-      const allowed = new Set(['open-secondary','close-secondary','minimize','restore','focus','layout']);
+      const allowed = new Set(['open-secondary','close-secondary','minimize','restore','focus','focus-main','promote-secondary','layout']);
       if (!allowed.has(operation)) error(400, '不支持的窗口操作。');
-      const required = operation === 'layout' ? ({'side-by-side':'windows.side-by-side','stacked':'windows.stacked','floating':'windows.floating','pip':'windows.picture-in-picture','secondary-maximized':'windows.multiwindow'})[body.layout] : ({'open-secondary':'windows.multiwindow','close-secondary':'windows.close','minimize':'windows.minimize','restore':'windows.minimize','focus':'windows.focus'}[operation]);
+      const required = operation === 'layout' ? ({'side-by-side':'windows.side-by-side','stacked':'windows.stacked','floating':'windows.floating','pip':'windows.picture-in-picture','secondary-maximized':'windows.multiwindow'})[body.layout] : ({'open-secondary':'windows.multiwindow','close-secondary':'windows.close','minimize':'windows.minimize','restore':'windows.minimize','focus':'windows.focus','focus-main':'windows.focus','promote-secondary':'windows.promote'}[operation]);
       if (!required || !cap(required)) error(409, '目标终端尚未报告支持该窗口操作。');
+      const currentWindowState=normalizeDisplayOSWindowState(interaction.display_os_window_state);
+      const hasSecondary=Boolean(currentWindowState?.secondary_app);
       if (operation === 'open-secondary') {
         const app = DISPLAY_OS_APP_CATALOG.find(item => item.id === appId);
         if (!app?.windowable || !runtime.app_ids.includes(appId)) error(400, '该应用不能作为副窗口运行。');
         if (appId === activeApp) error(409, '该应用已在主窗口运行，不能重复打开为副窗口。');
+        if(hasSecondary)error(409,'请先关闭当前副窗口，再打开另一个应用。');
       } else if (operation === 'layout' && !['side-by-side','stacked','floating','pip','secondary-maximized'].includes(body.layout)) error(400, '窗口布局无效。');
+      if(operation!=='open-secondary'&&!hasSecondary)error(409,'当前没有可管理的副窗口。');
+      if(operation==='minimize'&&currentWindowState.secondary_minimized)error(409,'副窗口已经最小化。');
+      if(operation==='restore'&&!currentWindowState.secondary_minimized)error(409,'副窗口当前没有处于最小化状态。');
       if (whiteboardBusy) error(409, '白板会话正在使用中，不能切换多窗口布局。');
       action = { type:'window-control', operation, ...(appId ? { appId } : {}), ...(body.layout ? { layout:body.layout } : {}) };
     } else if (category === 'app') {
       const allowed = {
         knowledge: new Set(['previous','next']),
+        information: new Set(['refresh']),
+        courses: new Set(['set-view']),
+        clock: new Set(['set-style','set-effect']),
+        announcements: new Set(['refresh']),
         timer: new Set(['start','pause','resume','reset','end']),
         media: new Set(['previous','next','play','pause'])
       };
-      const capability = ({knowledge:'apps.knowledge.navigate',timer:'apps.timer.control',media:'apps.media.control'})[appId];
+      const capability = ({knowledge:'apps.knowledge.navigate',information:'apps.information.refresh',courses:'apps.courses.view',clock:'apps.clock.control',announcements:'apps.announcements.refresh',timer:'apps.timer.control',media:'apps.media.control'})[appId];
       if (!capability || !allowed[appId]?.has(operation)) error(400, '应用专属操作无效。');
       if (!cap(capability) || !runtime.app_ids.includes(appId)) error(409, '目标终端尚未报告支持该应用操作。');
-      if (activeApp !== appId) error(409, `请先将${({knowledge:'知识展示',timer:'课堂计时',media:'媒体播放器'})[appId]}切换到前台，再发送应用专属控制。`);
+      const windowState=normalizeDisplayOSWindowState(interaction.display_os_window_state);
+      const focusedApp=windowState?.focused_window==='secondary'&&windowState.secondary_app?windowState.secondary_app:activeApp;
+      if (focusedApp !== appId) error(409, `请先将${({knowledge:'知识展示',information:'综合信息',courses:'课程表',clock:'桌面时钟',announcements:'班级公告',timer:'课堂计时',media:'媒体播放器'})[appId]}切换到前台，再发送应用专属控制。`);
+      if(!['set-view','set-style','set-effect'].includes(operation)&&body.value!==undefined)error(400,'此应用操作不接受额外参数。');
+      if(operation==='set-view'&&!['week','today','next'].includes(body.value))error(400,'课程表视图无效。');
+      if(operation==='set-style'&&!['digital','flip','analog','oversized','wallpaper','pixel','outline','information'].includes(body.value))error(400,'时钟样式无效。');
+      if(operation==='set-effect'&&!['roll','flip','crossfade','blur','elastic','none'].includes(body.value))error(400,'时钟动效无效。');
       if (whiteboardBusy) error(409, '白板正在使用中，不能发送应用控制。');
-      action = { type:'app-control', appId, operation };
+      action = { type:'app-control', appId, operation, ...(body.value!==undefined?{value:body.value}:{}) };
     } else error(400, '控制类别无效。');
     const requestId = typeof body.request_id === 'string' && /^[A-Za-z0-9_-]{12,80}$/.test(body.request_id) ? body.request_id : randomToken(18);
     const idempotencyKey = `remote-control:${requestId}`;
@@ -3973,7 +4009,7 @@ async function routeApi(request, env, url) {
     await run(db, `INSERT INTO display_os_automation_runs(execution_id,terminal_id,rule_id,rule_revision,idempotency_key,scene_id,status,detail,actions_json,trigger_type,priority,created_at,expires_at,received_at,finished_at)
       VALUES(?,?,?,?,?,?,'pending','等待 Display OS 终端执行并回执。',?,'remote-control',9,?,?, '', '')`,
       executionId, targetTerminalId, 'remote-control', 1, idempotencyKey, '', JSON.stringify([action]), now, expiresAt);
-    await logAction(db, 'display-os.remote-control.request', executionId, { terminal_id:targetTerminalId, category, operation, app_id:appId });
+    await logAction(db, 'display-os.remote-control.request', executionId, { terminal_id:targetTerminalId, category, operation, app_id:appId, ...(body.value!==undefined?{value:body.value}:{}) });
     return json({ execution_id:executionId, target_terminal_id:targetTerminalId, terminal_name:terminal.terminal_name || '教室大屏', status:'pending', created_at:now, expires_at:expiresAt }, 202, '远程控制已发送；等待终端执行回执。', { 'Cache-Control':'no-store' });
   }
 

@@ -318,38 +318,40 @@ async function executeAutomationAction(action){
     else if(action.operation==='minimize')windowManager.minimizeSecondary();
     else if(action.operation==='restore')windowManager.restoreSecondary();
     else if(action.operation==='focus')windowManager.focus('secondary');
+    else if(action.operation==='focus-main')windowManager.focus('main');
+    else if(action.operation==='promote-secondary'){
+      const promotedApp=windowManager.snapshot.secondaryApp;
+      if(!promotedApp)throw new Error('当前没有可提升的副窗口。');
+      await ensureAppRuntime(promotedApp);
+      if(['knowledge','information'].includes(promotedApp))await loadKnowledge({force:true});
+      if(['information','courses','announcements','timer','media'].includes(promotedApp))await refreshState({quiet:true});
+      if(promotedApp==='knowledge'){
+        const initial=defaultKnowledgeEntry();selectedEntryId=initial?String(initial.id):null;
+        if(selectedEntryId)saveKnowledgeSelection(selectedEntryId);
+      }
+      windowManager.promoteSecondary();
+      setActiveApp(promotedApp);
+    }
     else if(action.operation==='layout')windowManager.setLayout(action.layout);
     else throw new Error('窗口操作无效。');
-    return action.operation==='open-secondary'?`已打开副窗口：${appTitle(action.appId)}`:`窗口已${({ 'close-secondary':'关闭','minimize':'最小化','restore':'恢复','focus':'置前','layout':'调整布局' })[action.operation]||'更新'}`;
+    return action.operation==='open-secondary'?`已打开副窗口：${appTitle(action.appId)}`:action.operation==='promote-secondary'?`已将${appTitle(activeApp)}提升为主应用`:`窗口已${({ 'close-secondary':'关闭','minimize':'最小化','restore':'恢复','focus':'副窗口置前','focus-main':'主窗口置前','layout':'调整布局' })[action.operation]||'更新'}`;
   }
   if(action.type==='app-control'){
-    if(activeApp!==action.appId)throw new Error('目标应用已不在主工作区前台，操作已取消。');
-    const operation=action.operation;
-    if(action.appId==='knowledge'&&['previous','next'].includes(operation)){
-      const before=selectedEntryId;stepKnowledgeEntry(operation==='next'?1:-1);
-      if(selectedEntryId===before)throw new Error('没有可翻阅的其他知识点。');
-      return operation==='next'?'已翻到下一条知识点':'已翻到上一条知识点';
+    if(activeApp===action.appId){const detail=await executeDisplayOSAppControl(action.appId,action.operation,action.value);void sendHeartbeat();return detail;}
+    const windowState=windowManager.snapshot;
+    if(!embeddedApp&&windowState.secondaryApp===action.appId&&windowState.focusedWindow==='secondary'&&!windowState.secondaryMinimized){
+      const frame=secondaryWindowNode?.querySelector('iframe');
+      if(!frame?.contentWindow)throw new Error('目标副窗口尚未准备好，稍后重试。');
+      const channel=new MessageChannel();
+        const detail=await new Promise((resolve,reject)=>{
+        const timeout=window.setTimeout(()=>{channel.port1.close();reject(new Error('副窗口未在期限内确认远程操作。'));},5000);
+        channel.port1.onmessage=event=>{window.clearTimeout(timeout);channel.port1.close();event.data?.ok?resolve(String(event.data.detail||'应用操作已执行')):reject(new Error(String(event.data?.error||'副窗口拒绝了远程操作。')));};
+        frame.contentWindow.postMessage({type:'classnote:remote-app-control',appId:action.appId,operation:action.operation,value:action.value,requestId:action.requestId||''},location.origin,[channel.port2]);
+      });
+        void sendHeartbeat();
+        return detail;
     }
-    if(action.appId==='timer'&&['start','pause','resume','reset','end'].includes(operation)){
-      const settings=currentState?.settings||{};
-      await api('/api/display/local-control',{method:'POST',body:{action:'timer',timer_action:operation,timer_type:settings.timer_type||'countdown',display_mode:settings.timer_display_mode||'fullscreen',duration_seconds:Number(settings.countdown_duration_seconds)||2700,title:settings.timer_title||'课堂计时'}});
-      await refreshState({quiet:true});
-      return `计时${({start:'已开始',pause:'已暂停',resume:'已继续',reset:'已重置',end:'已结束'})[operation]}`;
-    }
-    if(action.appId==='media'&&['previous','next','play','pause'].includes(operation)){
-      const queue=currentState?.media_queue||[];
-      if(!queue.length)throw new Error('当前媒体播放队列为空。');
-      if(operation==='previous'||operation==='next'){
-        selectedMediaIndex=(selectedMediaIndex+(operation==='next'?1:-1)+queue.length)%queue.length;
-        mediaPlayback={mediaId:'',error:'',endedAt:0,lastUpdateAt:0};renderMedia();
-      }else{
-        const video=$('video[data-dos-media]',primarySurface);
-        if(!video)throw new Error('当前媒体不支持播放控制。');
-        if(operation==='play')await video.play();else video.pause();
-      }
-      return `媒体已${({previous:'切换到上一项',next:'切换到下一项',play:'继续播放',pause:'暂停'})[operation]}`;
-    }
-    throw new Error('此应用不支持该远程操作。');
+    throw new Error('目标应用不在当前前台窗口，操作已取消。');
   }
   if(action.type==="notification"){
     activityCenter.push({category:"automation",title:action.title||"课堂提醒",detail:action.message||"",priority:action.level==="important"?"important":"normal",dedupeKey:`automation-note:${action.title}:${action.message}`});
@@ -371,6 +373,67 @@ async function executeAutomationAction(action){
   }
   throw new Error("不支持的动作类型。");
 }
+
+async function executeDisplayOSAppControl(appId,operation,value){
+  if(activeApp!==appId)throw new Error('目标应用已不在当前窗口，操作已取消。');
+  if(appId==='knowledge'&&['previous','next'].includes(operation)){
+    const before=selectedEntryId;stepKnowledgeEntry(operation==='next'?1:-1);
+    if(selectedEntryId===before)throw new Error('没有可翻阅的其他知识点。');
+    return operation==='next'?'已翻到下一条知识点':'已翻到上一条知识点';
+  }
+  if(appId==='information'&&operation==='refresh'){
+    const loaded=await loadKnowledge({force:true});
+    await refreshState({quiet:true});
+    if(!loaded)throw new Error('知识数据暂不可用；综合信息已刷新其他模块。');
+    renderInformation();return '综合信息与知识内容已刷新';
+  }
+  if(appId==='courses'&&operation==='set-view'&&['week','today','next'].includes(value)){
+    courseView=value;try{localStorage.setItem(`classnote.display-os.course-view.${terminalId}`,courseView);}catch{}
+    renderCourses();return `已切换到${({week:'完整周',today:'今天',next:'下一教学日'})[value]}课程视图`;
+  }
+  if(appId==='clock'&&['set-style','set-effect'].includes(operation)){
+    await ensureAppRuntime('clock');
+    const allowed=operation==='set-style'?clockStudioRuntime.CLOCK_STYLES:clockStudioRuntime.CLOCK_EFFECTS;
+    const selected=allowed.find(([id])=>id===value);
+    if(!selected)throw new Error('时钟样式或动效不受支持。');
+    const preferences=readClockPreferences();preferences[operation==='set-style'?'style':'effect']=value;
+    if(!saveClockPreferences())throw new Error('无法将时钟配置保存到此终端。');
+    applyClockPreferences();updateClock();if(clockEditorOpen)renderClockEditor();
+    return `时钟${operation==='set-style'?'样式':'动效'}已切换为${selected[1]}`;
+  }
+  if(appId==='announcements'&&operation==='refresh'){
+    await refreshState({quiet:true});syncAnnouncements();renderAnnouncements();return '班级公告已刷新';
+  }
+  if(appId==='timer'&&['start','pause','resume','reset','end'].includes(operation)){
+    const settings=currentState?.settings||{};
+    await api('/api/display/local-control',{method:'POST',body:{action:'timer',timer_action:operation,timer_type:settings.timer_type||'countdown',display_mode:settings.timer_display_mode||'fullscreen',duration_seconds:Number(settings.countdown_duration_seconds)||2700,title:settings.timer_title||'课堂计时'}});
+    await refreshState({quiet:true});
+    return `计时${({start:'已开始',pause:'已暂停',resume:'已继续',reset:'已重置',end:'已结束'})[operation]}`;
+  }
+  if(appId==='media'&&['previous','next','play','pause'].includes(operation)){
+    const queue=currentState?.media_queue||[];
+    if(!queue.length)throw new Error('当前媒体播放队列为空。');
+    if(operation==='previous'||operation==='next'){
+      selectedMediaIndex=(selectedMediaIndex+(operation==='next'?1:-1)+queue.length)%queue.length;
+      mediaPlayback={mediaId:'',error:'',endedAt:0,lastUpdateAt:0};renderMedia();
+    }else{
+      const video=$('video[data-dos-media]',primarySurface);
+      if(!video)throw new Error('当前媒体不支持播放控制。');
+      if(operation==='play')await video.play();else video.pause();
+    }
+    return `媒体已${({previous:'切换到上一项',next:'切换到下一项',play:'继续播放',pause:'暂停'})[operation]}`;
+  }
+  throw new Error('此应用不支持该远程操作。');
+}
+
+window.addEventListener('message',event=>{
+  if(!embeddedApp||event.source!==parent||event.origin!==location.origin||event.data?.type!=='classnote:remote-app-control')return;
+  const port=event.ports?.[0],{appId,operation,value}=event.data||{};
+  if(!port)return;
+  if(appId!==embeddedApp){port.postMessage({ok:false,error:'副窗口应用标识不匹配。'});port.close();return;}
+  void executeDisplayOSAppControl(appId,operation,value).then(detail=>port.postMessage({ok:true,detail})).catch(error=>port.postMessage({ok:false,error:String(error?.message||'应用操作失败。').slice(0,180)})).finally(()=>port.close());
+});
+
 async function cancelAutomationRun(executionId){
   if(!executionId)return;
   try{await api('/api/display/automation/cancel',{method:'POST',body:{execution_id:executionId}});await syncAutomationFromServer(currentState?.display_os_automation,{initialize:false,deliver:false});setStatus('已取消该次自动化执行。','info',2500);}
@@ -404,7 +467,7 @@ async function processAutomationDeliveries(deliveries=[]){
     const results=[];
     for(const action of actions){
       if(Date.parse(delivery.expiresAt||'')<=Date.now()){results.push({type:action.type,ok:false,detail:'超过 5 分钟有效期，剩余动作未执行。'});break;}
-      try{const detail=await executeAutomationAction(action);results.push({type:action.type,ok:true,detail});}
+      try{const detail=await executeAutomationAction({...action,requestId:id});results.push({type:action.type,ok:true,detail});}
       catch(error){results.push({type:action.type,ok:false,detail:String(error?.message||'动作失败。').slice(0,160)});break;}
     }
     const failed=results.filter(item=>!item.ok);
@@ -1949,12 +2012,12 @@ function renderDock() {
   const active = activeApp;
   const configured = config();
   const allDockApps=orderedDisplayApps(configured.dock_app_ids);
-  const compact=matchMedia('(max-width: 700px)').matches&&configured.dock_position!=='left';
-  const primaryMobileApps=new Set(['knowledge','information','courses','clock','whiteboard']);
-  const visibleDockApps=compact?allDockApps.filter(item=>primaryMobileApps.has(item.id)):allDockApps;
-  dock.dataset.compact=String(compact);
-  dock.setAttribute('aria-label',compact?'常用应用 Dock；其他应用可从顶部应用中心打开':'应用 Dock');
-  dock.innerHTML = visibleDockApps.map(item => `<button class="dos-dock-button" data-open-app="${item.id}" aria-label="${escapeHtml(item.name)}" aria-current="${active===item.id?'page':'false'}" aria-haspopup="${windowManager.snapshot.secondaryApp===item.id?'true':'false'}" title="${escapeHtml(item.name)}">${icon(item.icon)}</button>`).join('');
+  const windowState=windowManager.snapshot;
+  const previousScrollLeft=dock.scrollLeft;
+  dock.dataset.compact='false';
+  dock.setAttribute('aria-label','应用 Dock');
+  dock.innerHTML = allDockApps.map(item => `<button class="dos-dock-button" data-open-app="${item.id}" data-running="${active===item.id||windowState.secondaryApp===item.id}" data-window-focused="${windowState.focusedWindow==='secondary'&&windowState.secondaryApp===item.id}" aria-label="${escapeHtml(item.name)}${active===item.id?'，主窗口':windowState.secondaryApp===item.id?'，副窗口':''}" aria-current="${active===item.id?'page':'false'}" aria-haspopup="${windowState.secondaryApp===item.id?'true':'false'}" title="${escapeHtml(item.name)}">${icon(item.icon)}</button>`).join('');
+  dock.scrollLeft=previousScrollLeft;
   dock.dataset.position = configured.dock_position === 'left' ? 'left' : 'bottom';
   if (configured.show_dock === false && dockTemporarilyVisible && !embeddedApp) {
     dock.insertAdjacentHTML('beforeend', `<button class="dos-dock-button dos-dock-dismiss" data-action="dock-temporary-hide" aria-label="暂时收起 Dock" title="暂时收起 Dock">${icon('chevron-down')}</button>`);
@@ -2045,6 +2108,7 @@ async function openApp(id,{remoteControl=false}={}) {
   if (embeddedApp && id !== embeddedApp) return;
   try{await ensureAppRuntime(id);}catch(error){setStatus(`${appTitle(id)}模块无法加载：${error.message}`,'error',5000);return;}
   if(revision!==appOpenRevision)return;
+  if(!embeddedApp&&windowManager.snapshot.secondaryApp===id){windowManager.focus('secondary');return;}
   if(activeApp==='whiteboard'&&id!=='whiteboard'){openBoardExitDialog(id);return;}
   if(id==='whiteboard'&&remoteControl){
     try{await refreshState({quiet:true});}catch(error){setStatus(`无法读取远程白板状态：${error.message}`,'error',5000);return;}
@@ -2136,7 +2200,9 @@ async function sendHeartbeat() {
   try{
     const state=currentSystem();
     const canCaptureScreen=globalThis.isSecureContext===true&&typeof navigator.mediaDevices?.getDisplayMedia==='function';
-    await api('/api/display/heartbeat',{method:'POST',body:{terminal_id:terminalId,terminal_token:terminalToken,kind:'screen',terminal_name:'ClassNote 教室大屏 · Display OS',system_id:'display-os',system_revision:Number(state.system_revision||0),display_os_config_revision:appliedConfigRevision,display_os_runtime:{protocol_version:1,system_version:buildVersion,build_id:buildTime,app_ids:apps.map(app=>app.id),capabilities:['apps.open','apps.return-home','windows.multiwindow','windows.side-by-side','windows.stacked','windows.floating','windows.picture-in-picture','windows.focus','windows.minimize','windows.close','apps.knowledge.navigate','apps.timer.control','apps.media.control','desktop.config','desktop.dock.order','desktop.dock.auto-hide',...(canCaptureScreen?['screen.capture']:[])]},mode:appMode(activeApp),entry_id:selectedEntryId,page:1,resolution:`${screen.width}x${screen.height}`,user_agent:navigator.userAgent.slice(0,512),uptime_seconds:Math.floor((Date.now()-startedAt)/1000),received_config_revision:Number(currentState.config_revision||0),applied_config_revision:Number(currentState.config_revision||0),received_control_revision:Number(currentState.control?.revision||0),applied_control_revision:Number(currentState.control?.revision||0),interaction_state:{active_tool:activeApp==='whiteboard'?'whiteboard':'display',active_app:activeApp,display_os_window_state:windowManager.snapshot,screen_capture_active:Boolean(screenCaptureStream),timer_status:currentState.settings?.timer_status||currentState.settings?.countdown_status||'idle',whiteboard_active:activeApp==='whiteboard',whiteboard_local_active:activeApp==='whiteboard'&&!boardRemoteControlled,fullscreen:Boolean(document.fullscreenElement),last_activity_at:new Date(lastInteractionAt).toISOString(),idle_seconds:Math.min(86400,Math.max(0,Math.floor((Date.now()-lastInteractionAt)/1000))),teaching_locked:document.body.dataset.teachingLocked==='true',do_not_disturb:focusPreferences.doNotDisturb===true,focus_mode:focusMode===true,manual_scene_at:announcementManualAt?new Date(announcementManualAt).toISOString():'',local_controls_enabled:true}}});
+    const mediaQueue=currentState?.media_queue||[],mediaItem=activeApp==='media'?mediaQueue[selectedMediaIndex]:null,mediaVideo=activeApp==='media'?$(`video[data-dos-media]`,primarySurface):null;
+    const mediaState={kind:['image','video','pdf'].includes(mediaItem?.kind)?mediaItem.kind:'',playing:Boolean(mediaVideo&&!mediaVideo.paused&&!mediaVideo.ended),index:mediaItem?selectedMediaIndex:0,count:mediaQueue.length,current_time:Number(mediaVideo?.currentTime)||0,duration:Number(mediaVideo?.duration)||0};
+    await api('/api/display/heartbeat',{method:'POST',body:{terminal_id:terminalId,terminal_token:terminalToken,kind:'screen',terminal_name:'ClassNote 教室大屏 · Display OS',system_id:'display-os',system_revision:Number(state.system_revision||0),display_os_config_revision:appliedConfigRevision,display_os_runtime:{protocol_version:1,system_version:buildVersion,build_id:buildTime,app_ids:apps.map(app=>app.id),capabilities:['apps.open','apps.return-home','windows.multiwindow','windows.side-by-side','windows.stacked','windows.floating','windows.picture-in-picture','windows.focus','windows.minimize','windows.close','windows.promote','apps.knowledge.navigate','apps.information.refresh','apps.courses.view','apps.clock.control','apps.announcements.refresh','apps.timer.control','apps.media.control','desktop.config','desktop.dock.order','desktop.dock.auto-hide',...(canCaptureScreen?['screen.capture']:[])]},mode:appMode(activeApp),entry_id:selectedEntryId,page:1,resolution:`${screen.width}x${screen.height}`,user_agent:navigator.userAgent.slice(0,512),uptime_seconds:Math.floor((Date.now()-startedAt)/1000),received_config_revision:Number(currentState.config_revision||0),applied_config_revision:Number(currentState.config_revision||0),received_control_revision:Number(currentState.control?.revision||0),applied_control_revision:Number(currentState.control?.revision||0),interaction_state:{active_tool:activeApp==='whiteboard'?'whiteboard':'display',active_app:activeApp,display_os_window_state:windowManager.snapshot,display_os_media_state:mediaState,screen_capture_active:Boolean(screenCaptureStream),timer_status:currentState.settings?.timer_status||currentState.settings?.countdown_status||'idle',whiteboard_active:activeApp==='whiteboard',whiteboard_local_active:activeApp==='whiteboard'&&!boardRemoteControlled,fullscreen:Boolean(document.fullscreenElement),last_activity_at:new Date(lastInteractionAt).toISOString(),idle_seconds:Math.min(86400,Math.max(0,Math.floor((Date.now()-lastInteractionAt)/1000))),teaching_locked:document.body.dataset.teachingLocked==='true',do_not_disturb:focusPreferences.doNotDisturb===true,focus_mode:focusMode===true,manual_scene_at:announcementManualAt?new Date(announcementManualAt).toISOString():'',local_controls_enabled:true}}});
   }catch(error){if(navigator.onLine)setStatus(`终端同步中断：${error.message}`,'error');}
   finally{heartbeatBusy=false;}
 }
