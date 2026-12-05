@@ -46,6 +46,10 @@ function makeSnapshot() {
   });
 }
 
+test('new Display OS preference snapshots default to the balanced reading layout',()=>{
+  assert.equal(createDisplaySettingsSnapshot({}).preferences.readingLayout,'editorial');
+});
+
 test('settings snapshot exports only Display OS preferences and disables imported automation',()=>{
   const snapshot=makeSnapshot();
   const text=exportDisplaySettingsSnapshot(snapshot);

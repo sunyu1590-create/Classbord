@@ -97,7 +97,7 @@ function validateAutomation(value, scenes) {
 }
 
 /** Capture Display OS preferences only; never includes credentials or server business records. */
-export function createDisplaySettingsSnapshot({ clock = {}, windows = {}, motion = {}, liveActivities = {}, whiteboard = {}, readingLayout = 'full', scenes, automation, focus = false, focusPreferences = {}, activeSceneId = '' } = {}) {
+export function createDisplaySettingsSnapshot({ clock = {}, windows = {}, motion = {}, liveActivities = {}, whiteboard = {}, readingLayout = 'editorial', scenes, automation, focus = false, focusPreferences = {}, activeSceneId = '' } = {}) {
   const sceneSnapshot = scenes?.snapshot || scenes;
   const ruleSnapshot = automation?.snapshot || automation;
   return {
@@ -111,7 +111,7 @@ export function createDisplaySettingsSnapshot({ clock = {}, windows = {}, motion
       motion:normalizeMotionPreferences(motion),
       liveActivities:normalizeLiveActivityPreferences(liveActivities),
       whiteboard:normalizeBoard(whiteboard),
-      readingLayout:READING_LAYOUTS.has(readingLayout) ? readingLayout : 'full'
+      readingLayout:READING_LAYOUTS.has(readingLayout) ? readingLayout : 'editorial'
     },
     classroom:{
       scenes:sceneSnapshot,

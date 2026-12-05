@@ -1,0 +1,83 @@
+{
+  "source": "Local visible Chromium preview only; PointerEvents were dispatched to the running canvas. Not a physical touch/stylus or real Display OS terminal test.",
+  "assertions": [
+    {
+      "name": "whiteboard visible and full viewport",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "home return entry visible",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "dock hidden without blocking canvas",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "selected pen opens configuration on second click",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "first stroke starts and closes settings panel",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "pen stroke has actual canvas pixels",
+      "ok": true,
+      "detail": "1028"
+    },
+    {
+      "name": "undo clears latest stroke and enables redo",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "redo restores drawing",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "new page creates independent empty canvas",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "previous page restores its drawing",
+      "ok": true,
+      "detail": "1028"
+    },
+    {
+      "name": "eraser switches in one action without opening panel",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "eraser changes actual canvas pixels",
+      "ok": true,
+      "detail": "1028 -> 0"
+    },
+    {
+      "name": "exit asks before clearing active session",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "continue drawing keeps board session",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "confirmed exit returns home and clears canvas session",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "penPixels": 1028,
+  "restoredPixels": 1028,
+  "erasedPixels": 0
+}

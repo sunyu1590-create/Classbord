@@ -9,8 +9,8 @@ const SESSION_TTL = 14 * 24 * 60 * 60;
 const backupOperations = new Map();
 const encoder = new TextEncoder();
 const DISPLAY_OS_DEFAULT_CONFIG = Object.freeze({
-  schema_version: 1, theme: 'light', topbar_style: 'minimal', dock_position: 'bottom', dock_auto_hide: false,
-  show_clock: true, show_class: true, startup_app: 'home', reading_layout: 'full', title_size: 64, body_size: 38
+  schema_version: 1, theme: 'light', topbar_style: 'minimal', dock_position: 'bottom', dock_auto_hide: true,
+  show_clock: true, show_class: true, startup_app: 'home', reading_layout: 'editorial', title_size: 64, body_size: 38
 });
 const DISPLAY_OS_APPS = new Set(['home','knowledge','information','courses','clock','whiteboard','media','timer','announcements']);
 const DISPLAY_OS_REGISTERED_APPS = new Set([...DISPLAY_OS_APPS,'scenes','diagnostics','settings']);
@@ -1268,7 +1268,7 @@ function validateDisplaySnapshotPayload(input) {
     hideDock: prefsInput.focus.hideDock === true
   } : { doNotDisturb:false, teachingLocked:false, hideDock:false };
   const clock = prefsInput.clock && typeof prefsInput.clock === 'object' && !Array.isArray(prefsInput.clock) ? prefsInput.clock : {};
-  const readingLayout = ['full','dual','editorial'].includes(prefsInput.readingLayout) ? prefsInput.readingLayout : 'full';
+  const readingLayout = ['full','dual','editorial'].includes(prefsInput.readingLayout) ? prefsInput.readingLayout : 'editorial';
   return {
     format: DISPLAY_SNAPSHOT_FORMAT, version: 1, settings, scenes,
     automation: { rules, paused: true },
@@ -3861,7 +3861,7 @@ async function routeApi(request, env, url) {
         settings: settingsChanges,
         scenes: { before: 0, after: (payload.scenes || []).length, note: '教学场景保存在终端本地；应用后由终端合并，不会删除未提及的场景。' },
         automation: { before: currentAutomation.rules.length, after: (payload.automation?.rules || []).length, added: [...snapshotRuleNames].filter(name => !currentRuleNames.has(name)), removed: [...currentRuleNames].filter(name => !snapshotRuleNames.has(name)), note: '快照中的规则全部以暂停状态导入。' },
-        preferences: { readingLayout: payload.preferences?.readingLayout || 'full', motionEffect: payload.preferences?.motion?.effect || 'spatial' }
+        preferences: { readingLayout: payload.preferences?.readingLayout || 'editorial', motionEffect: payload.preferences?.motion?.effect || 'spatial' }
       }, 200, '配置差异预览已生成。', { 'Cache-Control':'no-store' });
     }
     if (snapshotId && method === 'POST' && action === 'apply') {

@@ -1082,6 +1082,8 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     result = await call('/api/admin/display-os/config', { cookie });
     assert.equal(result.response.status, 200, result.text);
     assert.equal(result.result.data.scope, 'default');
+    assert.equal(result.result.data.settings.dock_auto_hide, true, 'fresh Display OS configuration auto-hides the Dock');
+    assert.equal(result.result.data.settings.reading_layout, 'editorial', 'fresh Display OS configuration uses the balanced reader layout');
     const classDisplayOsDefault = { ...result.result.data.settings, theme: 'dark', title_size: 70 };
     selectedDisplayTerminalId = '';
     result = await call('/api/admin/display-os/config', { method:'PUT', body:{ settings:classDisplayOsDefault, base_revision:0 }, cookie, csrf });

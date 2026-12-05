@@ -1,0 +1,59 @@
+{
+  "source": "Local visible Chromium preview only; touch reveal was activated through the rendered control. Not a physical Display OS terminal test.",
+  "rootViewport": [
+    390,
+    844
+  ],
+  "checks": [
+    {
+      "name": "home dock starts visible and operable",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "app system bar is collapsed to reveal control",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "app dock auto-hides and releases hit area",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "hiding dock leaves the root viewport unchanged",
+      "ok": true,
+      "detail": "[390,844]"
+    },
+    {
+      "name": "single touch at the bottom edge restores dock without route change",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "topbar collapse provides a touch reveal control",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "topbar collapse leaves work area size unchanged",
+      "ok": true,
+      "detail": "[390,844]"
+    },
+    {
+      "name": "topbar reveal restores controls",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "single touch at the top edge reveals the system bar",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "live activity floats without resizing the work area",
+      "ok": true,
+      "detail": "{\"before\":[0,0,390,844],\"during\":[0,0,390,844],\"unchanged\":true}"
+    }
+  ]
+}
