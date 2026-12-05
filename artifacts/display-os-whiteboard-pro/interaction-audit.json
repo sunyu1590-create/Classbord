@@ -1,0 +1,143 @@
+{
+  "tested_at": "2026-12-05T06:48:22.900Z",
+  "build": "dev-20261205064704",
+  "viewport": {
+    "width": 390,
+    "height": 844
+  },
+  "metrics": {
+    "drawn": {
+      "pixels": 856,
+      "bbox": {
+        "left": 98,
+        "top": 148,
+        "right": 261,
+        "bottom": 211,
+        "width": 163,
+        "height": 63
+      }
+    },
+    "selectionVisible": true,
+    "resized": {
+      "pixels": 1220,
+      "bbox": {
+        "left": 98,
+        "top": 148,
+        "right": 309,
+        "bottom": 249,
+        "width": 211,
+        "height": 101
+      }
+    },
+    "resizeUndo": {
+      "pixels": 856,
+      "bbox": {
+        "left": 98,
+        "top": 148,
+        "right": 261,
+        "bottom": 211,
+        "width": 163,
+        "height": 63
+      }
+    },
+    "resizeRedo": {
+      "pixels": 1220,
+      "bbox": {
+        "left": 98,
+        "top": 148,
+        "right": 309,
+        "bottom": 249,
+        "width": 211,
+        "height": 101
+      }
+    },
+    "rotated": {
+      "pixels": 1212,
+      "bbox": {
+        "left": 153,
+        "top": 93,
+        "right": 254,
+        "bottom": 304,
+        "width": 101,
+        "height": 211
+      }
+    },
+    "rotationUndo": {
+      "pixels": 1220,
+      "bbox": {
+        "left": 98,
+        "top": 148,
+        "right": 309,
+        "bottom": 249,
+        "width": 211,
+        "height": 101
+      }
+    },
+    "copied": {
+      "pixels": 2440,
+      "bbox": {
+        "left": 98,
+        "top": 148,
+        "right": 327,
+        "bottom": 267,
+        "width": 229,
+        "height": 119
+      }
+    },
+    "deleted": {
+      "pixels": 1220,
+      "bbox": {
+        "left": 98,
+        "top": 148,
+        "right": 309,
+        "bottom": 249,
+        "width": 211,
+        "height": 101
+      }
+    },
+    "deleteUndo": {
+      "pixels": 2440,
+      "bbox": {
+        "left": 98,
+        "top": 148,
+        "right": 327,
+        "bottom": 267,
+        "width": 229,
+        "height": 119
+      }
+    },
+    "triangle": {
+      "pixels": 3948,
+      "bbox": {
+        "left": 88,
+        "top": 148,
+        "right": 327,
+        "bottom": 391,
+        "width": 239,
+        "height": 243
+      }
+    },
+    "settingsOpened": true,
+    "firstStrokeClosedPanel": true,
+    "afterFirstStroke": {
+      "pixels": 4585,
+      "bbox": {
+        "left": 37,
+        "top": 78,
+        "right": 327,
+        "bottom": 391,
+        "width": 290,
+        "height": 313
+      }
+    },
+    "longPressOpenedPanel": true,
+    "newPageText": "2 / 2",
+    "newPagePixels": 0,
+    "returnedPageText": "1 / 2",
+    "returnedPagePixels": 4585
+  },
+  "pageErrors": [],
+  "httpErrors": [
+    "401 /api/admin/session"
+  ]
+}

@@ -429,6 +429,50 @@
   height: 20px;
 }
 
+.dos-board-selection-toolbar {
+  position: absolute;
+  z-index: 6;
+  top: max(12px, env(safe-area-inset-top, 0px));
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 52px;
+  padding: 4px 8px 4px 14px;
+  border: 1px solid rgba(60, 60, 67, .16);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .94);
+  color: #1c1c1e;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, .16);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  transform: translateX(-50%);
+}
+
+.dos-board-selection-toolbar[hidden] { display: none; }
+
+.dos-board-selection-toolbar > span {
+  padding-right: 5px;
+  color: #6e6e73;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.dos-board-selection-toolbar button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.dos-board-selection-toolbar button:active { background: rgba(0, 122, 255, .12); }
+.dos-board-selection-toolbar img { width: 19px; height: 19px; }
+
 #dos-primary-surface[data-active-app="whiteboard"] .dos-board {
   border-radius: 0;
 }
