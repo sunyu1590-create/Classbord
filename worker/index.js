@@ -9,7 +9,10 @@ const SESSION_TTL = 14 * 24 * 60 * 60;
 const backupOperations = new Map();
 const encoder = new TextEncoder();
 const DISPLAY_OS_DEFAULT_CONFIG = Object.freeze({
-  schema_version: 1, theme: 'light', topbar_style: 'minimal', dock_position: 'bottom', show_topbar: true, show_dock: true, dock_auto_hide: false,
+  schema_version: 2, theme: 'light', topbar_style: 'minimal', dock_position: 'bottom', dock_alignment: 'center',
+  dock_item_size: 52, dock_icon_size: 24, dock_gap: 6, dock_background_strength: 90, show_topbar: true, show_dock: true, dock_auto_hide: false,
+  desktop_grid_columns: 6, desktop_icon_size: 64, desktop_tile_gap: 16, desktop_labels_visible: true,
+  desktop_wallpaper_id: '', desktop_wallpaper_cycle_ids: [], desktop_wallpaper_cycle_seconds: 600,
   show_clock: true, show_class: true, startup_app: 'home', reading_layout: 'editorial', title_size: 64, body_size: 38,
   desktop_app_ids: ['knowledge','information','courses','clock','whiteboard','media','timer','announcements'],
   dock_app_ids: ['knowledge','information','courses','clock','whiteboard','media','timer','announcements']
@@ -1039,7 +1042,7 @@ function validateDisplayOSConfig(input, current = DISPLAY_OS_DEFAULT_CONFIG) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) error(400, 'Display OS 配置格式无效。');
   const next = { ...DISPLAY_OS_DEFAULT_CONFIG, ...current };
   const enums = {
-    theme: ['light','dark'], topbar_style: ['minimal','pill','separated'], dock_position: ['bottom','left'],
+    theme: ['light','dark'], topbar_style: ['minimal','pill','separated'], dock_position: ['bottom','left'], dock_alignment: ['start','center','end'],
     startup_app: [...DISPLAY_OS_APPS], reading_layout: ['full','dual','editorial']
   };
   for (const [key, choices] of Object.entries(enums)) {
@@ -1047,7 +1050,7 @@ function validateDisplayOSConfig(input, current = DISPLAY_OS_DEFAULT_CONFIG) {
     if (!choices.includes(input[key])) error(400, `Display OS 配置 ${key} 无效。`);
     next[key] = input[key];
   }
-  for (const key of ['show_topbar','show_dock','show_clock','show_class','dock_auto_hide']) {
+  for (const key of ['show_topbar','show_dock','show_clock','show_class','dock_auto_hide','desktop_labels_visible']) {
     if (input[key] === undefined) continue;
     if (typeof input[key] !== 'boolean') error(400, `Display OS 配置 ${key} 必须为布尔值。`);
     next[key] = input[key];
@@ -1057,13 +1060,36 @@ function validateDisplayOSConfig(input, current = DISPLAY_OS_DEFAULT_CONFIG) {
     if (!Array.isArray(input[key]) || input[key].length > DISPLAY_OS_PINNABLE_APPS.length || input[key].some(value => !DISPLAY_OS_PINNABLE_APPS.includes(String(value)))) error(400, `Display OS 配置 ${key} 无效。`);
     next[key] = [...new Set(input[key].map(String))];
   }
+  if (input.desktop_wallpaper_id !== undefined) {
+    const value=String(input.desktop_wallpaper_id||'');
+    if(value&&!/^[A-Za-z0-9_-]{20,80}$/.test(value))error(400,'Display OS 桌面壁纸标识无效。');
+    next.desktop_wallpaper_id=value;
+  }
+  if(input.desktop_wallpaper_cycle_ids!==undefined){
+    if(!Array.isArray(input.desktop_wallpaper_cycle_ids)||input.desktop_wallpaper_cycle_ids.length>20||input.desktop_wallpaper_cycle_ids.some(value=>typeof value!=='string'||!/^[A-Za-z0-9_-]{20,80}$/.test(value)))error(400,'Display OS 桌面轮播壁纸列表无效。');
+    next.desktop_wallpaper_cycle_ids=[...new Set(input.desktop_wallpaper_cycle_ids)];
+  }
+  if(input.desktop_wallpaper_cycle_seconds!==undefined){
+    const value=Number(input.desktop_wallpaper_cycle_seconds);
+    if(!Number.isInteger(value)||value<60||value>86400)error(400,'Display OS 桌面壁纸轮播间隔必须为 60 至 86400 秒。');
+    next.desktop_wallpaper_cycle_seconds=value;
+  }
   for (const [key, min, max] of [['title_size',32,96],['body_size',22,64]]) {
     if (input[key] === undefined) continue;
     const value = Number(input[key]);
     if (!Number.isInteger(value) || value < min || value > max) error(400, `Display OS 配置 ${key} 超出范围。`);
     next[key] = value;
   }
-  next.schema_version = 1;
+  for (const [key, min, max] of [
+    ['desktop_grid_columns',3,10],['desktop_icon_size',40,96],['desktop_tile_gap',4,32],
+    ['dock_item_size',40,76],['dock_icon_size',18,40],['dock_gap',0,18],['dock_background_strength',78,98]
+  ]) {
+    if (input[key] === undefined) continue;
+    const value = Number(input[key]);
+    if (!Number.isInteger(value) || value < min || value > max) error(400, `Display OS 配置 ${key} 超出范围。`);
+    next[key] = value;
+  }
+  next.schema_version = 2;
   return next;
 }
 
@@ -1073,7 +1099,7 @@ async function readDisplayOSConfig(db, terminalId = null) {
     if (device) return { settings: validateDisplayOSConfig(parseStoredJson(device.config_json, {})), schema_version: Number(device.schema_version || 1), revision: Number(device.revision || 1), updated_at: device.updated_at || null, scope: 'terminal' };
   }
   const shared = await first(db, "SELECT scope_key,schema_version,revision,config_json,updated_at FROM display_os_configs WHERE scope_key='default'");
-  if (!shared) return { settings: { ...DISPLAY_OS_DEFAULT_CONFIG }, schema_version: 1, revision: 0, updated_at: null, scope: 'default' };
+  if (!shared) return { settings: { ...DISPLAY_OS_DEFAULT_CONFIG }, schema_version: 2, revision: 0, updated_at: null, scope: 'default' };
   return { settings: validateDisplayOSConfig(parseStoredJson(shared.config_json, {})), schema_version: Number(shared.schema_version || 1), revision: Number(shared.revision || 1), updated_at: shared.updated_at || null, scope: 'default' };
 }
 
@@ -3794,10 +3820,16 @@ async function routeApi(request, env, url) {
     const baseRevision = body.base_revision == null ? previous.revision : Number(body.base_revision);
     if (!Number.isSafeInteger(baseRevision) || baseRevision !== previous.revision) error(409, 'Display OS 配置已在其他页面更新，请重新读取后再保存。', { revision: previous.revision });
     const settings = validateDisplayOSConfig(body.settings || body, previous.settings);
+    const desktopWallpaperIds=[...new Set([settings.desktop_wallpaper_id,...settings.desktop_wallpaper_cycle_ids].filter(Boolean))];
+    if(desktopWallpaperIds.length){
+      const placeholders=desktopWallpaperIds.map(()=>'?').join(',');
+      const validWallpapers=await all(db,`SELECT w.id FROM desktop_clock_wallpapers w JOIN media_assets a ON a.id=w.id AND a.kind='image' WHERE w.class_id=? AND w.id IN (${placeholders})`,requestedClassId,...desktopWallpaperIds);
+      if(validWallpapers.length!==desktopWallpaperIds.length)error(404,'所选桌面壁纸不存在于当前班级的已登记壁纸库。');
+    }
     const nextRevision = previous.revision + 1;
     const now = timestamp();
-    await run(db, `INSERT INTO display_os_configs(scope_key,schema_version,revision,config_json,updated_at) VALUES(?,1,?,?,?)
-      ON CONFLICT(class_id,scope_key) DO UPDATE SET schema_version=1,revision=excluded.revision,config_json=excluded.config_json,updated_at=excluded.updated_at`,
+    await run(db, `INSERT INTO display_os_configs(scope_key,schema_version,revision,config_json,updated_at) VALUES(?,2,?,?,?)
+      ON CONFLICT(class_id,scope_key) DO UPDATE SET schema_version=2,revision=excluded.revision,config_json=excluded.config_json,updated_at=excluded.updated_at`,
       scopeKey, nextRevision, JSON.stringify(settings), now);
     if (targetTerminalId) {
       const system = await readDisplayOSSystem(db, targetTerminalId);
@@ -3806,7 +3838,7 @@ async function routeApi(request, env, url) {
         targetTerminalId, system.active_system, system.desired_system, system.system_revision, system.applied_config_revision, now);
     }
     await logAction(db, 'display-os.config', targetTerminalId, { scope: targetTerminalId ? 'terminal' : 'class', revision: nextRevision });
-    return json({ settings, schema_version: 1, revision: nextRevision, updated_at: now, scope: targetTerminalId ? 'terminal' : 'default', target_terminal_id: targetTerminalId }, 200,
+    return json({ settings, schema_version: 2, revision: nextRevision, updated_at: now, scope: targetTerminalId ? 'terminal' : 'default', target_terminal_id: targetTerminalId }, 200,
       targetTerminalId ? 'Display OS 配置已保存；终端确认应用后会更新状态。' : 'Display OS 班级默认配置已保存。');
   }
   if (path === '/api/admin/display-os/system' && method === 'GET') {

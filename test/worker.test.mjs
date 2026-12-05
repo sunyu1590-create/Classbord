@@ -1397,7 +1397,8 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
       active_tool: 'annotation', active_app: 'home', do_not_disturb: false, focus_mode: false, manual_scene_at: '', whiteboard_active: false, whiteboard_local_active: false, whiteboard_state: 'IDLE',
       whiteboard_remote_session_id: '', whiteboard_remote_expires_at: '', annotation_active: true, whiteboard_page: 3,
       whiteboard_pages: 5, whiteboard_sync: '已同步', timer_status: 'running', timer_type: 'countdown',
-      timer_remaining_seconds: 241, display_os_window_state: null, screen_capture_active: false,
+      timer_remaining_seconds: 241, display_os_window_state: null,
+      display_os_media_state: { kind: '', playing: false, index: 0, count: 0, current_time: 0, duration: 0 }, screen_capture_active: false,
       image_zoom_active: true, image_zoom_scale: 1.75,
       fullscreen: true, toolbar_visible: false, local_controls_enabled: true
     });

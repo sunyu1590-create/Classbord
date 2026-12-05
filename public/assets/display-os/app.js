@@ -68,6 +68,9 @@ let lastInformationCourseMinute = -1;
 let entriesRevision = '';
 let renderedInformationSignature = '';
 let activeApp = 'home';
+let desktopWallpaperTimer = 0;
+let desktopWallpaperIndex = 0;
+let desktopWallpaperActiveId = '';
 let selectedEntryId = null;
 let knowledgeQuery = '';
 let knowledgeToolsOpen = false;
@@ -585,12 +588,58 @@ function appMode(id) {
   return ({knowledge:'standard',information:'information',courses:'information',clock:'desktop_clock',whiteboard:'whiteboard',media:'media',timer:'countdown',announcements:'information'})[id] || 'standard';
 }
 function currentSystem() { return currentState?.display_system || {active_system:'classic',desired_system:'classic',system_revision:0}; }
-function config() { return currentState?.display_os?.settings || {theme:'light',topbar_style:'minimal',dock_position:'bottom',show_topbar:true,show_dock:true,dock_auto_hide:false,show_clock:true,show_class:true,reading_layout:'editorial',title_size:64,body_size:38}; }
+function config() { return currentState?.display_os?.settings || {theme:'light',topbar_style:'minimal',dock_position:'bottom',dock_alignment:'center',dock_item_size:52,dock_icon_size:24,dock_gap:6,dock_background_strength:90,show_topbar:true,show_dock:true,dock_auto_hide:false,desktop_grid_columns:6,desktop_icon_size:64,desktop_tile_gap:16,desktop_labels_visible:true,show_clock:true,show_class:true,reading_layout:'editorial',title_size:64,body_size:38}; }
+function desktopWallpaperIds(){
+  const settings=config(),cycle=Array.isArray(settings.desktop_wallpaper_cycle_ids)?settings.desktop_wallpaper_cycle_ids.filter(id=>/^[A-Za-z0-9_-]{20,80}$/.test(id)):[];
+  const ids=[...new Set([settings.desktop_wallpaper_id,...cycle].filter(id=>typeof id==='string'&&/^[A-Za-z0-9_-]{20,80}$/.test(id)))];
+  return ids;
+}
+function setDesktopWallpaper(id){
+  const host=primarySurface.querySelector('.dos-desktop-wallpaper');if(!host)return;
+  if(!id){host.replaceChildren();desktopWallpaperActiveId='';return;}
+  if(id===desktopWallpaperActiveId&&host.querySelector('[data-active="true"]'))return;
+  const image=document.createElement('img');image.className='dos-desktop-wallpaper-layer';image.alt='';image.decoding='async';
+  image.addEventListener('load',()=>{
+    if(!host.isConnected){image.remove();return;}
+    image.dataset.active='true';
+    for(const previous of host.querySelectorAll('.dos-desktop-wallpaper-layer'))if(previous!==image){previous.dataset.active='false';window.setTimeout(()=>previous.remove(),550);}
+    desktopWallpaperActiveId=id;
+  },{once:true});
+  image.addEventListener('error',()=>{image.remove();setStatus('桌面壁纸无法读取；请检查当前班级壁纸资源。','error',4500);},{once:true});
+  image.src=`/api/media/image/${encodeURIComponent(id)}`;host.append(image);
+}
+function syncDesktopWallpaper(){
+  window.clearTimeout(desktopWallpaperTimer);desktopWallpaperTimer=0;
+  if(activeApp!=='home')return;
+  const ids=desktopWallpaperIds(),settings=config();
+  if(!ids.length){setDesktopWallpaper('');return;}
+  if(desktopWallpaperActiveId&&ids.includes(desktopWallpaperActiveId))desktopWallpaperIndex=ids.indexOf(desktopWallpaperActiveId);
+  else desktopWallpaperIndex=Math.max(0,ids.indexOf(settings.desktop_wallpaper_id));
+  setDesktopWallpaper(ids[desktopWallpaperIndex]||'');
+  if(ids.length>1){const delay=Math.max(60,Math.min(86400,Number(settings.desktop_wallpaper_cycle_seconds)||600))*1000;desktopWallpaperTimer=window.setTimeout(()=>{desktopWallpaperIndex=(desktopWallpaperIndex+1)%ids.length;desktopWallpaperActiveId='';setDesktopWallpaper(ids[desktopWallpaperIndex]);syncDesktopWallpaperTimer();},delay);}
+}
+function syncDesktopWallpaperTimer(){
+  window.clearTimeout(desktopWallpaperTimer);desktopWallpaperTimer=0;
+  const ids=desktopWallpaperIds(),settings=config();
+  if(activeApp!=='home'||ids.length<2)return;
+  desktopWallpaperTimer=window.setTimeout(()=>{desktopWallpaperIndex=(desktopWallpaperIndex+1)%ids.length;desktopWallpaperActiveId='';setDesktopWallpaper(ids[desktopWallpaperIndex]);syncDesktopWallpaperTimer();},Math.max(60,Math.min(86400,Number(settings.desktop_wallpaper_cycle_seconds)||600))*1000);
+}
 function applyConfig() {
   const settings = config();
   document.body.dataset.theme = settings.theme === 'dark' ? 'dark' : 'light';
   document.documentElement.style.setProperty('--content-title', `${Number(settings.title_size) || 64}px`);
   document.documentElement.style.setProperty('--content-body', `${Number(settings.body_size) || 38}px`);
+  const columns=Math.max(3,Math.min(10,Number(settings.desktop_grid_columns)||6));
+  document.documentElement.style.setProperty('--desktop-grid-columns',String(columns));
+  document.documentElement.style.setProperty('--desktop-mobile-grid-columns',String(Math.min(4,columns)));
+  document.documentElement.style.setProperty('--desktop-icon-size',`${Math.max(40,Math.min(96,Number(settings.desktop_icon_size)||64))}px`);
+  document.documentElement.style.setProperty('--desktop-tile-gap',`${Math.max(4,Math.min(32,Number(settings.desktop_tile_gap)||16))}px`);
+  document.body.dataset.desktopLabels=settings.desktop_labels_visible===false?'hidden':'visible';
+  dock.style.setProperty('--dock-item-size',`${Math.max(40,Math.min(76,Number(settings.dock_item_size)||52))}px`);
+  dock.style.setProperty('--dock-icon-size',`${Math.max(18,Math.min(40,Number(settings.dock_icon_size)||24))}px`);
+  dock.style.setProperty('--dock-gap',`${Math.max(0,Math.min(18,Number(settings.dock_gap)||0))}px`);
+  dock.style.setProperty('--dock-background-strength',`${Math.max(78,Math.min(98,Number(settings.dock_background_strength)||90))}%`);
+  dock.dataset.alignment=['start','center','end'].includes(settings.dock_alignment)?settings.dock_alignment:'center';
   dock.dataset.position = settings.dock_position === 'left' ? 'left' : 'bottom';
   $('#dos-class-name').textContent = settings.show_class === false ? '' : (currentState?.class_info?.name || '');
   $('#dos-class-name').hidden = settings.show_class === false || !currentState?.class_info?.name;
@@ -600,6 +649,7 @@ function applyConfig() {
   const configChanged = nextRevision !== appliedConfigRevision;
   appliedConfigRevision = nextRevision;
   if(configChanged&&activeApp==='home'&&!preview&&!embeddedApp)renderHome();
+  else if(activeApp==='home')syncDesktopWallpaper();
   renderDock();
   renderSystemChrome();
 }
@@ -664,7 +714,8 @@ function finishPrimaryRender() {
   return primary;
 }
 function renderHome() {
-  primarySurface.innerHTML = `<section class="dos-home"><div class="dos-app-grid">${orderedDisplayApps(config().desktop_app_ids).map(tile).join('')}<button class="dos-app-tile dos-launcher-tile" data-action="launcher"><span class="dos-app-icon">${icon('layout-grid')}</span><span>多任务</span></button></div></section>`;
+  primarySurface.innerHTML = `<section class="dos-home"><div class="dos-desktop-wallpaper" aria-hidden="true"></div><div class="dos-app-grid">${orderedDisplayApps(config().desktop_app_ids).map(tile).join('')}<button class="dos-app-tile dos-launcher-tile" data-action="launcher"><span class="dos-app-icon">${icon('layout-grid')}</span><span>多任务</span></button></div></section>`;
+  syncDesktopWallpaper();
   finishPrimaryRender();
 }
 function currentReadingLayout() {
@@ -1780,6 +1831,7 @@ function exportDiagnosticReport(){
   link.href=url;link.download=`classnote-display-diagnostics-${new Date().toISOString().slice(0,10)}.json`;link.click();window.setTimeout(()=>URL.revokeObjectURL(url),30_000);setStatus('已导出脱敏诊断报告。','info',2200);
 }
 function renderApp(id) {
+  if(id!=='home'){window.clearTimeout(desktopWallpaperTimer);desktopWallpaperTimer=0;desktopWallpaperActiveId='';}
   primarySurface.dataset.activeApp=id;
   workspace.dataset.activeApp=id;
   document.body.dataset.activeApp=id;
@@ -2496,6 +2548,7 @@ syncClockTicker();
 window.addEventListener('pagehide',()=>{
   window.clearInterval(intervalId);
   window.clearInterval(clockIntervalId);
+  window.clearTimeout(desktopWallpaperTimer);
   if(activeApp==='whiteboard'){
     // A normal fetch is cancelled as the page is torn down, which can leave a
     // short-lived remote whiteboard ownership lease behind. Use a bounded

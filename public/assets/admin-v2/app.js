@@ -38,6 +38,38 @@ function readReducedMotion() { return localStorage.getItem('classnote.admin-v2.r
 function applyMotionPreference(enabled = readReducedMotion()) {
   document.documentElement.dataset.reduceMotion = enabled ? 'true' : 'false';
 }
+function updateDisplayOSDesktopPreview(form) {
+  const preview=form?.querySelector('[data-display-os-desktop-preview]');
+  if(!preview)return;
+  const data=new FormData(form),number=(name,fallback,min,max)=>Math.max(min,Math.min(max,Number(data.get(name))||fallback));
+  preview.style.setProperty('--preview-columns',String(number('desktop_grid_columns',6,3,10)));
+  preview.style.setProperty('--preview-icon-size',`${number('desktop_icon_size',64,40,96)}px`);
+  preview.style.setProperty('--preview-gap',`${number('desktop_tile_gap',16,4,32)}px`);
+  preview.style.setProperty('--preview-dock-size',`${number('dock_item_size',52,40,76)}px`);
+  preview.style.setProperty('--preview-dock-icon',`${number('dock_icon_size',24,18,40)}px`);
+  preview.style.setProperty('--preview-dock-gap',`${number('dock_gap',6,0,18)}px`);
+  preview.style.setProperty('--preview-dock-strength',`${number('dock_background_strength',90,78,98)}%`);
+  const wallpaper=String(data.get('desktop_wallpaper_id')||'');
+  preview.style.setProperty('--preview-wallpaper',/^[A-Za-z0-9_-]{20,80}$/.test(wallpaper)?`url("/api/media/image/${wallpaper}")`:'none');
+  preview.dataset.theme=data.get('theme')==='dark'?'dark':'light';
+  preview.dataset.dockPosition=data.get('dock_position')==='left'?'left':'bottom';
+  preview.dataset.dockAlignment=['start','center','end'].includes(data.get('dock_alignment'))?data.get('dock_alignment'):'center';
+  preview.dataset.labelsVisible=String(data.has('desktop_labels_visible'));
+  preview.dataset.dockVisible=String(data.has('show_dock'));
+  const groups=form.querySelectorAll('.display-os-order-group');
+  const updateItems=(group,name,items,checkboxSelector)=>{
+    if(!group)return;
+    const selected=[...group.querySelectorAll(`input[name="${name}"]:checked`)].map(input=>input.value);
+    const order=new Map(selected.map((id,index)=>[id,index]));
+    items.forEach(item=>{
+      const id=item.dataset[checkboxSelector];
+      item.hidden=!order.has(id);
+      item.style.order=String(order.get(id)??999);
+    });
+  };
+  updateItems(groups[0],'desktop_app_ids',preview.querySelectorAll('[data-preview-app-id]'),'previewAppId');
+  updateItems(groups[1],'dock_app_ids',preview.querySelectorAll('[data-preview-dock-id]'),'previewDockId');
+}
 function applyTheme(mode = readTheme()) {
   const isDark = mode === 'dark' || (mode === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
   document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
@@ -730,8 +762,8 @@ function bindGlobalEvents() {
       event.preventDefault();
       if(!form.reportValidity())return;
       const data=new FormData(form),current=state.data.get('display-os-config')||{};
-      const settings={theme:data.get('theme'),topbar_style:data.get('topbar_style'),dock_position:data.get('dock_position'),startup_app:data.get('startup_app'),title_size:Number(data.get('title_size')),body_size:Number(data.get('body_size')),show_clock:data.has('show_clock'),show_class:data.has('show_class'),show_topbar:data.has('show_topbar'),show_dock:data.has('show_dock'),dock_auto_hide:data.has('dock_auto_hide'),desktop_app_ids:data.getAll('desktop_app_ids'),dock_app_ids:data.getAll('dock_app_ids')};
-      void api('/api/admin/display-os/config',{method:'PUT',body:{settings,base_revision:Number(current.revision||0)}}).then(result=>{state.data.set('display-os-config',result);toast(result.scope==='terminal'?'Display OS 设置已保存；等待该终端应用。':'Display OS 班级默认设置已保存。');return renderCurrent({preserveScroll:true});}).catch(error=>toast(error.message,'error',5000));
+      const settings={theme:data.get('theme'),topbar_style:data.get('topbar_style'),dock_position:data.get('dock_position'),dock_alignment:data.get('dock_alignment'),dock_item_size:Number(data.get('dock_item_size')),dock_icon_size:Number(data.get('dock_icon_size')),dock_gap:Number(data.get('dock_gap')),dock_background_strength:Number(data.get('dock_background_strength')),startup_app:data.get('startup_app'),title_size:Number(data.get('title_size')),body_size:Number(data.get('body_size')),show_clock:data.has('show_clock'),show_class:data.has('show_class'),show_topbar:data.has('show_topbar'),show_dock:data.has('show_dock'),dock_auto_hide:data.has('dock_auto_hide'),desktop_grid_columns:Number(data.get('desktop_grid_columns')),desktop_icon_size:Number(data.get('desktop_icon_size')),desktop_tile_gap:Number(data.get('desktop_tile_gap')),desktop_labels_visible:data.has('desktop_labels_visible'),desktop_wallpaper_id:data.get('desktop_wallpaper_id')||'',desktop_wallpaper_cycle_ids:data.getAll('desktop_wallpaper_cycle_ids'),desktop_wallpaper_cycle_seconds:Number(data.get('desktop_wallpaper_cycle_seconds')),desktop_app_ids:data.getAll('desktop_app_ids'),dock_app_ids:data.getAll('dock_app_ids')};
+      void api('/api/admin/display-os/config',{method:'PUT',body:{settings,base_revision:Number(current.revision||0)}}).then(result=>{state.data.set('display-os-config',result);state.data.delete('display-os-wallpaper-pending');toast(result.scope==='terminal'?'Display OS 设置已保存；等待该终端应用。':'Display OS 班级默认设置已保存。');return renderCurrent({preserveScroll:true});}).catch(error=>toast(error.message,'error',5000));
       return;
     }
     if(formId==='clock-settings-form'){event.preventDefault();void persistClockEditor().catch(error=>toast(error.message,'error',5000));return;}
@@ -739,6 +771,7 @@ function bindGlobalEvents() {
   });
   document.addEventListener('change',async event=>{
     const target=event.target;
+    if(target.form?.id==='display-os-config-form')updateDisplayOSDesktopPreview(target.form);
     if(target.id==='editor-media-file'){
       const file=target.files?.[0];target.value='';
       if(file)void uploadEditorMedia(file);
@@ -756,6 +789,11 @@ function bindGlobalEvents() {
     if(target.id==='layout-preview-device'){const editor=state.data.get('layout-editor');if(editor){editor.previewRatio=target.value;state.data.set('layout-editor',editor);const canvas=$('[data-layout-editor-canvas]');if(canvas)canvas.style.aspectRatio=target.value.replace(':',' / ');}return;}
     if(target.dataset.layoutField){updateInformationWidgetField(target);const editor=state.data.get('layout-editor');const widget=editor?.layout.widgets?.find(item=>item.id===editor.selectedId);if(widget)syncLayoutWidgetPreview(widget);void renderCurrent({preserveScroll:true});return;}
     if(target.id==='layout-preset'){const editor=state.data.get('layout-editor');if(editor){editor.layout.preset=target.value;editor.dirty=true;state.data.set('layout-editor',editor);}return;}
+    if(target.id==='display-os-wallpaper-upload'){
+      const file=target.files?.[0];target.value='';if(!file)return;
+      if(!['image/png','image/jpeg','image/webp'].includes(file.type)||file.size>10*1024*1024){toast('桌面壁纸仅支持 PNG、JPEG 或 WebP，且不超过 10 MB。','error');return;}
+      try{const created=await api('/api/admin/desktop-clock/wallpapers',{method:'POST',headers:{'Content-Type':file.type,'X-Filename':encodeURIComponent(file.name),'X-Asset-Name':encodeURIComponent(file.name.replace(/\.[^.]+$/,''))},body:file,timeoutMs:120000});const form=$('#display-os-config-form'),select=form?.elements.namedItem('desktop_wallpaper_id');if(!form||!select){toast('壁纸已上传到当前班级资源库；重新打开 Display OS 设置后即可选择。','info',4500);return;}if(![...select.options].some(option=>option.value===created.id)){const option=document.createElement('option');option.value=created.id;option.textContent=created.name||file.name.replace(/\.[^.]+$/,'');select.add(option);}select.value=created.id;const list=form.querySelector('.display-os-wallpaper-list');if(list){list.querySelector('small')?.remove();if(![...list.querySelectorAll('input')].some(input=>input.value===created.id)){const label=document.createElement('label'),checkbox=document.createElement('input'),name=document.createElement('span');checkbox.type='checkbox';checkbox.name='desktop_wallpaper_cycle_ids';checkbox.value=created.id;name.textContent=created.name||file.name.replace(/\.[^.]+$/,'');label.append(checkbox,name);list.prepend(label);}}updateDisplayOSDesktopPreview(form);toast('壁纸已上传并选中；其他未保存设置仍保留。保存 Display OS 设置后应用到当前终端。','success',4500);}catch(error){toast(error.message,'error',5000);}return;
+    }
     if(target.id==='clock-wallpaper-upload'){
       const file=target.files?.[0];target.value='';if(!file)return;
       if(file.size>10*1024*1024){toast('壁纸文件不能超过 10 MB。','error');return;}
@@ -776,6 +814,7 @@ function bindGlobalEvents() {
   });
   document.addEventListener('input',event=>{
     const target=event.target;
+    if(target.form?.id==='display-os-config-form')updateDisplayOSDesktopPreview(target.form);
     if(target.id==='layout-name'){const editor=state.data.get('layout-editor');if(editor){editor.layout.name=target.value;editor.dirty=true;state.data.set('layout-editor',editor);}return;}
     if(target.dataset.clockField){markClockEditorDirty();clockPreviewRefresh?.();return;}
     if(target.dataset.layoutField){updateInformationWidgetField(target);const editor=state.data.get('layout-editor');const widget=editor?.layout.widgets?.find(item=>item.id===editor.selectedId);if(widget)syncLayoutWidgetPreview(widget);return;}
@@ -1178,6 +1217,7 @@ async function handleAction(action, target) {
       if(row&&sibling?.matches('[data-order-row]')){
         if(direction==='up')list.insertBefore(row,sibling);else list.insertBefore(sibling,row);
         list.querySelectorAll('[data-order-row]').forEach((item,index)=>item.querySelectorAll('[data-direction]').forEach(button=>button.disabled=button.dataset.direction==='up'?index===0:index===list.children.length-1));
+        updateDisplayOSDesktopPreview(row.closest('form'));
       }
       break;
     }

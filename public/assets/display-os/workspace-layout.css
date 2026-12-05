@@ -630,6 +630,108 @@ body[data-embedded="true"] .dos-topbar {display:none}
 .dos-topbar-collapse[hidden] {display:none}
 .dos-dock-dismiss {color:var(--muted)}
 
+/* Display OS desktop and Dock sizing is driven by the validated, terminal-scoped
+   configuration. The Dock keeps one solid-glass material while exposing safe
+   size, spacing and alignment controls. */
+.dos-home .dos-app-grid {
+  grid-template-columns: repeat(var(--desktop-grid-columns, 6), minmax(0, 1fr));
+  gap: var(--desktop-tile-gap, 16px);
+}
+.dos-home .dos-app-tile {
+  min-height: calc(var(--desktop-icon-size, 64px) + 68px);
+}
+.dos-home .dos-app-icon {
+  width: var(--desktop-icon-size, 64px);
+  height: var(--desktop-icon-size, 64px);
+}
+body[data-desktop-labels="hidden"] .dos-home .dos-app-tile > span:last-child {
+  display: none;
+}
+.dos-dock {
+  gap: var(--dock-gap, 6px);
+  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) var(--dock-background-strength, 90%), transparent);
+}
+.dos-dock-button {
+  width: var(--dock-item-size, 52px);
+  height: var(--dock-item-size, 52px);
+  flex-basis: var(--dock-item-size, 52px);
+}
+.dos-dock-button img {
+  width: var(--dock-icon-size, 24px);
+  height: var(--dock-icon-size, 24px);
+}
+.dos-dock[data-position="bottom"][data-alignment="start"] {
+  left: 12px;
+  right: auto;
+  transform: none;
+}
+.dos-dock[data-position="bottom"][data-alignment="end"] {
+  left: auto;
+  right: 12px;
+  transform: none;
+}
+.dos-dock[data-position="left"][data-alignment="start"] {
+  top: 12px;
+  bottom: auto;
+  transform: none;
+}
+.dos-dock[data-position="left"][data-alignment="end"] {
+  top: auto;
+  bottom: 12px;
+  transform: none;
+}
+@media (max-width: 700px) {
+  .dos-home .dos-app-grid {
+    grid-template-columns: repeat(var(--desktop-mobile-grid-columns, 4), minmax(0, 1fr));
+  }
+}
+@media (max-width: 360px) {
+  :root { --desktop-mobile-grid-columns: 3; }
+}
+
+#dos-primary-surface[data-active-app="home"] > .dos-home {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  margin: 0;
+  padding: clamp(12px, 2vw, 32px);
+  overflow: auto;
+}
+.dos-desktop-wallpaper {
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  overflow: hidden;
+  background: var(--bg);
+  pointer-events: none;
+}
+.dos-desktop-wallpaper::after {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--bg) 25%, transparent);
+  content: "";
+}
+.dos-desktop-wallpaper-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 480ms ease;
+}
+.dos-desktop-wallpaper-layer[data-active="true"] { opacity: 1; }
+.dos-home .dos-app-grid { position: relative; z-index: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .dos-desktop-wallpaper-layer { transition-duration: 1ms; }
+}
+
 @media (max-width: 700px) {
   .dos-course-view-switch {
     align-self: stretch;
