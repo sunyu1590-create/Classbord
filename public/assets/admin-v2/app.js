@@ -15,6 +15,9 @@ let whiteboardRevision = 0;
 let whiteboardDocument = null;
 let whiteboardDrawing = null;
 let whiteboardRenewTimer = 0;
+let whiteboardResizeObserver = null;
+let whiteboardPendingInsertion = null;
+const whiteboardImageCache = new Map();
 let appStarted = false;
 let displayPreviewResizeObserver = null;
 let clockPreviewTimer = 0;
@@ -244,7 +247,7 @@ async function renderCurrent({ preserveScroll = false } = {}) {
       $('#content-scroll').scrollTop = Number.isFinite(saved) ? saved : 0;
     }
     if (route === 'whiteboard') { await enterWhiteboard(); }
-    else if (whiteboardSessionId) void endWhiteboardSession();
+    else { releaseWhiteboardCanvas(); if (whiteboardSessionId) void endWhiteboardSession(); }
     if (route === 'settings') {
       const theme = $('#theme-select'); if (theme) theme.value = readTheme();
       const reducedMotion = $('#reduce-motion-select'); if (reducedMotion) reducedMotion.checked = readReducedMotion();
@@ -472,9 +475,54 @@ async function manageKnowledgeTaxonomy() {
 }
 
 function currentBoardPage() { return whiteboardDocument?.pages?.find(p=>p.id===whiteboardDocument.active_page_id)||whiteboardDocument?.pages?.[0]||null; }
+function loadWhiteboardImage(mediaId){
+  if(!mediaId)return null;
+  if(whiteboardImageCache.has(mediaId))return whiteboardImageCache.get(mediaId);
+  const image=new Image();whiteboardImageCache.set(mediaId,image);
+  image.onload=()=>paintBoard();image.onerror=()=>{whiteboardImageCache.delete(mediaId);toast('白板图片暂时无法读取，请确认资源仍在当前班级媒体库。','error',4500);};
+  image.src=`/api/media/image/${encodeURIComponent(mediaId)}`;return image;
+}
+function drawBoardGeometry(ctx,stroke,width,height){
+  const points=stroke.points||[];if(points.length<2)return false;
+  const a={x:points[0].x*width,y:points[0].y*height},b={x:points[1].x*width,y:points[1].y*height};
+  const left=Math.min(a.x,b.x),right=Math.max(a.x,b.x),top=Math.min(a.y,b.y),bottom=Math.max(a.y,b.y),w=Math.max(1,right-left),h=Math.max(1,bottom-top),cx=(left+right)/2,cy=(top+bottom)/2;
+  const line=(x1,y1,x2,y2)=>{ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);};
+  ctx.beginPath();
+  if(stroke.tool==='line')line(a.x,a.y,b.x,b.y);
+  else if(stroke.tool==='arrow'){
+    line(a.x,a.y,b.x,b.y);const angle=Math.atan2(b.y-a.y,b.x-a.x),head=Math.max(10,Math.min(24,Number(stroke.width||4)*4));
+    line(b.x,b.y,b.x-head*Math.cos(angle-.48),b.y-head*Math.sin(angle-.48));line(b.x,b.y,b.x-head*Math.cos(angle+.48),b.y-head*Math.sin(angle+.48));
+  }else if(stroke.tool==='rect')ctx.rect(left,top,w,h);
+  else if(stroke.tool==='ellipse')ctx.ellipse(cx,cy,w/2,h/2,0,0,Math.PI*2);
+  else if(stroke.tool==='triangle'){line(cx,top,right,bottom);line(right,bottom,left,bottom);line(left,bottom,cx,top);}
+  else if(stroke.tool==='compass')ctx.ellipse(cx,cy,Math.min(w,h)/2,Math.min(w,h)/2,0,0,Math.PI*2);
+  else if(stroke.tool==='protractor'){
+    const radius=Math.min(w,h)/2;ctx.ellipse(cx,cy,radius,radius,Math.PI,Math.PI*2);line(cx-radius,cy,cx+radius,cy);
+    for(let degree=0;degree<=180;degree+=10){const angle=Math.PI+degree*Math.PI/180,inner=radius*(degree%30===0?.82:.9);line(cx+Math.cos(angle)*inner,cy+Math.sin(angle)*inner,cx+Math.cos(angle)*radius,cy+Math.sin(angle)*radius);}
+  }else if(stroke.tool==='ruler'){
+    const dx=b.x-a.x,dy=b.y-a.y,length=Math.hypot(dx,dy)||1,nx=-dy/length,ny=dx/length;line(a.x,a.y,b.x,b.y);
+    for(let index=0;index<=20;index++){const t=index/20,x=a.x+dx*t,y=a.y+dy*t,mark=index%5===0?12:6;line(x,y,x+nx*mark,y+ny*mark);}
+  }else if(stroke.tool==='axes'){
+    line(left,cy,right,cy);line(cx,bottom,cx,top);
+    line(right,cy,right-10,cy-5);line(right,cy,right-10,cy+5);line(cx,top,cx-5,top+10);line(cx,top,cx+5,top+10);
+    for(let x=left+12;x<right;x+=12){line(x,cy-3,x,cy+3);}for(let y=top+12;y<bottom;y+=12){line(cx-3,y,cx+3,y);}
+  }else return false;
+  ctx.stroke();return true;
+}
 function drawBoardStroke(ctx, stroke, width, height) {
   const points=stroke.points||[];if(!points.length)return;
-  ctx.save();ctx.globalCompositeOperation=stroke.tool==='eraser'?'destination-out':'source-over';ctx.strokeStyle=stroke.color||'#111111';ctx.fillStyle=stroke.color||'#111111';ctx.lineWidth=Math.max(1,Number(stroke.width)||4);ctx.lineCap='round';ctx.lineJoin='round';
+  if(stroke.tool==='image'){
+    const image=loadWhiteboardImage(stroke.media_id);if(!image?.complete||!image.naturalWidth||points.length<2)return;
+    const x1=points[0].x*width,y1=points[0].y*height,x2=points[1].x*width,y2=points[1].y*height;ctx.drawImage(image,Math.min(x1,x2),Math.min(y1,y2),Math.max(1,Math.abs(x2-x1)),Math.max(1,Math.abs(y2-y1)));return;
+  }
+  ctx.save();ctx.globalCompositeOperation=stroke.tool==='eraser'?'destination-out':'source-over';ctx.globalAlpha=Math.max(.1,Math.min(1,Number(stroke.opacity)||1));ctx.strokeStyle=stroke.color||'#111111';ctx.fillStyle=stroke.color||'#111111';ctx.lineWidth=Math.max(1,Number(stroke.width)||4);ctx.lineCap='round';ctx.lineJoin='round';
+  if(stroke.tool==='text'){
+    const fontSize=Math.max(10,Math.min(128,Number(stroke.font_size)||32))*Math.max(.35,width/1920);
+    ctx.font=`${fontSize}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;ctx.textBaseline='top';
+    String(stroke.text||'').split('\n').slice(0,8).forEach((line,index)=>ctx.fillText(line.slice(0,200),points[0].x*width,points[0].y*height+index*fontSize*1.25,Math.max(fontSize,width*.6)));
+    ctx.restore();return;
+  }
+  if(drawBoardGeometry(ctx,stroke,width,height)){ctx.restore();return;}
   if(points.length===1){ctx.beginPath();ctx.arc(points[0].x*width,points[0].y*height,Math.max(1,ctx.lineWidth/2),0,Math.PI*2);ctx.fill();}
   else {ctx.beginPath();ctx.moveTo(points[0].x*width,points[0].y*height);for(let i=1;i<points.length;i++)ctx.lineTo(points[i].x*width,points[i].y*height);ctx.stroke();}
   ctx.restore();
@@ -499,11 +547,42 @@ function paintBoard() {
 function attachBoardInput() {
   const canvas=$('#whiteboard-canvas');if(!canvas)return;
   const pointerPoint=event=>{const rect=canvas.getBoundingClientRect();return{x:Math.max(0,Math.min(1,(event.clientX-rect.left)/rect.width)),y:Math.max(0,Math.min(1,(event.clientY-rect.top)/rect.height)),...(event.pressure>0?{p:Math.max(0,Math.min(1,event.pressure))}:{})};};
-  canvas.addEventListener('pointerdown',event=>{if(!whiteboardSessionId||!['REMOTE_ACTIVE'].includes(state.data.get('whiteboard')?.ownership?.state)){const host=canvas.closest('.whiteboard-canvas-wrap');if(host)host.dataset.error=!state.targetId?'选择一台在线大屏后才能远程书写。':state.data.get('whiteboard')?.ownership?.local_active?'大屏正在本地使用白板，远程书写暂不可用。':'终端尚未确认白板连接，暂不能书写。';return;}if(canvas.closest('.whiteboard-canvas-wrap')?.hasAttribute('data-error'))delete canvas.closest('.whiteboard-canvas-wrap').dataset.error;event.preventDefault();canvas.setPointerCapture(event.pointerId);const point=pointerPoint(event);whiteboardDrawing={tool:$('#whiteboard-tool')?.value||'ballpoint',color:$('#whiteboard-color')?.value||'#111111',width:Number($('#whiteboard-width')?.value)||4,points:[point],pointerId:event.pointerId};paintBoard();});
-  canvas.addEventListener('pointermove',event=>{if(!whiteboardDrawing||event.pointerId!==whiteboardDrawing.pointerId)return;const rect=canvas.getBoundingClientRect();if(rect.width<1||rect.height<1)return;event.preventDefault();const point=pointerPoint(event),previous=whiteboardDrawing.points.at(-1);whiteboardDrawing.points.push(point);if(whiteboardDrawing.points.length>2000)whiteboardDrawing.points=whiteboardDrawing.points.filter((_,i)=>i%2===0);const ctx=canvas.getContext('2d');ctx.save();ctx.globalCompositeOperation=whiteboardDrawing.tool==='eraser'?'destination-out':'source-over';ctx.strokeStyle=whiteboardDrawing.color;ctx.fillStyle=whiteboardDrawing.color;ctx.lineWidth=whiteboardDrawing.width;ctx.lineCap='round';ctx.lineJoin='round';if(previous){ctx.beginPath();ctx.moveTo(previous.x*rect.width,previous.y*rect.height);ctx.lineTo(point.x*rect.width,point.y*rect.height);ctx.stroke();}else{ctx.beginPath();ctx.arc(point.x*rect.width,point.y*rect.height,whiteboardDrawing.width/2,0,Math.PI*2);ctx.fill();}ctx.restore();});
+  canvas.addEventListener('pointerdown',event=>{
+    if(!whiteboardSessionId||!['REMOTE_ACTIVE'].includes(state.data.get('whiteboard')?.ownership?.state)){const host=canvas.closest('.whiteboard-canvas-wrap');if(host)host.dataset.error=!state.targetId?'选择一台在线大屏后才能远程书写。':state.data.get('whiteboard')?.ownership?.local_active?'大屏正在本地使用白板，远程书写暂不可用。':'终端尚未确认白板连接，暂不能书写。';return;}
+    if(canvas.closest('.whiteboard-canvas-wrap')?.hasAttribute('data-error'))delete canvas.closest('.whiteboard-canvas-wrap').dataset.error;
+    event.preventDefault();const point=pointerPoint(event),pending=whiteboardPendingInsertion;
+    if(pending){
+      whiteboardPendingInsertion=null;let stroke;
+      if(pending.tool==='image'){
+        const rect=canvas.getBoundingClientRect(),widthFraction=Math.min(.32,Math.max(.14,pending.widthFraction||.26)),aspect=Math.max(.2,Math.min(5,Number(pending.aspect)||1.5));
+        const heightFraction=Math.min(.72,widthFraction*rect.width/Math.max(1,rect.height)/aspect),x=Math.min(point.x,1-widthFraction),y=Math.min(point.y,1-heightFraction);
+        stroke={tool:'image',media_id:pending.media_id,color:'#FFFFFF',width:1,opacity:1,points:[{x,y},{x:x+widthFraction,y:y+heightFraction}]};
+      }else stroke={tool:'text',text:pending.text,font_size:pending.font_size,color:pending.color||$('#whiteboard-color')?.value||'#111111',width:1,opacity:1,points:[point]};
+      void whiteboardOperation('push',{stroke}).catch(error=>toast(`插入内容失败：${error.message}`,'error',5000));return;
+    }
+    canvas.setPointerCapture(event.pointerId);const selectedTool=$('#whiteboard-tool')?.value||'ballpoint';
+    whiteboardDrawing={tool:selectedTool,color:$('#whiteboard-color')?.value||'#111111',width:Number($('#whiteboard-width')?.value)||4,opacity:selectedTool==='highlighter'?.28:1,points:[point],pointerId:event.pointerId};paintBoard();
+  });
+  canvas.addEventListener('pointermove',event=>{
+    if(!whiteboardDrawing||event.pointerId!==whiteboardDrawing.pointerId)return;
+    const rect=canvas.getBoundingClientRect();if(rect.width<1||rect.height<1)return;
+    event.preventDefault();const point=pointerPoint(event),previous=whiteboardDrawing.points.at(-1);whiteboardDrawing.points.push(point);
+    if(whiteboardDrawing.points.length>2000)whiteboardDrawing.points=whiteboardDrawing.points.filter((_,i)=>i%2===0);
+    if(['line','arrow','rect','ellipse','ruler','triangle','protractor','compass','axes'].includes(whiteboardDrawing.tool)){
+      whiteboardDrawing.points=[whiteboardDrawing.points[0],point];paintBoard();return;
+    }
+    const ctx=canvas.getContext('2d');ctx.save();ctx.globalCompositeOperation=whiteboardDrawing.tool==='eraser'?'destination-out':'source-over';ctx.globalAlpha=whiteboardDrawing.opacity??1;ctx.strokeStyle=whiteboardDrawing.color;ctx.fillStyle=whiteboardDrawing.color;ctx.lineWidth=whiteboardDrawing.width;ctx.lineCap='round';ctx.lineJoin='round';
+    if(previous){ctx.beginPath();ctx.moveTo(previous.x*rect.width,previous.y*rect.height);ctx.lineTo(point.x*rect.width,point.y*rect.height);ctx.stroke();}else{ctx.beginPath();ctx.arc(point.x*rect.width,point.y*rect.height,whiteboardDrawing.width/2,0,Math.PI*2);ctx.fill();}ctx.restore();
+  });
   const finish=async event=>{if(!whiteboardDrawing)return;if(event?.pointerId!=null&&whiteboardDrawing.pointerId!=null&&event.pointerId!==whiteboardDrawing.pointerId)return;const stroke=whiteboardDrawing;whiteboardDrawing=null;paintBoard();try{await whiteboardOperation('push',{stroke});}catch(error){toast(`笔迹未能同步：${error.message}`,'error',5000);}};
   canvas.addEventListener('pointerup',event=>void finish(event));canvas.addEventListener('pointercancel',event=>void finish(event));canvas.addEventListener('lostpointercapture',event=>{if(whiteboardDrawing)void finish(event);});
-  const resize=new ResizeObserver(()=>paintBoard());resize.observe(canvas);
+  whiteboardResizeObserver?.disconnect();whiteboardResizeObserver=new ResizeObserver(()=>paintBoard());whiteboardResizeObserver.observe(canvas);
+}
+
+function releaseWhiteboardCanvas(){
+  whiteboardResizeObserver?.disconnect();whiteboardResizeObserver=null;
+  whiteboardDrawing=null;whiteboardPendingInsertion=null;whiteboardDocument=null;
+  whiteboardImageCache.clear();
 }
 
 async function enterWhiteboard() {
@@ -517,9 +596,20 @@ async function enterWhiteboard() {
   }
   const key=`classnote.admin-v2.whiteboard.${state.classId}.${state.targetId}`;
   try {
+    let targetSystem=null;
+    try{targetSystem=await api('/api/admin/display-os/system');}catch{}
     const stored=sessionStorage.getItem(key)||'';
     const result=await api('/api/admin/whiteboard/session',{method:'POST',body:{action:'begin',...(stored?{session_id:stored}:{})}});
     whiteboardSessionId=result.session_id;sessionStorage.setItem(key,whiteboardSessionId);
+    if(targetSystem?.active_system==='display-os'){
+      try{
+        const apps=await api('/api/admin/display-os/apps');
+        if(apps.current_app!=='whiteboard'){
+          const opened=await api('/api/admin/display-os/apps',{method:'POST',body:{app_id:'whiteboard',request_id:crypto.randomUUID().replaceAll('-','')}});
+          if(opened.execution_id)void monitorDisplayOSAppExecution(opened.execution_id,state.targetId,state.classId,'电子白板');
+        }
+      }catch(error){await api('/api/admin/whiteboard/session',{method:'POST',body:{action:'end',session_id:result.session_id}}).catch(()=>{});whiteboardSessionId='';sessionStorage.removeItem(key);throw new Error(`远程会话已建立，但无法打开 Display OS 白板：${error.message}`);}
+    }
     if(result.document){whiteboardDocument=result.document;whiteboardRevision=Number(result.revision)||0;const info=state.data.get('whiteboard')||{};state.data.set('whiteboard',{...info,document:whiteboardDocument,revision:whiteboardRevision,ownership:{state:'REMOTE_ACTIVE',remote_active:true}});const host=canvas.closest('.whiteboard-canvas-wrap');if(host)host.dataset.ownership='管理端已连接';delete canvas.dataset.readonly;paintBoard();}
     window.clearInterval(whiteboardRenewTimer);whiteboardRenewTimer=window.setInterval(async()=>{if(!whiteboardSessionId)return;try{await api('/api/admin/whiteboard/session',{method:'POST',body:{action:'renew',session_id:whiteboardSessionId}});}catch(error){toast(`白板连接中断：${error.message}`,'error',5000);whiteboardSessionId='';window.clearInterval(whiteboardRenewTimer);}},10000);
   } catch(error) { canvas.dataset.readonly='true';const host=canvas.closest('.whiteboard-canvas-wrap');if(host)host.dataset.error=error.message;toast(error.message,'error',5000); }
@@ -528,8 +618,8 @@ async function enterWhiteboard() {
 async function endWhiteboardSession() {
   window.clearInterval(whiteboardRenewTimer);whiteboardRenewTimer=0;
   const id=whiteboardSessionId;whiteboardSessionId='';
-  if(!id)return;
   const key=`classnote.admin-v2.whiteboard.${state.classId}.${state.targetId}`;try{sessionStorage.removeItem(key);}catch{}
+  if(!id)return;
   try{await api('/api/admin/whiteboard/session',{method:'POST',body:{action:'end',session_id:id}});}catch{}
 }
 
@@ -1323,11 +1413,30 @@ async function handleAction(action, target) {
     case 'whiteboard-new-page': await whiteboardOperation('page_create');break;
     case 'whiteboard-tool': {
       const input=$('#whiteboard-tool');if(!input)break;
-      input.value=target.dataset.value==='eraser'?'eraser':'ballpoint';
+      input.value=target.dataset.value||'ballpoint';
       localStorage.setItem(`classnote.admin-v2.${state.classId}.whiteboard-tool`,input.value);
-      document.querySelectorAll('.whiteboard-tool-button').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.value===input.value)));
+      document.querySelectorAll('.whiteboard-tool-button,.whiteboard-shape-menu [data-action="whiteboard-shape-set"]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.value===input.value)));
       break;
     }
+    case 'whiteboard-shape-set': {
+      const input=$('#whiteboard-tool');if(!input)break;
+      input.value=target.dataset.value||'ballpoint';localStorage.setItem(`classnote.admin-v2.${state.classId}.whiteboard-tool`,input.value);
+      document.querySelectorAll('.whiteboard-tool-button,.whiteboard-shape-menu [data-action="whiteboard-shape-set"]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.value===input.value)));
+      target.closest('details')?.removeAttribute('open');break;
+    }
+    case 'whiteboard-text':
+      openForm('插入白板文字',[field('文字内容','text','',{type:'textarea',rows:4,required:true,maxlength:200}),field('字号（大屏基准像素）','font_size',32,{type:'number',min:10,max:128,required:true})],async data=>{
+        whiteboardPendingInsertion={tool:'text',text:String(data.text||'').trim(),font_size:Math.max(10,Math.min(128,Number(data.font_size)||32)),color:$('#whiteboard-color')?.value||'#111111'};
+        toast('文字已准备好；点击白板画布选择放置位置。','info',3500);
+      },'选择位置');break;
+    case 'whiteboard-image':
+      openModal({title:'插入白板图片',body:`<label class="field"><span>选择图片</span><input id="whiteboard-image-input" name="file" type="file" accept="image/*" required><small class="helper-text">图片会保存到当前班级媒体库，再插入远程白板。</small></label>`,actions:`<button type="button" class="button" data-modal-close>取消</button><button type="submit" class="button button--primary">上传并放置</button>`,onSubmit:async form=>{
+        const file=form.get('file')||$('#whiteboard-image-input')?.files?.[0];if(!(file instanceof File)||!file.type.startsWith('image/'))throw new Error('请选择有效图片。');
+        const uploaded=await api('/api/admin/media',{method:'POST',headers:{'Content-Type':file.type,'X-Filename':encodeURIComponent(file.name)},body:file,timeoutMs:120000});
+        const mediaId=/\/api\/media\/image\/([A-Za-z0-9_-]{20,80})/.exec(uploaded.url||'')?.[1];if(!mediaId)throw new Error('图片已上传，但服务器没有返回可用资源标识。');
+        let aspect=1.5;try{const bitmap=await createImageBitmap(file);aspect=bitmap.width/Math.max(1,bitmap.height);bitmap.close?.();}catch{}
+        whiteboardPendingInsertion={tool:'image',media_id:mediaId,aspect};closeModal(true);toast('图片已保存到媒体库；点击画布放置。','info',3500);
+      }});break;
     case 'whiteboard-color-set': {
       const input=$('#whiteboard-color');if(!input)break;
       input.value=target.dataset.value||'#111111';

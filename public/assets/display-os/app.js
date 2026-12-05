@@ -5,6 +5,7 @@ import { DisplaySceneManager } from './scene-manager.js';
 import { DISPLAY_AUTOMATION_TRIGGERS, DisplayAutomationEngine } from './automation-engine.js';
 import { DisplayAnnouncementCenter, DISPLAY_ANNOUNCEMENT_STYLES } from './announcement-center.js';
 import { buildLiveActivities, filterLiveActivities, normalizeLiveActivityPreferences } from './live-activities.js';
+import { normalizeRemoteWhiteboardPage } from './whiteboard-protocol.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const workspace = $('#dos-workspace');
@@ -87,6 +88,9 @@ let boardResizeFrame = 0;
 let boardPages = [];
 let boardPageIndex = 0;
 let boardPreferences = null;
+const boardImageCache = new Map();
+let boardRemoteControlled = false;
+let boardRemoteRevision = -1;
 let boardInitialToolTapPending = false;
 let boardToolPressTimer = 0;
 let suppressBoardToolClickUntil = 0;
@@ -297,7 +301,7 @@ async function executeAutomationAction(action){
     return `已切换到“${sceneManager.get(action.sceneId)?.name||"教学场景"}”`;
   }
   if(action.type==="app"){
-    await openApp(action.appId);
+    await openApp(action.appId,{remoteControl:action.remoteControl===true});
     if(activeApp!==action.appId)throw new Error(`应用 ${appTitle(action.appId)} 没有成功打开。`);
     return `已打开${appTitle(action.appId)}`;
   }
@@ -1225,7 +1229,7 @@ function readBoardPreferences() {
     const saved = JSON.parse(localStorage.getItem(`classnote.display-os.whiteboard.${terminalId}`) || 'null');
     if (saved && typeof saved === 'object') {
       if (BOARD_PEN_TYPES.includes(saved.penType)) defaults.penType = saved.penType;
-      if (['line','rectangle','ellipse','triangle','arrow'].includes(saved.shapeType)) defaults.shapeType = saved.shapeType;
+      if (['line','rectangle','ellipse','triangle','arrow','ruler','protractor','compass','axes'].includes(saved.shapeType)) defaults.shapeType = saved.shapeType;
       if(saved.pens&&typeof saved.pens==='object')for(const type of BOARD_PEN_TYPES)defaults.pens[type]=normalizeBoardPen(saved.pens[type],BOARD_PEN_DEFAULTS[type]);
       else defaults.pens[defaults.penType]=normalizeBoardPen(saved,BOARD_PEN_DEFAULTS[defaults.penType]);
       if (Array.isArray(saved.recentColors)) defaults.recentColors=[...new Set(saved.recentColors.filter(value=>typeof value==='string'&&/^#[0-9a-f]{6}$/i.test(value)).map(value=>value.toLowerCase()))].slice(0,6);
@@ -1251,6 +1255,18 @@ function newBoardPage({ title, history, redo, background, backgroundColor } = {}
 function ensureBoardPages() {
   if (!boardPages.length) { boardPageIndex=0; boardPages=[newBoardPage()]; }
   boardPageIndex=Math.max(0,Math.min(boardPageIndex,boardPages.length-1));
+}
+function syncRemoteBoardDocument(documentValue,revision){
+  if(!documentValue||!Array.isArray(documentValue.pages)||!documentValue.pages.length)return false;
+  const pages=documentValue.pages.slice(0,50).map((page,index)=>normalizeRemoteWhiteboardPage(page,index));
+  const pageIds=documentValue.pages.slice(0,50).map(page=>page.id);
+  boardPages=pages.map(page=>newBoardPage(page));
+  const activeIndex=pageIds.indexOf(documentValue.active_page_id);
+  boardPageIndex=Math.max(0,activeIndex);
+  boardRemoteRevision=Number(revision)||0;
+  boardRemoteControlled=true;
+  boardContext=null;
+  return true;
 }
 function currentBoardPage() { ensureBoardPages(); return boardPages[boardPageIndex]; }
 function closeBoardPanels() {
@@ -1296,6 +1312,7 @@ function renderWhiteboard() {
   boardResizeObserver=null;
   if(boardContext?.laserTimer)window.clearTimeout(boardContext.laserTimer);
   if(boardResizeFrame){cancelAnimationFrame(boardResizeFrame);boardResizeFrame=0;}
+  if(boardRemoteControlled&&currentState?.whiteboard?.remote_active&&Number(currentState.whiteboard.revision)!==boardRemoteRevision&&currentState.whiteboard.document){syncRemoteBoardDocument(currentState.whiteboard.document,currentState.whiteboard.revision);}
   ensureBoardPages();
   const page=currentBoardPage(), previous=boardContext, prefs=readBoardPreferences();
   const tool=previous?.tool || 'pen';
@@ -1303,8 +1320,8 @@ function renderWhiteboard() {
   const activePrefs=activeBoardPenPreferences(prefs,active);
   const colors=BOARD_COLORS.map(color=>`<button class="dos-board-swatch" data-board-color="${color}" aria-label="画笔颜色 ${color}" aria-pressed="${activePrefs.color.toLowerCase()===color.toLowerCase()}" style="--swatch:${color}"></button>`).join('');
   const recentColors=prefs.recentColors.filter(color=>!BOARD_COLORS.includes(color)).map(color=>`<button class="dos-board-swatch" data-board-color="${color}" aria-label="最近使用的画笔颜色 ${color}" aria-pressed="${activePrefs.color.toLowerCase()===color.toLowerCase()}" style="--swatch:${color}"></button>`).join('');
-  const shapeButtons=[['line','直线','minus'],['rectangle','矩形','square'],['ellipse','椭圆','circle'],['triangle','三角形','triangle'],['arrow','箭头','arrow-up-right']].map(([id,label,glyph])=>`<button data-board-shape="${id}" aria-pressed="${prefs.shapeType===id}">${icon(glyph)}<span>${label}</span></button>`).join('');
-  primarySurface.innerHTML=`<section class="dos-app-view dos-board-app"><div class="dos-board" id="dos-board" data-background="${page.background}" style="--board-custom-background:${/^#[0-9a-f]{6}$/i.test(page.backgroundColor||'')?page.backgroundColor:'#ffffff'}"><canvas id="dos-board-canvas" aria-label="白板绘图区域"></canvas><canvas id="dos-board-preview-canvas" aria-hidden="true"></canvas>
+  const shapeButtons=[['line','直线','minus'],['rectangle','矩形','square'],['ellipse','椭圆','circle'],['triangle','三角形','triangle'],['arrow','箭头','arrow-up-right'],['ruler','直尺','ruler'],['protractor','量角器','circle'],['compass','圆规','circle'],['axes','坐标轴','axis-3d']].map(([id,label,glyph])=>`<button data-board-shape="${id}" aria-pressed="${prefs.shapeType===id}">${icon(glyph)}<span>${label}</span></button>`).join('');
+  primarySurface.innerHTML=`<section class="dos-app-view dos-board-app"><div class="dos-board" id="dos-board" data-background="${page.background}" data-remote-controlled="${boardRemoteControlled}" style="--board-custom-background:${/^#[0-9a-f]{6}$/i.test(page.backgroundColor||'')?page.backgroundColor:'#ffffff'}">${boardRemoteControlled?`<div id="dos-board-remote-banner" class="dos-board-remote-banner" data-remote-active="${Boolean(currentState?.whiteboard?.remote_active)}" role="status">${currentState?.whiteboard?.remote_active?'管理端正在远程控制白板':'远程白板会话已结束 · 画布只读'}</div>`:''}<canvas id="dos-board-canvas" aria-label="白板绘图区域"></canvas><canvas id="dos-board-preview-canvas" aria-hidden="true"></canvas>
     <div id="dos-board-settings-panel" class="dos-board-settings-panel" hidden>
       <section data-board-settings="pen" ${tool==='pen'?'':'hidden'}><div class="dos-board-tool-types" role="group" aria-label="画笔类型">${[['pen','圆珠笔','pen-tool'],['pencil','铅笔','pencil'],['marker','马克笔','highlighter'],['highlighter','荧光笔','highlighter'],['brush','毛笔','paintbrush'],['laser','激光笔','pointer']].map(([id,label,glyph])=>`<button data-board-pen-type="${id}" aria-pressed="${active===id}">${icon(glyph)}<span>${label}</span></button>`).join('')}</div>
         <div class="dos-board-colors" role="group" aria-label="常用颜色">${colors}</div><div class="dos-board-recent-colors" data-board-recent-colors role="group" aria-label="最近使用的颜色" ${recentColors?'':'hidden'}>${recentColors}</div>
@@ -1323,22 +1340,29 @@ function renderWhiteboard() {
   canvas.width=Math.max(1,Math.floor(bounds.width*dpr));canvas.height=Math.max(1,Math.floor(bounds.height*dpr));
   const ctx=canvas.getContext('2d');ctx.scale(dpr,dpr);ctx.lineCap='round';ctx.lineJoin='round';
   previewCanvas.width=canvas.width;previewCanvas.height=canvas.height;const previewCtx=previewCanvas.getContext('2d');previewCtx.scale(dpr,dpr);previewCtx.lineCap='round';previewCtx.lineJoin='round';
-  boardContext={canvas,ctx,previewCanvas,previewCtx,dpr,width:bounds.width,height:bounds.height,tool,penType:active,shapeType:prefs.shapeType,color:activePrefs.color,opacity:activePrefs.opacity,brushWidth:activePrefs.width,eraserWidth:prefs.eraserWidth,eraserMode:prefs.eraserMode,drawing:false,currentStroke:null,selectedObjectId:null,selectionDrag:null,history:page.history,redo:page.redo,page};
+  boardContext={canvas,ctx,previewCanvas,previewCtx,dpr,width:bounds.width,height:bounds.height,tool,penType:active,shapeType:prefs.shapeType,color:activePrefs.color,opacity:activePrefs.opacity,brushWidth:activePrefs.width,eraserWidth:prefs.eraserWidth,eraserMode:prefs.eraserMode,drawing:false,currentStroke:null,selectedObjectId:null,selectedObjectIds:[],selectionDrag:null,selectionLasso:null,history:page.history,redo:page.redo,page};
   redrawBoard();
   canvas.addEventListener('pointerdown',event=>{
     if(event.button!==undefined&&event.button!==0)return;
+    if(boardRemoteControlled){event.preventDefault();setStatus(currentState?.whiteboard?.remote_active?'白板由管理端远程控制。':'远程白板会话已结束，请由管理端重新开始。','info',2500);return;}
     boardInitialToolTapPending=false;
     event.preventDefault();closeBoardPanels();
     try{canvas.setPointerCapture(event.pointerId);}catch{}
     const point=boardPoint(event,canvas);
     if(boardContext.tool==='select'){
-      const objects=boardVisibleObjects(boardContext.history),current=objects.find(item=>item.id===boardContext.selectedObjectId),handle=current?boardSelectionHandleAt(current,point):null;
-      const selected=handle?current:objects.slice().reverse().find(item=>boardStrokeHitTest(item,point,10));
-      boardContext.selectedObjectId=selected?.id||null;
-      boardContext.selectionDrag=selected?{id:selected.id,kind:handle?(handle==='rotate'?'rotate':'resize'):'move',handle,startX:event.clientX,startY:event.clientY,startPoint:boardXY(point),dx:0,dy:0,baseObject:structuredClone(selected),transform:null}:null;
+      const objects=boardVisibleObjects(boardContext.history),currentIds=boardSelectedObjectIds(),current=currentIds.length===1?objects.find(item=>item.id===currentIds[0]):null,handle=event.shiftKey||event.metaKey||event.ctrlKey?null:current?boardSelectionHandleAt(current,point):null;
+      const selected=handle?current:objects.slice().reverse().find(item=>boardStrokeHitTest(item,point,10)),additive=event.shiftKey||event.metaKey||event.ctrlKey;
+      if(additive){
+        if(selected){const next=currentIds.includes(selected.id)?currentIds.filter(id=>id!==selected.id):[...currentIds,selected.id];setBoardSelection(next);redrawBoard();return;}
+        boardContext.selectionLasso={start:boardXY(point),current:boardXY(point),additive:true,baseIds:currentIds};drawBoardLasso();return;
+      }
+      if(!selected){setBoardSelection([]);boardContext.selectionLasso={start:boardXY(point),current:boardXY(point),additive:false,baseIds:[]};drawBoardLasso();return;}
+      if(!currentIds.includes(selected.id))setBoardSelection([selected.id]);
+      const selectedIds=boardSelectedObjectIds(),group=selectedIds.length>1;
+      boardContext.selectionDrag={id:selected.id,ids:selectedIds,kind:!group&&handle?(handle==='rotate'?'rotate':'resize'):'move',handle,startX:event.clientX,startY:event.clientY,startPoint:boardXY(point),dx:0,dy:0,baseObject:group?null:structuredClone(selected),transform:null};
       drawBoardSelection();updateBoardSelectionUI();return;
     }
-    boardContext.selectedObjectId=null;updateBoardSelectionUI();
+    setBoardSelection([]);updateBoardSelectionUI();
     const kind=boardContext.tool==='eraser'?'eraser':boardContext.tool==='shape'?'shape':boardContext.penType;
     const pressure=event.pointerType==='pen'&&event.pressure>0?event.pressure:1;
     const stroke={id:crypto.randomUUID?.()||`stroke_${Date.now()}_${Math.random().toString(36).slice(2)}`,tool:kind==='eraser'&&boardContext.eraserMode==='stroke'?'erase-strokes':kind,shape:boardContext.shapeType,color:boardContext.color,width:kind==='eraser'?boardContext.eraserWidth:boardContext.brushWidth,opacity:boardContext.opacity,points:[{...point,pressure}]};
@@ -1349,6 +1373,7 @@ function renderWhiteboard() {
     boardContext.drawing=true;boardContext.currentStroke=stroke;if(kind==='shape')drawBoardShapePreview();else if(kind==='laser')drawBoardDot(stroke,stroke.points[0],previewCtx);else{drawBoardDot(stroke,stroke.points[0]);if(kind==='eraser')drawBoardEraserCursor(point);}
   });
   canvas.addEventListener('pointermove',event=>{
+    if(boardContext?.tool==='select'&&boardContext.selectionLasso){event.preventDefault();boardContext.selectionLasso.current=boardXY(boardPoint(event,canvas));drawBoardLasso();return;}
     if(boardContext?.tool==='select'&&boardContext.selectionDrag){event.preventDefault();const drag=boardContext.selectionDrag;drag.dx=event.clientX-drag.startX;drag.dy=event.clientY-drag.startY;if(drag.kind==='move')drawBoardSelection(drag.dx,drag.dy);else{drag.transform=boardSelectionTransform(drag,boardPoint(event,canvas));drawBoardSelection(0,0,boardApplyObjectTransform(drag.baseObject,drag.transform));}return;}
     if(!boardContext?.drawing||!boardContext.currentStroke){if(boardContext?.tool==='eraser'&&event.pointerType!=='touch')drawBoardEraserCursor(boardPoint(event,canvas));return;}
     event.preventDefault();const point=boardPoint(event,canvas),stroke=boardContext.currentStroke;
@@ -1363,9 +1388,10 @@ function renderWhiteboard() {
   const finish=event=>{
     if(!boardContext)return;
     if(event.pointerId!=null&&canvas.hasPointerCapture(event.pointerId))canvas.releasePointerCapture(event.pointerId);
+    if(boardContext.tool==='select'&&boardContext.selectionLasso){const lasso=boardContext.selectionLasso;boardContext.selectionLasso=null;clearBoardPreview();if(event.type==='pointercancel'){setBoardSelection(lasso.baseIds);redrawBoard();return;}const left=Math.min(lasso.start.x,lasso.current.x),right=Math.max(lasso.start.x,lasso.current.x),top=Math.min(lasso.start.y,lasso.current.y),bottom=Math.max(lasso.start.y,lasso.current.y),hits=right-left<4&&bottom-top<4?[]:boardVisibleObjects().filter(item=>{const bounds=boardObjectBounds(item);return bounds&&bounds.right>=left&&bounds.left<=right&&bounds.bottom>=top&&bounds.top<=bottom;}).map(item=>item.id);setBoardSelection(lasso.additive?[...new Set([...lasso.baseIds,...hits])]:hits);redrawBoard();updateBoardSelectionUI();return;}
     if(boardContext.tool==='select'&&boardContext.selectionDrag){
       const drag=boardContext.selectionDrag;boardContext.selectionDrag=null;
-      if(event.type==='pointerup'&&Math.hypot(drag.dx,drag.dy)>=2){if(drag.kind==='move')boardContext.history.push({tool:'move-object',id:crypto.randomUUID?.()||`move_${Date.now()}`,targetId:drag.id,dx:drag.dx/Math.max(1,boardContext.width),dy:drag.dy/Math.max(1,boardContext.height),points:[]});else if(drag.transform)boardContext.history.push({tool:'transform-object',id:crypto.randomUUID?.()||`transform_${Date.now()}`,targetId:drag.id,transform:drag.transform,points:[]});boardContext.redo.length=0;}
+      if(event.type==='pointerup'&&Math.hypot(drag.dx,drag.dy)>=2){if(drag.kind==='move'){const targets=drag.ids||[drag.id],offset={dx:drag.dx/Math.max(1,boardContext.width),dy:drag.dy/Math.max(1,boardContext.height)};boardContext.history.push(targets.length>1?{tool:'move-objects',id:crypto.randomUUID?.()||`move_${Date.now()}`,targetIds:targets,...offset,points:[]}:{tool:'move-object',id:crypto.randomUUID?.()||`move_${Date.now()}`,targetId:drag.id,...offset,points:[]});}else if(drag.transform)boardContext.history.push({tool:'transform-object',id:crypto.randomUUID?.()||`transform_${Date.now()}`,targetId:drag.id,transform:drag.transform,points:[]});boardContext.redo.length=0;}
       redrawBoard();drawBoardSelection();updateBoardHistoryButtons();updateBoardSelectionUI();return;
     }
     if(!boardContext.drawing)return;
@@ -1389,23 +1415,79 @@ function boardStrokeAlpha(stroke){const opacity=Number.isFinite(Number(stroke?.o
 function boardStrokeWidth(stroke,point){const pressure=Number.isFinite(Number(point?.pressure))?Math.max(.25,Math.min(1,Number(point.pressure))):1;const factor=stroke?.tool==='highlighter'?2.6:stroke?.tool==='marker'?1.9:stroke?.tool==='brush'?1.4:stroke?.tool==='pencil'?.78:1;const pressureFactor=['pen','brush'].includes(stroke?.tool)?(.35+.65*pressure):1;return Math.max(1,Number(stroke?.width)||1)*factor*pressureFactor;}
 function drawBoardDot(stroke,point,target=boardContext?.ctx){if(!target)return;const location=boardXY(point);target.globalCompositeOperation=stroke.tool==='eraser'?'destination-out':'source-over';target.globalAlpha=boardStrokeAlpha(stroke);target.beginPath();target.arc(location.x,location.y,boardStrokeWidth(stroke,point)/2,0,Math.PI*2);target.fillStyle=stroke.color;target.fill();target.globalAlpha=1;target.globalCompositeOperation='source-over';}
 function drawBoardSegment(target,stroke,fromPoint,toPoint){const from=boardXY(fromPoint),to=boardXY(toPoint);target.globalCompositeOperation=stroke.tool==='eraser'?'destination-out':'source-over';target.globalAlpha=boardStrokeAlpha(stroke);target.strokeStyle=stroke.color;target.lineWidth=(boardStrokeWidth(stroke,fromPoint)+boardStrokeWidth(stroke,toPoint))/2;target.lineCap=stroke.tool==='marker'?'square':'round';target.lineJoin='round';target.beginPath();target.moveTo(from.x,from.y);target.lineTo(to.x,to.y);target.stroke();target.globalAlpha=1;target.globalCompositeOperation='source-over';}
-function drawBoardShape(ctx,stroke){if(!stroke?.points?.[0]||!stroke?.points?.[1])return;const start=boardXY(stroke.points[0]),end=boardXY(stroke.points[1]),left=Math.min(start.x,end.x),top=Math.min(start.y,end.y),width=Math.abs(end.x-start.x),height=Math.abs(end.y-start.y);ctx.globalCompositeOperation='source-over';ctx.globalAlpha=boardStrokeAlpha(stroke);ctx.strokeStyle=stroke.color;ctx.lineWidth=stroke.width;ctx.lineCap='round';ctx.lineJoin='round';ctx.beginPath();if(stroke.shape==='rectangle')ctx.rect(left,top,width,height);else if(stroke.shape==='ellipse')ctx.ellipse(left+width/2,top+height/2,width/2,height/2,0,0,Math.PI*2);else if(stroke.shape==='triangle'){ctx.moveTo(left+width/2,top);ctx.lineTo(left+width,top+height);ctx.lineTo(left,top+height);ctx.closePath();}else{ctx.moveTo(start.x,start.y);ctx.lineTo(end.x,end.y);if(stroke.shape==='arrow'){const angle=Math.atan2(end.y-start.y,end.x-start.x),head=Math.min(24,Math.max(10,stroke.width*3.5));ctx.moveTo(end.x,end.y);ctx.lineTo(end.x-head*Math.cos(angle-Math.PI/6),end.y-head*Math.sin(angle-Math.PI/6));ctx.moveTo(end.x,end.y);ctx.lineTo(end.x-head*Math.cos(angle+Math.PI/6),end.y-head*Math.sin(angle+Math.PI/6));}}ctx.stroke();ctx.globalAlpha=1;}
+function drawBoardGeometry(ctx,stroke){
+  if(!stroke?.points?.[0]||!stroke?.points?.[1])return false;
+  const start=boardXY(stroke.points[0]),end=boardXY(stroke.points[1]),left=Math.min(start.x,end.x),right=Math.max(start.x,end.x),top=Math.min(start.y,end.y),bottom=Math.max(start.y,end.y),width=Math.max(1,right-left),height=Math.max(1,bottom-top),cx=(left+right)/2,cy=(top+bottom)/2,shape=stroke.shape||stroke.tool,line=(x1,y1,x2,y2)=>{ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);};
+  ctx.save();ctx.globalCompositeOperation='source-over';ctx.globalAlpha=boardStrokeAlpha(stroke);ctx.strokeStyle=stroke.color||'#202124';ctx.lineWidth=Math.max(1,Number(stroke.width)||3);ctx.lineCap='round';ctx.lineJoin='round';ctx.translate(cx,cy);ctx.rotate(Number(stroke.rotation)||0);ctx.beginPath();
+  if(shape==='rectangle'||shape==='rect')ctx.rect(-width/2,-height/2,width,height);
+  else if(shape==='ellipse')ctx.ellipse(0,0,width/2,height/2,0,0,Math.PI*2);
+  else if(shape==='triangle'){line(0,-height/2,width/2,height/2);line(width/2,height/2,-width/2,height/2);line(-width/2,height/2,0,-height/2);}
+  else if(shape==='compass')ctx.ellipse(0,0,Math.min(width,height)/2,Math.min(width,height)/2,0,0,Math.PI*2);
+  else if(shape==='protractor'){const radius=Math.min(width,height)/2;ctx.ellipse(0,0,radius,radius,Math.PI,Math.PI*2);line(-radius,0,radius,0);for(let degree=0;degree<=180;degree+=10){const angle=Math.PI+degree*Math.PI/180,inner=radius*(degree%30===0?.82:.9);line(Math.cos(angle)*inner,Math.sin(angle)*inner,Math.cos(angle)*radius,Math.sin(angle)*radius);}}
+  else if(shape==='ruler'){line(-width/2,0,width/2,0);for(let index=0;index<=20;index++){const x=-width/2+width*index/20,mark=index%5===0?height*.24:height*.12;line(x,-height/2,x,-height/2+mark);}}
+  else if(shape==='axes'){line(-width/2,0,width/2,0);line(0,height/2,0,-height/2);line(width/2,0,width/2-10,-5);line(width/2,0,width/2-10,5);line(0,-height/2,-5,-height/2+10);line(0,-height/2,5,-height/2+10);for(let x=-width/2+12;x<width/2;x+=12)line(x,-3,x,3);for(let y=-height/2+12;y<height/2;y+=12)line(-3,y,3,y);}
+  else {line(-width/2,-height/2,width/2,height/2);if(shape==='arrow'){const angle=Math.atan2(end.y-start.y,end.x-start.x),head=Math.min(24,Math.max(10,Number(stroke.width||4)*3.5));line(width/2,height/2,width/2-head*Math.cos(angle-Math.PI/6),height/2-head*Math.sin(angle-Math.PI/6));line(width/2,height/2,width/2-head*Math.cos(angle+Math.PI/6),height/2-head*Math.sin(angle+Math.PI/6));}}
+  ctx.stroke();ctx.restore();return true;
+}
+function drawBoardShape(ctx,stroke){drawBoardGeometry(ctx,stroke);}
 function clearBoardPreview(){if(!boardContext?.previewCtx)return;const {previewCanvas,previewCtx,dpr}=boardContext;previewCtx.clearRect(0,0,previewCanvas.width/dpr,previewCanvas.height/dpr);}
 function drawBoardShapePreview(){if(!boardContext?.currentStroke||boardContext.currentStroke.tool!=='shape')return;clearBoardPreview();drawBoardShape(boardContext.previewCtx,boardContext.currentStroke);}
-function drawBoardStroke(stroke,target=boardContext?.ctx){if(!target||!stroke?.points?.length||['clear-page','erase-strokes','move-object','transform-object'].includes(stroke.tool))return;if(stroke.tool==='shape'){drawBoardShape(target,stroke);return;}drawBoardDot(stroke,stroke.points[0],target);for(let index=1;index<stroke.points.length;index++)drawBoardSegment(target,stroke,stroke.points[index-1],stroke.points[index]);}
+function drawBoardStroke(stroke,target=boardContext?.ctx){
+  if(!target||!stroke?.points?.length||['clear-page','erase-strokes','move-object','transform-object'].includes(stroke.tool))return;
+  if(stroke.tool==='shape'||['line','arrow','rect','ellipse','ruler','triangle','protractor','compass','axes'].includes(stroke.tool)){drawBoardShape(target,stroke);return;}
+  if(stroke.tool==='text'){const point=boardXY(stroke.points[0]),fontSize=Math.max(10,Math.min(128,Number(stroke.font_size)||32))*Math.max(.35,boardContext.width/1920);target.save();target.globalAlpha=boardStrokeAlpha(stroke);target.fillStyle=stroke.color||'#202124';target.font=`${fontSize}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;target.textBaseline='top';String(stroke.text||'').split(String.fromCharCode(10)).slice(0,8).forEach((line,index)=>target.fillText(line.slice(0,200),point.x,point.y+index*fontSize*1.25,Math.max(fontSize,boardContext.width*.6)));target.restore();return;}
+  if(stroke.tool==='image'){const id=String(stroke.media_id||'');if(!id)return;let image=boardImageCache.get(id);if(!image){image=new Image();boardImageCache.set(id,image);image.onload=()=>{if(activeApp==='whiteboard')redrawBoard();};image.onerror=()=>{boardImageCache.delete(id);setStatus('白板图片资源无法读取。','error',4000);};image.src=`/api/media/image/${encodeURIComponent(id)}`;}if(image.complete&&image.naturalWidth&&stroke.points.length>1){const a=boardXY(stroke.points[0]),b=boardXY(stroke.points[1]);target.drawImage(image,Math.min(a.x,b.x),Math.min(a.y,b.y),Math.max(1,Math.abs(b.x-a.x)),Math.max(1,Math.abs(b.y-a.y)));}return;}
+  drawBoardDot(stroke,stroke.points[0],target);for(let index=1;index<stroke.points.length;index++)drawBoardSegment(target,stroke,stroke.points[index-1],stroke.points[index]);
+}
 function boardVisibleHistory(history=boardContext?.history||[]){const lastClear=history.map(item=>item?.tool).lastIndexOf('clear-page');return lastClear<0?history:history.slice(lastClear+1);}
+function boardSelectedObjectIds(){if(!boardContext)return[];const values=Array.isArray(boardContext.selectedObjectIds)?boardContext.selectedObjectIds:[];return [...new Set([...values,...(boardContext.selectedObjectId?[boardContext.selectedObjectId]:[])])];}
+function setBoardSelection(ids=[]){if(!boardContext)return;const objects=new Set(boardVisibleObjects().map(item=>item.id));boardContext.selectedObjectIds=[...new Set(ids.filter(id=>typeof id==='string'&&objects.has(id)))];boardContext.selectedObjectId=boardContext.selectedObjectIds.at(-1)||null;}
 function boardTranslateObject(item,offset){if(!offset||(!offset.x&&!offset.y))return item;return{...item,points:(item.points||[]).map(point=>({...point,nx:(Number.isFinite(point.nx)?point.nx:(Number(point.x)||0)/Math.max(1,boardContext.width))+offset.x,ny:(Number.isFinite(point.ny)?point.ny:(Number(point.y)||0)/Math.max(1,boardContext.height))+offset.y}))};}
-function boardApplyObjectTransform(item,transform){if(!item?.points?.length||!transform)return item;const width=Math.max(1,boardContext?.width||1),height=Math.max(1,boardContext?.height||1),anchor={x:(Number(transform.anchor?.nx)||0)*width,y:(Number(transform.anchor?.ny)||0)*height},scaleX=Math.max(.1,Math.min(8,Number(transform.scaleX)||1)),scaleY=Math.max(.1,Math.min(8,Number(transform.scaleY)||1)),angle=Number(transform.rotate)||0,cos=Math.cos(angle),sin=Math.sin(angle);return{...item,points:item.points.map(point=>{const value=boardXY(point),scaled={x:anchor.x+(value.x-anchor.x)*scaleX,y:anchor.y+(value.y-anchor.y)*scaleY},dx=scaled.x-anchor.x,dy=scaled.y-anchor.y,x=anchor.x+dx*cos-dy*sin,y=anchor.y+dx*sin+dy*cos;return{...point,x,y,nx:x/width,ny:y/height};})};}
-function boardVisibleObjects(history=boardContext?.history||[]){const visible=boardVisibleHistory(history),objects=new Map(),erased=new Set();for(const item of visible){if(item?.tool==='erase-strokes'){for(const id of item.targetIds||[])erased.add(id);continue;}if(item?.tool==='move-object'){const object=objects.get(item.targetId);if(object)objects.set(item.targetId,boardTranslateObject(object,{x:Number(item.dx)||0,y:Number(item.dy)||0}));continue;}if(item?.tool==='transform-object'){const object=objects.get(item.targetId);if(object)objects.set(item.targetId,boardApplyObjectTransform(object,item.transform));continue;}if(item?.id&&!['clear-page','eraser','laser'].includes(item.tool))objects.set(item.id,item);}return[...objects.values()].filter(item=>!erased.has(item.id));}
-function boardObjectBounds(item){const points=(item?.points||[]).map(boardXY);if(!points.length)return null;const xs=points.map(point=>point.x),ys=points.map(point=>point.y);return{left:Math.min(...xs),top:Math.min(...ys),right:Math.max(...xs),bottom:Math.max(...ys)};}
-function boardSelectionHandleAt(item,point){const bounds=boardObjectBounds(item);if(!bounds)return null;const pad=8,target=boardXY(point),handles=[{id:'nw',x:bounds.left-pad,y:bounds.top-pad},{id:'ne',x:bounds.right+pad,y:bounds.top-pad},{id:'sw',x:bounds.left-pad,y:bounds.bottom+pad},{id:'se',x:bounds.right+pad,y:bounds.bottom+pad}];if(item.tool!=='shape')handles.push({id:'rotate',x:(bounds.left+bounds.right)/2,y:bounds.top-pad-24});return handles.find(handle=>Math.hypot(target.x-handle.x,target.y-handle.y)<=12)?.id||null;}
+function boardApplyObjectTransform(item,transform){if(!item?.points?.length||!transform)return item;const width=Math.max(1,boardContext?.width||1),height=Math.max(1,boardContext?.height||1),anchor={x:(Number(transform.anchor?.nx)||0)*width,y:(Number(transform.anchor?.ny)||0)*height},scaleX=Math.max(.1,Math.min(8,Number(transform.scaleX)||1)),scaleY=Math.max(.1,Math.min(8,Number(transform.scaleY)||1)),angle=Number(transform.rotate)||0,cos=Math.cos(angle),sin=Math.sin(angle),geometry=new Set(['shape','line','arrow','rect','rectangle','ellipse','ruler','triangle','protractor','compass','axes']);if(geometry.has(item.tool)&&angle)return{...item,rotation:(Number(item.rotation)||0)+angle};return{...item,points:item.points.map(point=>{const value=boardXY(point),scaled={x:anchor.x+(value.x-anchor.x)*scaleX,y:anchor.y+(value.y-anchor.y)*scaleY},dx=scaled.x-anchor.x,dy=scaled.y-anchor.y,x=anchor.x+dx*cos-dy*sin,y=anchor.y+dx*sin+dy*cos;return{...point,x,y,nx:x/width,ny:y/height};})};}
+function boardVisibleObjects(history=boardContext?.history||[]){const visible=boardVisibleHistory(history),objects=new Map(),erased=new Set();for(const item of visible){if(item?.tool==='erase-strokes'){for(const id of item.targetIds||[])erased.add(id);continue;}if(item?.tool==='move-object'||item?.tool==='move-objects'){const ids=item.tool==='move-object'?[item.targetId]:item.targetIds||[];for(const id of ids){const object=objects.get(id);if(object)objects.set(id,boardTranslateObject(object,{x:Number(item.dx)||0,y:Number(item.dy)||0}));}continue;}if(item?.tool==='transform-object'){const object=objects.get(item.targetId);if(object)objects.set(item.targetId,boardApplyObjectTransform(object,item.transform));continue;}if(item?.tool==='add-objects'){for(const object of Array.isArray(item.objects)?item.objects:[])if(object?.id)objects.set(object.id,object);continue;}if(item?.id&&!['clear-page','eraser','laser'].includes(item.tool))objects.set(item.id,item);}return[...objects.values()].filter(item=>!erased.has(item.id));}
+function boardObjectBounds(item){const points=(item?.points||[]).map(boardXY);if(!points.length)return null;let left=Math.min(...points.map(point=>point.x)),right=Math.max(...points.map(point=>point.x)),top=Math.min(...points.map(point=>point.y)),bottom=Math.max(...points.map(point=>point.y));if(item.tool==='text'){const size=Math.max(10,Math.min(128,Number(item.font_size)||32))*Math.max(.35,(boardContext?.width||1)/1920),lines=String(item.text||'').split(String.fromCharCode(10)).slice(0,8),ctx=boardContext?.ctx;ctx?.save();if(ctx)ctx.font=`${size}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;right=left+Math.max(size,...lines.map(line=>ctx?.measureText(line.slice(0,200)).width||line.length*size*.56));bottom=top+Math.max(size,lines.length*size*1.25);ctx?.restore();}const rotation=Number(item.rotation)||0;if(rotation&&points.length>1){const cx=(left+right)/2,cy=(top+bottom)/2,cos=Math.cos(rotation),sin=Math.sin(rotation),corners=[[left,top],[right,top],[left,bottom],[right,bottom]].map(([x,y])=>({x:cx+(x-cx)*cos-(y-cy)*sin,y:cy+(x-cx)*sin+(y-cy)*cos}));left=Math.min(...corners.map(point=>point.x));right=Math.max(...corners.map(point=>point.x));top=Math.min(...corners.map(point=>point.y));bottom=Math.max(...corners.map(point=>point.y));}return{left,top,right,bottom};}
+function boardSelectionHandleAt(item,point){const bounds=boardObjectBounds(item);if(!bounds)return null;const pad=8,target=boardXY(point),handles=[{id:'nw',x:bounds.left-pad,y:bounds.top-pad},{id:'ne',x:bounds.right+pad,y:bounds.top-pad},{id:'sw',x:bounds.left-pad,y:bounds.bottom+pad},{id:'se',x:bounds.right+pad,y:bounds.bottom+pad},{id:'rotate',x:(bounds.left+bounds.right)/2,y:bounds.top-pad-24}];return handles.find(handle=>Math.hypot(target.x-handle.x,target.y-handle.y)<=12)?.id||null;}
 function boardSelectionTransform(drag,point){const bounds=boardObjectBounds(drag.baseObject);if(!bounds)return null;const target=boardXY(point),width=Math.max(1,boardContext.width),height=Math.max(1,boardContext.height);if(drag.kind==='rotate'){const anchor={x:(bounds.left+bounds.right)/2,y:(bounds.top+bounds.bottom)/2},start=Math.atan2(drag.startPoint.y-anchor.y,drag.startPoint.x-anchor.x),end=Math.atan2(target.y-anchor.y,target.x-anchor.x);return{anchor:{nx:anchor.x/width,ny:anchor.y/height},scaleX:1,scaleY:1,rotate:end-start};}const corners={nw:{x:bounds.left,y:bounds.top,anchor:{x:bounds.right,y:bounds.bottom}},ne:{x:bounds.right,y:bounds.top,anchor:{x:bounds.left,y:bounds.bottom}},sw:{x:bounds.left,y:bounds.bottom,anchor:{x:bounds.right,y:bounds.top}},se:{x:bounds.right,y:bounds.bottom,anchor:{x:bounds.left,y:bounds.top}}},corner=corners[drag.handle]||corners.se;return{anchor:{nx:corner.anchor.x/width,ny:corner.anchor.y/height},scaleX:Math.max(.1,Math.min(8,Math.abs(target.x-corner.anchor.x)/Math.max(1,Math.abs(corner.x-corner.anchor.x)))),scaleY:Math.max(.1,Math.min(8,Math.abs(target.y-corner.anchor.y)/Math.max(1,Math.abs(corner.y-corner.anchor.y)))),rotate:0};}
-function drawBoardSelection(dx=0,dy=0,objectOverride=null){if(!boardContext?.previewCtx)return;clearBoardPreview();const item=objectOverride||boardVisibleObjects().find(stroke=>stroke.id===boardContext.selectedObjectId);if(!item?.points?.length)return;const ctx=boardContext.previewCtx,points=item.points.map(boardXY),left=Math.min(...points.map(point=>point.x))+dx,top=Math.min(...points.map(point=>point.y))+dy,right=Math.max(...points.map(point=>point.x))+dx,bottom=Math.max(...points.map(point=>point.y))+dy,pad=8,mid=(left+right)/2;ctx.save();ctx.strokeStyle='#007aff';ctx.lineWidth=1.5;ctx.setLineDash([5,4]);ctx.strokeRect(left-pad,top-pad,Math.max(8,right-left)+pad*2,Math.max(8,bottom-top)+pad*2);ctx.setLineDash([]);ctx.fillStyle='#fff';for(const [x,y] of [[left-pad,top-pad],[right+pad,top-pad],[left-pad,bottom+pad],[right+pad,bottom+pad]]){ctx.beginPath();ctx.arc(x,y,3.5,0,Math.PI*2);ctx.fill();ctx.stroke();}if(item.tool!=='shape'){ctx.beginPath();ctx.moveTo(mid,top-pad);ctx.lineTo(mid,top-pad-20);ctx.stroke();ctx.beginPath();ctx.arc(mid,top-pad-24,3.5,0,Math.PI*2);ctx.fill();ctx.stroke();}ctx.restore();}
-function updateBoardSelectionUI(){const toolbar=$('#dos-board-selection-toolbar');if(toolbar)toolbar.hidden=!boardContext?.selectedObjectId;}
-function redrawBoard(){if(!boardContext)return;const {canvas,ctx,dpr,history}=boardContext;ctx.clearRect(0,0,canvas.width/dpr,canvas.height/dpr);const visible=boardVisibleHistory(history),objects=boardVisibleObjects(history),byId=new Map(objects.map(item=>[item.id,item]));for(const item of visible){if(item?.tool==='eraser'&&item.points?.length){drawBoardStroke(item,ctx);continue;}const stroke=byId.get(item?.id);if(stroke)drawBoardStroke(stroke,ctx);}for(const id of boardContext.currentEraseTargets||[]){const stroke=byId.get(id);if(stroke)drawBoardStroke({...stroke,tool:'eraser',color:'#000',width:boardContext.eraserWidth},ctx);}ctx.globalCompositeOperation='source-over';ctx.globalAlpha=1;if(boardContext.tool==='select'&&boardContext.selectedObjectId)drawBoardSelection();else clearBoardPreview();updateBoardSelectionUI();}
+function boardSelectionBounds(ids=boardSelectedObjectIds(),override=null){const lookup=new Map(boardVisibleObjects().map(item=>[item.id,item])),items=override?[override]:ids.map(id=>lookup.get(id)).filter(Boolean),bounds=items.map(boardObjectBounds).filter(Boolean);if(!bounds.length)return null;return{left:Math.min(...bounds.map(item=>item.left)),top:Math.min(...bounds.map(item=>item.top)),right:Math.max(...bounds.map(item=>item.right)),bottom:Math.max(...bounds.map(item=>item.bottom)),count:items.length};}
+function drawBoardSelection(dx=0,dy=0,objectOverride=null){if(!boardContext?.previewCtx)return;clearBoardPreview();const bounds=boardSelectionBounds(boardSelectedObjectIds(),objectOverride);if(!bounds)return;const ctx=boardContext.previewCtx,left=bounds.left+dx,top=bounds.top+dy,right=bounds.right+dx,bottom=bounds.bottom+dy,pad=8,mid=(left+right)/2;ctx.save();ctx.strokeStyle='#007aff';ctx.lineWidth=1.5;ctx.setLineDash([5,4]);ctx.strokeRect(left-pad,top-pad,Math.max(8,right-left)+pad*2,Math.max(8,bottom-top)+pad*2);ctx.setLineDash([]);ctx.fillStyle='#fff';if(bounds.count===1){for(const [x,y] of [[left-pad,top-pad],[right+pad,top-pad],[left-pad,bottom+pad],[right+pad,bottom+pad]]){ctx.beginPath();ctx.arc(x,y,3.5,0,Math.PI*2);ctx.fill();ctx.stroke();}ctx.beginPath();ctx.moveTo(mid,top-pad);ctx.lineTo(mid,top-pad-20);ctx.stroke();ctx.beginPath();ctx.arc(mid,top-pad-24,3.5,0,Math.PI*2);ctx.fill();ctx.stroke();}ctx.restore();}
+function drawBoardLasso(){if(!boardContext?.previewCtx||!boardContext.selectionLasso)return;clearBoardPreview();const {start,current}=boardContext.selectionLasso,ctx=boardContext.previewCtx,left=Math.min(start.x,current.x),top=Math.min(start.y,current.y),width=Math.abs(current.x-start.x),height=Math.abs(current.y-start.y);ctx.save();ctx.fillStyle='rgba(0,122,255,.10)';ctx.strokeStyle='#007aff';ctx.lineWidth=1;ctx.setLineDash([4,3]);ctx.fillRect(left,top,width,height);ctx.strokeRect(left,top,width,height);ctx.restore();}
+function updateBoardSelectionUI(){const toolbar=$('#dos-board-selection-toolbar');if(!toolbar)return;const ids=boardSelectedObjectIds();toolbar.hidden=!ids.length;const label=toolbar.querySelector('span');if(label)label.textContent=ids.length>1?`已选择 ${ids.length} 个对象`:'已选择对象';}
+function redrawBoard(){if(!boardContext)return;const {canvas,ctx,dpr,history}=boardContext;ctx.clearRect(0,0,canvas.width/dpr,canvas.height/dpr);const visible=boardVisibleHistory(history),objects=boardVisibleObjects(history),byId=new Map(objects.map(item=>[item.id,item]));for(const item of visible){if(item?.tool==='eraser'&&item.points?.length){drawBoardStroke(item,ctx);continue;}if(['clear-page','erase-strokes','move-object','move-objects','transform-object'].includes(item?.tool))continue;if(item?.tool==='add-objects'){for(const object of item.objects||[]){const stroke=byId.get(object?.id);if(stroke)drawBoardStroke(stroke,ctx);}continue;}const stroke=byId.get(item?.id);if(stroke)drawBoardStroke(stroke,ctx);}for(const id of boardContext.currentEraseTargets||[]){const stroke=byId.get(id);if(stroke)drawBoardStroke({...stroke,tool:'eraser',color:'#000',width:boardContext.eraserWidth},ctx);}ctx.globalCompositeOperation='source-over';ctx.globalAlpha=1;if(boardContext.tool==='select'){setBoardSelection(boardSelectedObjectIds());if(boardSelectedObjectIds().length)drawBoardSelection();else if(!boardContext.selectionLasso)clearBoardPreview();}else if(!boardContext.selectionLasso)clearBoardPreview();updateBoardSelectionUI();}
 function boardSegmentDistance(point,a,b){const dx=b.x-a.x,dy=b.y-a.y,length=dx*dx+dy*dy,t=length?Math.max(0,Math.min(1,((point.x-a.x)*dx+(point.y-a.y)*dy)/length)):0;return Math.hypot(point.x-(a.x+t*dx),point.y-(a.y+t*dy));}
-function boardStrokeHitTest(stroke,point,radius){if(!stroke?.points?.length)return false;const target=boardXY(point),points=stroke.points.map(boardXY),hitRadius=radius+(Number(stroke.width)||1)/2;if(stroke.tool==='shape'&&points.length>1){const [a,b]=points,left=Math.min(a.x,b.x),right=Math.max(a.x,b.x),top=Math.min(a.y,b.y),bottom=Math.max(a.y,b.y);if(stroke.shape==='rectangle'){const edges=[[{x:left,y:top},{x:right,y:top}],[{x:right,y:top},{x:right,y:bottom}],[{x:right,y:bottom},{x:left,y:bottom}],[{x:left,y:bottom},{x:left,y:top}]];return edges.some(([start,end])=>boardSegmentDistance(target,start,end)<=hitRadius);}if(stroke.shape==='triangle'){const edges=[[{x:left+right/2,y:top},{x:right,y:bottom}],[{x:right,y:bottom},{x:left,y:bottom}],[{x:left,y:bottom},{x:left+right/2,y:top}]];return edges.some(([start,end])=>boardSegmentDistance(target,start,end)<=hitRadius);}if(stroke.shape==='ellipse'){const rx=(right-left)/2,ry=(bottom-top)/2,cx=left+rx,cy=top+ry;if(!rx||!ry)return false;let previous={x:cx+rx,y:cy};for(let index=1;index<=48;index++){const angle=index/48*Math.PI*2,next={x:cx+Math.cos(angle)*rx,y:cy+Math.sin(angle)*ry};if(boardSegmentDistance(target,previous,next)<=hitRadius)return true;previous=next;}return false;}}
-  if(points.length===1)return Math.hypot(points[0].x-target.x,points[0].y-target.y)<=hitRadius;for(let index=1;index<points.length;index++)if(boardSegmentDistance(target,points[index-1],points[index])<=hitRadius)return true;return false;}
+function boardStrokeHitTest(stroke,point,radius){
+  if(!stroke?.points?.length)return false;
+  const target=boardXY(point),points=stroke.points.map(boardXY),hitRadius=radius+(Number(stroke.width)||1)/2;
+  if(stroke.tool==='text'){
+    const size=Math.max(10,Math.min(128,Number(stroke.font_size)||32))*Math.max(.35,(boardContext?.width||1)/1920),lines=String(stroke.text||'').split(String.fromCharCode(10)).slice(0,8),ctx=boardContext?.ctx;
+    ctx?.save();if(ctx)ctx.font=`${size}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;
+    const width=Math.max(size,...lines.map(line=>ctx?.measureText(line.slice(0,200)).width||line.length*size*.56)),height=Math.max(size,lines.length*size*1.25),origin=points[0];ctx?.restore();
+    return target.x>=origin.x-hitRadius&&target.x<=origin.x+width+hitRadius&&target.y>=origin.y-hitRadius&&target.y<=origin.y+height+hitRadius;
+  }
+  if(stroke.tool==='image'&&points.length>1){const [a,b]=points,left=Math.min(a.x,b.x),right=Math.max(a.x,b.x),top=Math.min(a.y,b.y),bottom=Math.max(a.y,b.y);return target.x>=left-hitRadius&&target.x<=right+hitRadius&&target.y>=top-hitRadius&&target.y<=bottom+hitRadius;}
+  const geometry=new Set(['shape','line','arrow','rect','rectangle','ellipse','ruler','triangle','protractor','compass','axes']),shape=stroke.tool==='shape'?stroke.shape:stroke.tool==='rect'?'rectangle':stroke.tool;
+  if(geometry.has(stroke.tool)&&points.length>1){
+    const [a,b]=points,cx=(a.x+b.x)/2,cy=(a.y+b.y)/2,rotation=Number(stroke.rotation)||0,cos=Math.cos(-rotation),sin=Math.sin(-rotation),dx=target.x-cx,dy=target.y-cy,hit={x:cx+dx*cos-dy*sin,y:cy+dx*sin+dy*cos},left=Math.min(a.x,b.x),right=Math.max(a.x,b.x),top=Math.min(a.y,b.y),bottom=Math.max(a.y,b.y),w=Math.max(1,right-left),h=Math.max(1,bottom-top),center={x:cx,y:cy};
+    const edges=[];
+    if(shape==='rectangle')edges.push([{x:left,y:top},{x:right,y:top}],[{x:right,y:top},{x:right,y:bottom}],[{x:right,y:bottom},{x:left,y:bottom}],[{x:left,y:bottom},{x:left,y:top}]);
+    else if(shape==='triangle')edges.push([{x:cx,y:top},{x:right,y:bottom}],[{x:right,y:bottom},{x:left,y:bottom}],[{x:left,y:bottom},{x:cx,y:top}]);
+    else if(shape==='ellipse'||shape==='compass'||shape==='protractor'){
+      const radius=shape==='ellipse'?null:Math.min(w,h)/2,rx=shape==='ellipse'?w/2:radius,ry=shape==='ellipse'?h/2:radius,origin=shape==='ellipse'?center:{x:cx,y:cy};let previous={x:origin.x+rx,y:origin.y};
+      for(let index=1;index<=48;index++){const angle=(shape==='protractor'?Math.PI+index/48*Math.PI:index/48*Math.PI*2),next={x:origin.x+Math.cos(angle)*rx,y:origin.y+Math.sin(angle)*ry};edges.push([previous,next]);previous=next;}
+      if(shape==='protractor')edges.push([{x:cx-rx,y:cy},{x:cx+rx,y:cy}]);
+    }else if(shape==='axes')edges.push([{x:left,y:cy},{x:right,y:cy}],[{x:cx,y:top},{x:cx,y:bottom}]);
+    else if(shape==='ruler')edges.push([a,b]);
+    else edges.push([a,b]);
+    if(edges.some(([start,end])=>boardSegmentDistance(hit,start,end)<=hitRadius))return true;
+    if(shape==='ruler'||shape==='protractor'||shape==='axes'){
+      const inBounds=hit.x>=left-hitRadius&&hit.x<=right+hitRadius&&hit.y>=top-hitRadius&&hit.y<=bottom+hitRadius;
+      return inBounds&&Math.min(Math.abs(hit.x-cx),Math.abs(hit.y-cy))<=hitRadius+4;
+    }
+    return false;
+  }
+  if(points.length===1)return Math.hypot(points[0].x-target.x,points[0].y-target.y)<=hitRadius;
+  for(let index=1;index<points.length;index++)if(boardSegmentDistance(target,points[index-1],points[index])<=hitRadius)return true;
+  return false;
+}
 function collectBoardEraserTargets(point){if(!boardContext?.currentEraseTargets)return;let changed=false;for(const stroke of boardVisibleObjects()){if(boardContext.currentEraseTargets.has(stroke.id))continue;if(boardStrokeHitTest(stroke,point,boardContext.eraserWidth/2)){boardContext.currentEraseTargets.add(stroke.id);changed=true;}}if(changed)redrawBoard();}
 function drawBoardEraserCursor(point){if(!boardContext?.previewCtx)return;clearBoardPreview();const target=boardXY(point),ctx=boardContext.previewCtx,radius=boardContext.eraserWidth/2;ctx.save();ctx.globalAlpha=.8;ctx.strokeStyle='#007aff';ctx.lineWidth=1.5;ctx.setLineDash([4,3]);ctx.beginPath();ctx.arc(target.x,target.y,radius,0,Math.PI*2);ctx.stroke();ctx.restore();}
 function syncBoardToolbar(){if(!boardContext)return;const toolbar=$('#dos-board-toolbar');toolbar?.querySelectorAll('[data-action="board-select"],[data-action="board-pen"],[data-action="board-eraser"],[data-action="board-shape"]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.action===`board-${boardContext.tool}`)));const pen=toolbar?.querySelector('[data-action="board-pen"] img'),shape=toolbar?.querySelector('[data-action="board-shape"] img');if(pen)pen.src=`/assets/icons/${boardContext.penType==='pencil'?'pencil':boardContext.penType==='highlighter'?'highlighter':boardContext.penType==='brush'||boardContext.penType==='marker'?'paintbrush':'pen-tool'}.svg`;if(shape)shape.src=`/assets/icons/${boardContext.shapeType==='ellipse'?'circle':boardContext.shapeType==='line'?'minus':boardContext.shapeType==='arrow'?'arrow-up-right':boardContext.shapeType==='triangle'?'triangle':'square'}.svg`;toolbar?.querySelector('[data-action="board-pen"] i')?.style.setProperty('--swatch',boardContext.color);updateBoardSelectionUI();}
@@ -1418,16 +1500,16 @@ function resizeBoard(){
 }
 function updateBoardHistoryButtons(){const page=currentBoardPage(),undo=$('#dos-board-toolbar [data-action="board-undo"]'),redo=$('#dos-board-toolbar [data-action="board-redo"]');if(undo)undo.disabled=!page.history.length;if(redo)redo.disabled=!page.redo.length;}
 function clearBoard(){if(!boardContext)return;boardContext.history.push({tool:'clear-page',id:crypto.randomUUID?.()||`clear_${Date.now()}`,points:[]});boardContext.redo.length=0;redrawBoard();updateBoardHistoryButtons();}
-function clearBoardSession(){boardResizeObserver?.disconnect();boardResizeObserver=null;if(boardResizeFrame){cancelAnimationFrame(boardResizeFrame);boardResizeFrame=0;}if(boardContext?.laserTimer)window.clearTimeout(boardContext.laserTimer);for(const page of boardPages){page.history.length=0;page.redo.length=0;}boardPages=[];boardPageIndex=0;boardContext=null;}
-function undoBoard(){if(!boardContext||!boardContext.history.length)return;boardContext.redo.push(boardContext.history.pop());redrawBoard();updateBoardHistoryButtons();}
-function redoBoard(){if(!boardContext||!boardContext.redo.length)return;boardContext.history.push(boardContext.redo.pop());redrawBoard();updateBoardHistoryButtons();}
+function clearBoardSession(){boardResizeObserver?.disconnect();boardResizeObserver=null;if(boardResizeFrame){cancelAnimationFrame(boardResizeFrame);boardResizeFrame=0;}if(boardContext?.laserTimer)window.clearTimeout(boardContext.laserTimer);for(const page of boardPages){page.history.length=0;page.redo.length=0;}boardPages=[];boardPageIndex=0;boardContext=null;boardRemoteControlled=false;boardRemoteRevision=-1;}
+function undoBoard(){if(!boardContext||!boardContext.history.length)return;boardContext.redo.push(boardContext.history.pop());setBoardSelection(boardSelectedObjectIds());redrawBoard();updateBoardHistoryButtons();}
+function redoBoard(){if(!boardContext||!boardContext.redo.length)return;boardContext.history.push(boardContext.redo.pop());setBoardSelection(boardSelectedObjectIds());redrawBoard();updateBoardHistoryButtons();}
 function switchBoardPage(index){if(index<0||index>=boardPages.length)return;closeBoardPanels();boardPageIndex=index;boardContext=null;renderWhiteboard();}
 function createBoardPage(){const prefs=readBoardPreferences(),current=currentBoardPage();boardPages.push(newBoardPage({background:current.background||prefs.background,backgroundColor:current.backgroundColor||prefs.backgroundColor}));boardPageIndex=boardPages.length-1;boardContext=null;renderWhiteboard();}
 function duplicateBoardPage(index=boardPageIndex){const source=boardPages[index];if(!source||boardPages.length>=100){setStatus('白板最多保留 100 页。','info',2200);return;}const clone=newBoardPage({title:`${source.title} 副本`,background:source.background,backgroundColor:source.backgroundColor,history:structuredClone(source.history),redo:[]});boardPages.splice(index+1,0,clone);boardPageIndex=index+1;boardContext=null;renderWhiteboard();}
 function deleteBoardPage(index=boardPageIndex){if(boardPages.length<=1)return;const activeId=boardPages[boardPageIndex]?.id,wasActive=boardPages[index]?.id===activeId;boardPages.splice(index,1);boardPageIndex=wasActive?Math.min(index,boardPages.length-1):Math.max(0,boardPages.findIndex(page=>page.id===activeId));boardContext=null;renderWhiteboard();}
 function openClearBoardDialog(){overlayRoot.innerHTML='<div class="dos-dialog-backdrop" data-board-dialog-backdrop><section class="dos-dialog" role="alertdialog" aria-modal="true" aria-labelledby="dos-clear-board-title"><h2 id="dos-clear-board-title">清空本页白板？</h2><p>当前本地笔迹将被清除。退出白板时也会按规则清空本次会话内容。</p><div class="dos-dialog-actions"><button class="dos-action" data-action="cancel-board-clear">取消</button><button class="dos-action dos-action--primary" data-action="confirm-board-clear">清空画布</button></div></section></div>';overlayRoot.querySelector('[data-action="cancel-board-clear"]')?.focus();}
 function closeBoardDialog(){overlayRoot.replaceChildren();pendingBoardDestination='home';}
-function boardHasContent(){return boardPages.some(page=>{const visible=boardVisibleHistory(Array.isArray(page.history)?page.history:[]),erased=new Set(visible.filter(item=>item?.tool==='erase-strokes').flatMap(item=>item.targetIds||[]));return visible.some(item=>item?.id&&!['clear-page','erase-strokes','move-object','transform-object','eraser','laser'].includes(item.tool)&&!erased.has(item.id));});}
+function boardHasContent(){return boardPages.some(page=>{const visible=boardVisibleHistory(Array.isArray(page.history)?page.history:[]),erased=new Set(visible.filter(item=>item?.tool==='erase-strokes').flatMap(item=>item.targetIds||[])),items=visible.flatMap(item=>item?.tool==='add-objects'?(Array.isArray(item.objects)?item.objects:[]):[item]);return items.some(item=>item?.id&&!['clear-page','erase-strokes','move-object','move-objects','transform-object','add-objects','eraser','laser'].includes(item.tool)&&!erased.has(item.id));});}
 function openBoardExitDialog(destination='home'){
   pendingBoardDestination=apps.some(item=>item.id===destination)?destination:'home';
   overlayRoot.innerHTML='<div class="dos-dialog-backdrop" data-board-exit-backdrop><section class="dos-dialog" role="alertdialog" aria-modal="true" aria-labelledby="dos-board-exit-title"><h2 id="dos-board-exit-title">结束白板会话？</h2><p>离开后会按白板规则清除本次会话笔迹，并保留画布背景与画笔偏好。可先下载当前页图片。</p><div class="dos-dialog-actions"><button class="dos-action" data-action="board-exit-stay">继续绘制</button><button class="dos-action" data-action="board-exit-export">下载当前页 PNG</button><button class="dos-action dos-action--primary" data-action="board-exit-confirm">退出并清空</button></div></section></div>';
@@ -1451,7 +1533,7 @@ async function exportCurrentBoardPage(){
 }
 async function finalizeBoardExit(destination='home'){
   let ownershipError='';
-  try{await setBoardOwnership(false);}catch(error){ownershipError=error.message||'服务器暂时无法确认白板已释放。';}
+  try{if(!boardRemoteControlled)await setBoardOwnership(false);}catch(error){ownershipError=error.message||'服务器暂时无法确认白板已释放。';}
   clearBoardSession();selectedEntryId=null;
   windowManager.openMain('home');setActiveApp('home');
   if(ownershipError)setStatus(`已退出白板；服务端占用状态将在下次心跳时更新（${ownershipError}）。`,'error',6500);
@@ -1854,22 +1936,28 @@ function handleMotionSettingsClick(event){
   void motionController.transition(primarySurface,renderSettings,{effect:motionController.snapshot().effect});
   return true;
 }
-async function openApp(id) {
+async function openApp(id,{remoteControl=false}={}) {
   if(safeMode&&!['home','settings','diagnostics'].includes(id)){setStatus('安全模式下仅开放桌面、设置与诊断。','error',4000);return;}
   const revision=++appOpenRevision;
   if (embeddedApp && id !== embeddedApp) return;
   try{await ensureAppRuntime(id);}catch(error){setStatus(`${appTitle(id)}模块无法加载：${error.message}`,'error',5000);return;}
   if(revision!==appOpenRevision)return;
   if(activeApp==='whiteboard'&&id!=='whiteboard'){openBoardExitDialog(id);return;}
-  if(id==='whiteboard'&&activeApp!=='whiteboard'){
+  if(id==='whiteboard'&&remoteControl){
+    try{await refreshState({quiet:true});}catch(error){setStatus(`无法读取远程白板状态：${error.message}`,'error',5000);return;}
+    if(!currentState?.whiteboard?.remote_active||!currentState.whiteboard.document){setStatus('管理端白板会话尚未就绪，终端没有进入远程控制。','error',5000);return;}
+    boardRemoteControlled=true;
+    syncRemoteBoardDocument(currentState.whiteboard.document,currentState.whiteboard.revision);
+  }else if(id==='whiteboard'&&activeApp!=='whiteboard'){
     if(embeddedApp){setStatus('白板必须在主工作区打开。','info',2500);return;}
+    boardRemoteControlled=false;boardRemoteRevision=-1;
     try{await setBoardOwnership(true);}catch(error){setStatus(`白板暂不可用：${error.message}`,'error',6000);return;}
     if(revision!==appOpenRevision){await setBoardOwnership(false).catch(()=>{});return;}
     // Temporary reveals from another app must not leak past the dedicated
     // whiteboard workspace; the saved visibility preferences remain intact.
     topbarTemporarilyVisible=false;dockTemporarilyVisible=false;
   }
-  if(id==='whiteboard'&&activeApp!=='whiteboard'){boardPages=[];boardPageIndex=0;boardContext=null;boardInitialToolTapPending=true;boardPreferences=readBoardPreferences();ensureBoardPages();}
+  if(id==='whiteboard'&&activeApp!=='whiteboard'&&!remoteControl){boardPages=[];boardPageIndex=0;boardContext=null;boardInitialToolTapPending=true;boardPreferences=readBoardPreferences();ensureBoardPages();}
   if(!embeddedApp) windowManager.openMain(id);
   selectedEntryId=null;
   if(id==='knowledge'||id==='information') await loadKnowledge({force:true});
@@ -1903,7 +1991,8 @@ async function leaveForClassicOS(){
 }
 async function refreshState({quiet=false}={}) {
   try {
-    const remote=await api(`/api/display/state`);
+    const whiteboardQuery=activeApp==='whiteboard'&&boardRemoteControlled&&boardRemoteRevision>=0?`?whiteboard_revision=${encodeURIComponent(boardRemoteRevision)}`:'';
+    const remote=await api(`/api/display/state${whiteboardQuery}`);
     currentState=remote;lastServerAt=Date.now();applyConfig();
     syncAnnouncements();
     if(!sceneManager||!automationEngine)ensureSceneSystem();
@@ -1914,6 +2003,8 @@ async function refreshState({quiet=false}={}) {
       const system=currentSystem();
       if(system.desired_system!=='display-os') { void leaveForClassicOS(); return remote; }
     }
+    if(activeApp==='whiteboard'&&boardRemoteControlled&&remote?.whiteboard?.remote_active&&remote.whiteboard.document&&Number(remote.whiteboard.revision)!==boardRemoteRevision){syncRemoteBoardDocument(remote.whiteboard.document,remote.whiteboard.revision);renderApp('whiteboard');}
+    else if(activeApp==='whiteboard'&&boardRemoteControlled&&remote?.whiteboard?.remote_active===false){setStatus('管理端白板会话已结束，返回大屏桌面。','info',2800);await finalizeBoardExit('home');return remote;}
     if(activeApp==='knowledge'&&!selectedEntryId) await loadKnowledge({force:Date.now()-entriesLoadedAt>=60000});
     else if(activeApp==='information') {
       if(Date.now()-entriesLoadedAt>=60000)await loadKnowledge({force:true});
@@ -1941,7 +2032,7 @@ async function sendHeartbeat() {
   heartbeatBusy=true;
   try{
     const state=currentSystem();
-    await api('/api/display/heartbeat',{method:'POST',body:{terminal_id:terminalId,terminal_token:terminalToken,kind:'screen',terminal_name:'ClassNote 教室大屏 · Display OS',system_id:'display-os',system_revision:Number(state.system_revision||0),display_os_config_revision:appliedConfigRevision,display_os_runtime:{protocol_version:1,system_version:buildVersion,build_id:buildTime,app_ids:apps.map(app=>app.id),capabilities:['apps.open','apps.return-home','windows.multiwindow','windows.side-by-side','windows.stacked','windows.floating','windows.picture-in-picture','windows.focus','windows.minimize','windows.close']},mode:appMode(activeApp),entry_id:selectedEntryId,page:1,resolution:`${screen.width}x${screen.height}`,user_agent:navigator.userAgent.slice(0,512),uptime_seconds:Math.floor((Date.now()-startedAt)/1000),received_config_revision:Number(currentState.config_revision||0),applied_config_revision:Number(currentState.config_revision||0),received_control_revision:Number(currentState.control?.revision||0),applied_control_revision:Number(currentState.control?.revision||0),interaction_state:{active_tool:activeApp==='whiteboard'?'whiteboard':'display',active_app:activeApp,whiteboard_active:activeApp==='whiteboard',whiteboard_local_active:activeApp==='whiteboard',fullscreen:Boolean(document.fullscreenElement),last_activity_at:new Date(lastInteractionAt).toISOString(),idle_seconds:Math.min(86400,Math.max(0,Math.floor((Date.now()-lastInteractionAt)/1000))),teaching_locked:document.body.dataset.teachingLocked==='true',do_not_disturb:focusPreferences.doNotDisturb===true,focus_mode:focusMode===true,manual_scene_at:announcementManualAt?new Date(announcementManualAt).toISOString():'',local_controls_enabled:true}}});
+    await api('/api/display/heartbeat',{method:'POST',body:{terminal_id:terminalId,terminal_token:terminalToken,kind:'screen',terminal_name:'ClassNote 教室大屏 · Display OS',system_id:'display-os',system_revision:Number(state.system_revision||0),display_os_config_revision:appliedConfigRevision,display_os_runtime:{protocol_version:1,system_version:buildVersion,build_id:buildTime,app_ids:apps.map(app=>app.id),capabilities:['apps.open','apps.return-home','windows.multiwindow','windows.side-by-side','windows.stacked','windows.floating','windows.picture-in-picture','windows.focus','windows.minimize','windows.close']},mode:appMode(activeApp),entry_id:selectedEntryId,page:1,resolution:`${screen.width}x${screen.height}`,user_agent:navigator.userAgent.slice(0,512),uptime_seconds:Math.floor((Date.now()-startedAt)/1000),received_config_revision:Number(currentState.config_revision||0),applied_config_revision:Number(currentState.config_revision||0),received_control_revision:Number(currentState.control?.revision||0),applied_control_revision:Number(currentState.control?.revision||0),interaction_state:{active_tool:activeApp==='whiteboard'?'whiteboard':'display',active_app:activeApp,whiteboard_active:activeApp==='whiteboard',whiteboard_local_active:activeApp==='whiteboard'&&!boardRemoteControlled,fullscreen:Boolean(document.fullscreenElement),last_activity_at:new Date(lastInteractionAt).toISOString(),idle_seconds:Math.min(86400,Math.max(0,Math.floor((Date.now()-lastInteractionAt)/1000))),teaching_locked:document.body.dataset.teachingLocked==='true',do_not_disturb:focusPreferences.doNotDisturb===true,focus_mode:focusMode===true,manual_scene_at:announcementManualAt?new Date(announcementManualAt).toISOString():'',local_controls_enabled:true}}});
   }catch(error){if(navigator.onLine)setStatus(`终端同步中断：${error.message}`,'error');}
   finally{heartbeatBusy=false;}
 }
@@ -1952,6 +2043,7 @@ async function timerAction(action){
 }
 const clockTick = () => { updateClock(); tickAnnouncements(); };
 workspace.addEventListener('pointerdown',event=>{
+  if(boardRemoteControlled&&activeApp==='whiteboard'&&event.target.closest('#dos-board-toolbar,#dos-board-settings-panel,#dos-board-pages-panel,#dos-board-selection-toolbar')&&!event.target.closest('[data-action="home"]')){event.preventDefault();event.stopPropagation();return;}
   const control=event.target.closest('[data-action="board-pen"],[data-action="board-eraser"],[data-action="board-shape"]');
   if(!control||activeApp!=='whiteboard'||!boardContext)return;
   window.clearTimeout(boardToolPressTimer);
@@ -1964,6 +2056,7 @@ workspace.addEventListener('pointerdown',event=>{
 document.addEventListener('pointerup',()=>{window.clearTimeout(boardToolPressTimer);boardToolPressTimer=0;},true);
 document.addEventListener('pointercancel',()=>{window.clearTimeout(boardToolPressTimer);boardToolPressTimer=0;},true);
 workspace.addEventListener('click',event=>{
+  if(boardRemoteControlled&&activeApp==='whiteboard'&&event.target.closest('#dos-board-toolbar,#dos-board-settings-panel,#dos-board-pages-panel,#dos-board-selection-toolbar,[data-board-pen-type],[data-board-eraser-mode],[data-board-shape],[data-board-color],[data-board-background]')&&!event.target.closest('[data-action="home"]')){event.preventDefault();event.stopImmediatePropagation();setStatus('白板由管理端远程控制，当前终端仅显示同步内容。','info',2500);return;}
   if(!event.target.closest('.dos-secondary-window')&&windowManager.snapshot.focusedWindow!=='main')windowManager.focus('main');
   if(event.target.closest('[data-action="dock-temporary-hide"]')){temporarilyHideNavigation('dock');return;}
   const open=event.target.closest('[data-open-app]');if(open){void openApp(open.dataset.openApp);return;}
@@ -1981,7 +2074,7 @@ workspace.addEventListener('click',event=>{
   const eraserMode=event.target.closest('[data-board-eraser-mode]')?.dataset.boardEraserMode;
   if(eraserMode&&boardContext&&['area','stroke'].includes(eraserMode)){const prefs=readBoardPreferences();prefs.eraserMode=eraserMode;boardContext.eraserMode=eraserMode;saveBoardPreferences();$('#dos-board-settings-panel').querySelectorAll('[data-board-eraser-mode]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.boardEraserMode===eraserMode)));return;}
   const shapeType=event.target.closest('button[data-board-shape]')?.dataset.boardShape;
-  if(shapeType&&boardContext&&['line','rectangle','ellipse','triangle','arrow'].includes(shapeType)){const prefs=readBoardPreferences();prefs.shapeType=shapeType;boardContext.shapeType=shapeType;boardContext.tool='shape';boardContext.selectedObjectId=null;saveBoardPreferences();closeBoardPanels();syncBoardToolbar();$('#dos-board-settings-panel').querySelectorAll('[data-board-shape]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.boardShape===shapeType)));return;}
+  if(shapeType&&boardContext&&['line','rectangle','ellipse','triangle','arrow','ruler','protractor','compass','axes'].includes(shapeType)){const prefs=readBoardPreferences();prefs.shapeType=shapeType;boardContext.shapeType=shapeType;boardContext.tool='shape';setBoardSelection([]);saveBoardPreferences();closeBoardPanels();syncBoardToolbar();$('#dos-board-settings-panel').querySelectorAll('[data-board-shape]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.boardShape===shapeType)));return;}
   const swatch=event.target.closest('button[data-board-color]')?.dataset.boardColor;
   if(swatch&&boardContext){const prefs=readBoardPreferences();updateBoardPenPreference(prefs,'color',swatch);rememberBoardColor(prefs,swatch);boardContext.color=swatch;saveBoardPreferences();const customColor=$('[data-board-custom-color]');if(customColor)customColor.value=swatch;$('#dos-board-settings-panel').querySelectorAll('[data-board-color]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.boardColor.toLowerCase()===swatch.toLowerCase())));updateBoardRecentColorControl();syncBoardToolbar();return;}
   const background=event.target.closest('button[data-board-background]')?.dataset.boardBackground;
@@ -1995,16 +2088,17 @@ workspace.addEventListener('click',event=>{
   if(action==='media-prev'||action==='media-next'){const items=currentState?.media_queue||[];selectedMediaIndex=(selectedMediaIndex+(action==='media-next'?1:-1)+items.length)%items.length;mediaPlayback={mediaId:'',error:'',endedAt:0,lastUpdateAt:0};renderMedia();return;}
   if(action==='media-retry'){const video=$('video[data-dos-media]',primarySurface);mediaPlayback.error='';selectorMediaRetry(video);return;}
   if(action==='fullscreen'){if(document.fullscreenElement)void document.exitFullscreen?.();else void document.documentElement.requestFullscreen?.().catch(()=>setStatus('浏览器未允许全屏；请在终端本地确认。','error',4000));return;}
-  if(action==='board-select'&&boardContext){boardContext.tool='select';boardContext.selectedObjectId=null;closeBoardPanels();syncBoardToolbar();redrawBoard();return;}
-  if(action==='board-object-copy'&&boardContext?.selectedObjectId){const item=boardVisibleObjects().find(stroke=>stroke.id===boardContext.selectedObjectId);if(item){const copy=boardTranslateObject(structuredClone(item),{x:18/Math.max(1,boardContext.width),y:18/Math.max(1,boardContext.height)});copy.id=crypto.randomUUID?.()||`stroke_${Date.now()}_${Math.random().toString(36).slice(2)}`;boardContext.history.push(copy);boardContext.redo.length=0;boardContext.selectedObjectId=copy.id;redrawBoard();updateBoardHistoryButtons();}return;}
-  if(action==='board-object-delete'&&boardContext?.selectedObjectId){boardContext.history.push({tool:'erase-strokes',id:crypto.randomUUID?.()||`delete_${Date.now()}`,targetIds:[boardContext.selectedObjectId],points:[]});boardContext.redo.length=0;boardContext.selectedObjectId=null;redrawBoard();updateBoardHistoryButtons();return;}
-  if(action==='board-selection-clear'&&boardContext){boardContext.selectedObjectId=null;redrawBoard();return;}
+  if(boardRemoteControlled&&action.startsWith('board-')){setStatus('白板由管理端远程控制，当前终端仅显示同步内容。','info',2500);return;}
+  if(action==='board-select'&&boardContext){boardContext.tool='select';setBoardSelection([]);closeBoardPanels();syncBoardToolbar();redrawBoard();return;}
+  if(action==='board-object-copy'&&boardContext?.selectedObjectId){const ids=boardSelectedObjectIds(),items=boardVisibleObjects().filter(stroke=>ids.includes(stroke.id)),copies=items.map(item=>{const copy=boardTranslateObject(structuredClone(item),{x:18/Math.max(1,boardContext.width),y:18/Math.max(1,boardContext.height)});copy.id=crypto.randomUUID?.()||`stroke_${Date.now()}_${Math.random().toString(36).slice(2)}`;return copy;});if(copies.length===1)boardContext.history.push(copies[0]);else if(copies.length>1)boardContext.history.push({tool:'add-objects',id:crypto.randomUUID?.()||`copy_${Date.now()}`,objects:copies,points:[]});if(copies.length){boardContext.redo.length=0;setBoardSelection(copies.map(item=>item.id));redrawBoard();updateBoardHistoryButtons();}return;}
+  if(action==='board-object-delete'&&boardContext?.selectedObjectId){boardContext.history.push({tool:'erase-strokes',id:crypto.randomUUID?.()||`delete_${Date.now()}`,targetIds:boardSelectedObjectIds(),points:[]});boardContext.redo.length=0;setBoardSelection([]);redrawBoard();updateBoardHistoryButtons();return;}
+  if(action==='board-selection-clear'&&boardContext){setBoardSelection([]);redrawBoard();return;}
   if(action==='wm-minimize'){windowManager.minimizeSecondary();return;}
   if(action==='wm-maximize'){const current=windowManager.snapshot.layout;try{windowManager.setLayout(current==='secondary-maximized'?'side-by-side':'secondary-maximized');}catch(error){setStatus(error.message,'info',3000);}return;}
   if(action==='wm-close'){windowManager.closeSecondary();return;}
   if(action==='wm-restore'){windowManager.restoreSecondary();return;}
   if(action==='wm-focus'){windowManager.focus('secondary');return;}
-  if(['board-pen','board-eraser','board-shape'].includes(action)&&boardContext){if(Date.now()<suppressBoardToolClickUntil){suppressBoardToolClickUntil=0;event.preventDefault();return;}const targetTool=action==='board-pen'?'pen':action==='board-eraser'?'eraser':'shape';if(boardContext.tool===targetTool){if(boardInitialToolTapPending){boardInitialToolTapPending=false;closeBoardPanels();syncBoardToolbar();return;}const opening=$('#dos-board-settings-panel').hidden;setBoardSettingsPanel(targetTool,opening);$('#dos-board-pages-panel').hidden=true;$('#dos-board-toolbar [data-action="board-pages"]')?.setAttribute('aria-expanded','false');}else{boardContext.tool=targetTool;boardContext.selectedObjectId=null;boardInitialToolTapPending=false;closeBoardPanels();}syncBoardToolbar();redrawBoard();return;}
+  if(['board-pen','board-eraser','board-shape'].includes(action)&&boardContext){if(Date.now()<suppressBoardToolClickUntil){suppressBoardToolClickUntil=0;event.preventDefault();return;}const targetTool=action==='board-pen'?'pen':action==='board-eraser'?'eraser':'shape';if(boardContext.tool===targetTool){if(boardInitialToolTapPending){boardInitialToolTapPending=false;closeBoardPanels();syncBoardToolbar();return;}const opening=$('#dos-board-settings-panel').hidden;setBoardSettingsPanel(targetTool,opening);$('#dos-board-pages-panel').hidden=true;$('#dos-board-toolbar [data-action="board-pages"]')?.setAttribute('aria-expanded','false');}else{boardContext.tool=targetTool;setBoardSelection([]);boardInitialToolTapPending=false;closeBoardPanels();}syncBoardToolbar();redrawBoard();return;}
   if(action==='board-pages'){const panel=$('#dos-board-pages-panel');if(!panel)return;const opening=panel.hidden;closeBoardPanels();panel.hidden=!opening;actionControl.setAttribute('aria-expanded',String(opening));if(opening)renderBoardPagePanel();return;}
   if(action==='board-page-prev'){switchBoardPage(boardPageIndex-1);return;}
   if(action==='board-page-next'){switchBoardPage(boardPageIndex+1);return;}
@@ -2086,6 +2180,7 @@ overlayRoot.addEventListener('toggle',event=>{
 },true);
 overlayRoot.addEventListener('input',event=>{if(event.target.matches('[data-wm-ratio]'))windowManager.setRatio(Number(event.target.value)/100);});
 workspace.addEventListener('input',event=>{
+  if(boardRemoteControlled&&activeApp==='whiteboard'&&event.target.closest('#dos-board-settings-panel')){event.preventDefault();return;}
   if(!boardContext)return;
   const prefs=readBoardPreferences();
   if(event.target.matches('[data-board-width]')){const pen=updateBoardPenPreference(prefs,'width',Number(event.target.value));boardContext.brushWidth=pen.width;event.target.nextElementSibling.value=`${pen.width}px`;}
@@ -2094,6 +2189,7 @@ workspace.addEventListener('input',event=>{
   if(event.target.matches('[data-board-width],[data-board-opacity],[data-board-eraser-width]'))saveBoardPreferences();
 });
 workspace.addEventListener('change',event=>{
+  if(boardRemoteControlled&&activeApp==='whiteboard'&&event.target.closest('#dos-board-settings-panel')){event.preventDefault();return;}
   const input=event.target.closest('[data-board-custom-color]');
   const backgroundInput=event.target.closest('[data-board-custom-background]');
   if(!boardContext)return;

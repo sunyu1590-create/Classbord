@@ -1779,7 +1779,7 @@ function validateScenario(input, current = null) {
 function validateWhiteboardStroke(input) {
   if (!input || typeof input !== 'object') error(400, '白板笔迹无效。');
   const tool = input.tool;
-  if (!['pen','ballpoint','pencil','brush','marker','eraser','line','arrow','rect','ellipse','ruler','triangle','protractor','compass','axes','text'].includes(tool)) error(400, '白板工具无效。');
+  if (!['pen','ballpoint','pencil','brush','marker','highlighter','eraser','line','arrow','rect','ellipse','ruler','triangle','protractor','compass','axes','text','image'].includes(tool)) error(400, '白板工具无效。');
   const color = typeof input.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(input.color) ? input.color.toUpperCase() : '#FFFFFF';
   const width = Number(input.width ?? 4);
   if (!Number.isFinite(width) || width < 1 || width > 32) error(400, '白板笔迹粗细无效。');
@@ -1787,7 +1787,14 @@ function validateWhiteboardStroke(input) {
   if (!Array.isArray(points) || points.length < 1 || points.length > 2000 || points.some(point => !point || !Number.isFinite(Number(point.x)) || !Number.isFinite(Number(point.y)) || Number(point.x) < 0 || Number(point.x) > 1 || Number(point.y) < 0 || Number(point.y) > 1 || (point.p != null && (!Number.isFinite(Number(point.p)) || Number(point.p) < 0 || Number(point.p) > 1)))) error(400, '白板坐标无效。');
   const text = typeof input.text === 'string' ? input.text.slice(0, 200) : '';
   if (tool === 'text' && !text.trim()) error(400, '文字笔迹内容不能为空。');
-  return { id: randomToken(12), tool, color, width, points: points.map(point => ({ x: Math.round(Number(point.x) * 10000) / 10000, y: Math.round(Number(point.y) * 10000) / 10000, ...(point.p == null ? {} : { p: Math.round(Number(point.p) * 1000) / 1000 }) })), text, created_at: timestamp() };
+  if (['line','arrow','rect','ellipse','ruler','triangle','protractor','compass','axes','image'].includes(tool) && points.length < 2) error(400, '该白板对象需要两个定位点。');
+  const opacity = input.opacity == null ? 1 : Number(input.opacity);
+  if (!Number.isFinite(opacity) || opacity < 0.1 || opacity > 1) error(400, '白板笔迹透明度无效。');
+  const fontSize = input.font_size == null ? 32 : Number(input.font_size);
+  if (!Number.isFinite(fontSize) || fontSize < 10 || fontSize > 128) error(400, '白板文字字号无效。');
+  const mediaId = input.media_id == null ? '' : String(input.media_id);
+  if (tool === 'image' && !/^[A-Za-z0-9_-]{20,80}$/.test(mediaId)) error(400, '白板图片资源无效。');
+  return { id: randomToken(12), tool, color, width, opacity, font_size: Math.round(fontSize), ...(mediaId ? { media_id: mediaId } : {}), points: points.map(point => ({ x: Math.round(Number(point.x) * 10000) / 10000, y: Math.round(Number(point.y) * 10000) / 10000, ...(point.p == null ? {} : { p: Math.round(Number(point.p) * 1000) / 1000 }) })), text, created_at: timestamp() };
 }
 
 function normalizeWhiteboardDocument(input) {
@@ -2942,14 +2949,18 @@ async function routeApi(request, env, url) {
     const row = await first(terminal.db, "SELECT terminal_id,terminal_name,last_seen,interaction_state_json FROM display_terminals WHERE terminal_id=? AND terminal_kind='screen'", terminal.terminalId);
     if (!row) error(409, '终端尚未完成首次心跳，暂时无法更新白板占用状态。');
     const interaction = parseStoredJson(row.interaction_state_json, {});
+    const remoteExpiry = Date.parse(interaction.whiteboard_remote_expires_at || '');
+    const remoteActive = typeof interaction.whiteboard_remote_session_id === 'string'
+      && interaction.whiteboard_remote_session_id.length >= 12 && Number.isFinite(remoteExpiry) && remoteExpiry > Date.now();
+    if (body.active && remoteActive) error(409, '管理端正在远程使用白板；请先结束远程会话。');
     interaction.whiteboard_local_active = body.active;
-    interaction.whiteboard_state = body.active ? 'LOCAL_ACTIVE' : 'IDLE';
+    interaction.whiteboard_state = body.active ? 'LOCAL_ACTIVE' : remoteActive ? 'REMOTE_ACTIVE' : 'IDLE';
     if (body.active) {
       interaction.whiteboard_remote_session_id = '';
       interaction.whiteboard_remote_expires_at = '';
     }
     await run(terminal.db, 'UPDATE display_terminals SET interaction_state_json=? WHERE terminal_id=?', JSON.stringify(interaction), terminal.terminalId);
-    return json({ state: interaction.whiteboard_state, local_active: body.active }, 200, '白板占用状态已更新。', { 'Cache-Control': 'no-store' });
+    return json({ state: interaction.whiteboard_state, local_active: body.active, remote_active: !body.active && remoteActive }, 200, '白板占用状态已更新。', { 'Cache-Control': 'no-store' });
   }
 
   if (path === '/api/display/whiteboard' && ['GET','POST'].includes(method)) {
@@ -3148,7 +3159,7 @@ async function routeApi(request, env, url) {
     const wallpaperClassId = previewClassId || terminalBinding?.class_id || 'default';
     const requestedWhiteboardRevisionRaw = new URL(request.url).searchParams.get('whiteboard_revision');
     const requestedWhiteboardRevision = requestedWhiteboardRevisionRaw === null ? Number.NaN : Number(requestedWhiteboardRevisionRaw);
-    const [announcement, courses, weekCourses, tasks, layout, whiteboardMeta, classWallpaper, deviceWallpaper, classInfo] = await Promise.all([
+    const [announcement, courses, weekCourses, tasks, layout, whiteboardMeta, classWallpaper, deviceWallpaper, classInfo, displayTerminal] = await Promise.all([
       activeAnnouncements(db, { limit: 12 }),
       coursesForDate(db, local.date, local.weekday),
       all(db,'SELECT id,weekday,title,start_time,end_time,notes FROM class_schedule ORDER BY weekday,start_time,id'),
@@ -3157,7 +3168,8 @@ async function routeApi(request, env, url) {
       first(db, 'SELECT revision,updated_at FROM whiteboard_state WHERE id=1'),
       first(rootDb, 'SELECT wallpaper_id,settings_json,updated_at FROM class_wallpapers WHERE class_id=?', wallpaperClassId),
       terminalBinding ? first(rootDb, 'SELECT wallpaper_id,settings_json,updated_at FROM device_wallpaper_overrides WHERE terminal_id=? AND class_id=?', displayTerminalId, wallpaperClassId) : Promise.resolve(null),
-      first(rootDb, 'SELECT class_id,name FROM classes WHERE class_id=?', wallpaperClassId)
+      first(rootDb, 'SELECT class_id,name FROM classes WHERE class_id=?', wallpaperClassId),
+      displayTerminalId ? first(db, "SELECT terminal_id,terminal_name,last_seen,interaction_state_json FROM display_terminals WHERE terminal_id=? AND terminal_kind='screen'", displayTerminalId) : Promise.resolve(null)
     ]);
     const [displayOsConfig, displaySystem] = await Promise.all([
       readDisplayOSConfig(db, displayTerminalId),
@@ -3177,14 +3189,17 @@ async function routeApi(request, env, url) {
     const resolvedLayout = state.settings.information_layout_config || layout;
     state.information_layout = resolvedLayout ? { ...resolvedLayout, widgets: resolvedLayout.widgets } : null;
     state.weather = await activeWeatherForLayout(resolvedLayout);
-    const includeRemoteWhiteboard = state.settings.mode === 'whiteboard'
+    const whiteboardOwnership = readWhiteboardOwnership(displayTerminal);
+    const includeRemoteWhiteboard = (state.settings.mode === 'whiteboard' || whiteboardOwnership.remote_active)
       && (!Number.isSafeInteger(requestedWhiteboardRevision) || requestedWhiteboardRevision !== Number(whiteboardMeta?.revision || 0));
     const whiteboardDocumentRow = includeRemoteWhiteboard
       ? await first(db, 'SELECT document_json FROM whiteboard_state WHERE id=1')
       : null;
-    state.whiteboard = state.settings.mode === 'whiteboard'
-      ? { ...(whiteboardDocumentRow ? { document: normalizeWhiteboardDocument(parseStoredJson(whiteboardDocumentRow.document_json, { strokes: [], redo: [] })) } : {}), revision: Number(whiteboardMeta?.revision || 0), updated_at: whiteboardMeta?.updated_at || null }
-      : { revision: Number(whiteboardMeta?.revision || 0), updated_at: whiteboardMeta?.updated_at || null };
+    state.whiteboard = {
+      ...(whiteboardDocumentRow ? { document: normalizeWhiteboardDocument(parseStoredJson(whiteboardDocumentRow.document_json, { strokes: [], redo: [] })) } : {}),
+      revision: Number(whiteboardMeta?.revision || 0), updated_at: whiteboardMeta?.updated_at || null,
+      ownership: whiteboardOwnership.state, local_active: whiteboardOwnership.local_active, remote_active: whiteboardOwnership.remote_active
+    };
     state.media_queue = mediaQueue.map(item => ({ ...item, url: `/api/media/${item.kind}/${item.media_id}` }));
     state.media_playback_mode = mediaQueue[0]?.playback_mode || 'manual';
     const selectedWallpaper = deviceWallpaper || classWallpaper;
@@ -3755,6 +3770,8 @@ async function routeApi(request, env, url) {
       FROM display_terminals WHERE terminal_kind='screen' AND terminal_id=?`, targetTerminalId) : null;
     const system = targetTerminalId ? await readDisplayOSSystem(db, targetTerminalId) : { active_system:'classic', desired_system:'classic' };
     const interaction = parseStoredJson(terminal?.interaction_state_json, {});
+    const whiteboardExpiry=Date.parse(interaction.whiteboard_remote_expires_at||'');
+    const remoteWhiteboardActive=typeof interaction.whiteboard_remote_session_id==='string'&&interaction.whiteboard_remote_session_id.length>=12&&Number.isFinite(whiteboardExpiry)&&whiteboardExpiry>Date.now();
     const runtime = system.active_system === 'display-os' ? displayOSRuntimeFromInteraction(interaction) : null;
     const age = terminal?.last_seen ? Math.max(0, (Date.now() - Date.parse(terminal.last_seen)) / 1000) : Number.POSITIVE_INFINITY;
     const online = Number.isFinite(age) && age <= 30;
@@ -3771,8 +3788,9 @@ async function routeApi(request, env, url) {
       terminal: terminal ? { id:terminal.terminal_id, name:terminal.terminal_name || '教室大屏', online, last_seen:terminal.last_seen || null } : null,
       active_system: system.active_system, desired_system: system.desired_system,
       current_app: DISPLAY_OS_REGISTERED_APPS.has(interaction.active_app) ? interaction.active_app : null,
+      whiteboard_remote_active:remoteWhiteboardActive,
       runtime,
-      apps: DISPLAY_OS_APP_CATALOG.map(app => ({ ...app, installed:Boolean(runtime?.app_ids.includes(app.id)), remotely_openable:app.id === 'home' ? returnHome : remoteOpen && Boolean(runtime?.app_ids.includes(app.id)) })),
+      apps: DISPLAY_OS_APP_CATALOG.map(app => ({ ...app, installed:Boolean(runtime?.app_ids.includes(app.id)), remotely_openable:app.id === 'home' ? returnHome : remoteOpen && Boolean(runtime?.app_ids.includes(app.id)) && (app.id!=='whiteboard'||remoteWhiteboardActive) })),
       history: history.map(row => ({ ...row, actions:parseStoredJson(row.actions_json, []) })),
       execution: execution ? { ...execution, actions:parseStoredJson(execution.actions_json, []) } : null
     }, 200, 'Display OS 应用清单及终端能力已读取。', { 'Cache-Control':'no-store' });
@@ -3792,6 +3810,9 @@ async function routeApi(request, env, url) {
     if (!Number.isFinite(lastSeen) || Date.now() - lastSeen > 30_000) error(409, '目标终端离线或连接不稳定，无法即时打开应用。');
     const interaction = parseStoredJson(terminal.interaction_state_json, {});
     if (interaction.local_controls_enabled === false) error(409, '目标终端已关闭远程控制，无法打开应用。');
+    const whiteboardExpiry=Date.parse(interaction.whiteboard_remote_expires_at||'');
+    const remoteWhiteboardActive=typeof interaction.whiteboard_remote_session_id==='string'&&interaction.whiteboard_remote_session_id.length>=12&&Number.isFinite(whiteboardExpiry)&&whiteboardExpiry>Date.now();
+    if(appId==='whiteboard'&&!remoteWhiteboardActive)error(409,'请从管理端电子白板页面启动，以先建立受控白板会话。');
     const runtime = displayOSRuntimeFromInteraction(interaction);
     if (!runtime?.protocol_version) error(409, '终端尚未上报 Display OS 协议版本；请先更新并重新连接终端。');
     if (!runtime.app_ids.includes(appId)) error(409, '目标应用未在该终端的运行清单中注册。');
@@ -3809,7 +3830,7 @@ async function routeApi(request, env, url) {
     const executionId = `auto_${randomToken(18)}`;
     const now = timestamp();
     const expiresAt = new Date(Date.now() + 60_000).toISOString();
-    const actions = [{ type:'app', appId }];
+    const actions = [{ type:'app', appId, ...(appId==='whiteboard'?{remoteControl:true}:{}) }];
     await run(db, `INSERT INTO display_os_automation_runs(execution_id,terminal_id,rule_id,rule_revision,idempotency_key,scene_id,status,detail,actions_json,trigger_type,priority,created_at,expires_at,received_at,finished_at)
       VALUES(?,?,?,?,?,?,'pending','管理端请求打开 Display OS 应用，等待终端确认。',?,'remote-app',9,?,?, '', '')`,
       executionId, targetTerminalId, 'remote-app', 1, idempotencyKey, '', JSON.stringify(actions), now, expiresAt);
@@ -4693,8 +4714,15 @@ async function routeApi(request, env, url) {
       await run(db,'UPDATE display_terminals SET interaction_state_json=? WHERE terminal_id=?',JSON.stringify(interaction),terminal.terminal_id);
       return json({session_id:sessionId,expires_at:expiresAt,state:'REMOTE_ACTIVE'},200,'远程白板连接已续期。',{ 'Cache-Control':'no-store' });
     }
-    interaction.whiteboard_remote_session_id='';interaction.whiteboard_remote_expires_at='';interaction.whiteboard_state=ownership.local_active?'LOCAL_ACTIVE':'IDLE';await run(db,'UPDATE display_terminals SET interaction_state_json=? WHERE terminal_id=?',JSON.stringify(interaction),terminal.terminal_id);
-    return json({state:ownership.local_active?'LOCAL_ACTIVE':'IDLE'},200,'远程白板会话已结束。',{ 'Cache-Control':'no-store' });
+    interaction.whiteboard_remote_session_id='';interaction.whiteboard_remote_expires_at='';interaction.whiteboard_state=ownership.local_active?'LOCAL_ACTIVE':'IDLE';
+    const row=await first(db,'SELECT document_json,revision FROM whiteboard_state WHERE id=1');
+    const document=emptyWhiteboardSession(parseStoredJson(row?.document_json,{}));
+    const revision=Number(row?.revision||0)+1,now=timestamp();
+    await db.batch([
+      db.prepare('UPDATE whiteboard_state SET document_json=?,revision=?,updated_at=? WHERE id=1').bind(JSON.stringify(document),revision,now),
+      db.prepare('UPDATE display_terminals SET interaction_state_json=? WHERE terminal_id=?').bind(JSON.stringify(interaction),terminal.terminal_id)
+    ]);
+    return json({state:ownership.local_active?'LOCAL_ACTIVE':'IDLE',revision,document},200,'远程白板会话已结束，笔迹已清除并保留当前背景。',{ 'Cache-Control':'no-store' });
   }
 
   if(path==='/api/admin/whiteboard/status'&&method==='GET'){
@@ -4734,6 +4762,10 @@ async function routeApi(request, env, url) {
     if(ownership.state==='REMOTE_ACTIVE'&&['push','undo','redo','clear','page_create','page_duplicate','page_select','page_delete','page_reorder','page_rename','background','rename','set_mode','annotation_push','annotation_undo','annotation_clear'].includes(body.action)){
       const activeSession=parseStoredJson(terminal?.interaction_state_json,{}).whiteboard_remote_session_id;
       if(!body.session_id||body.session_id!==activeSession)error(409,'另一台管理设备正在使用远程白板。');
+    }
+    if(body.action==='push'&&body.stroke?.tool==='image'){
+      const asset=await first(db,"SELECT id FROM media_assets WHERE id=? AND kind='image' AND deleted_at IS NULL",String(body.stroke.media_id||''));
+      if(!asset)error(409,'白板图片不属于当前班级或已移入回收站。');
     }
     applyWhiteboardOperation(doc,body);
     const revision=Number(row?.revision||0)+1,now=timestamp();

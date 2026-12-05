@@ -11,7 +11,7 @@ export const MAX_DISPLAY_SETTINGS_SNAPSHOT_BYTES = 6 * 1024 * 1024;
 
 const READING_LAYOUTS = new Set(['full', 'dual', 'editorial']);
 const BOARD_PENS = new Set(['pen', 'pencil', 'marker', 'highlighter', 'brush', 'laser']);
-const BOARD_SHAPES = new Set(['line', 'rectangle', 'ellipse', 'arrow']);
+const BOARD_SHAPES = new Set(['line', 'rectangle', 'ellipse', 'arrow', 'triangle', 'ruler', 'protractor', 'compass', 'axes']);
 const BOARD_BACKGROUNDS = new Set(['white', 'cream', 'gray', 'green', 'blue', 'black', 'grid', 'lines', 'dots', 'graph', 'custom']);
 const BOARD_PEN_DEFAULTS = Object.freeze({
   pen:{color:'#202124',width:4,opacity:1},pencil:{color:'#202124',width:3,opacity:.82},
