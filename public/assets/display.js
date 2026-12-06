@@ -2581,10 +2581,20 @@
     }
     scheduleFallbackHeartbeat(0);
   }
+  var classicReadyPending = false;
   function signalClassicSystemReady(source='server') {
-    if(window.__classnoteSystemReady===true)return;
-    window.__classnoteSystemReady=true;
-    window.dispatchEvent(new CustomEvent('classnote-system-ready',{detail:{ok:true,system:'classic',source}}));
+    if(window.__classnoteSystemReady===true||classicReadyPending)return;
+    classicReadyPending = true;
+    var fontsReady = document.fonts?.ready || Promise.resolve();
+    Promise.race([fontsReady,new Promise(resolve=>window.setTimeout(resolve,1200))])
+      .catch(()=>{})
+      .then(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
+      .then(()=>{
+        classicReadyPending = false;
+        if(window.__classnoteSystemReady===true)return;
+        window.__classnoteSystemReady=true;
+        window.dispatchEvent(new CustomEvent('classnote-system-ready',{detail:{ok:true,system:'classic',source}}));
+      });
   }
   async function refresh() {
     if (pollBusy) return;

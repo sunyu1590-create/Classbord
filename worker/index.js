@@ -4025,7 +4025,7 @@ async function routeApi(request, env, url) {
       const focusedApp=windowState?.focused_window==='secondary'&&windowState.secondary_app?windowState.secondary_app:activeApp;
       if (focusedApp !== appId) error(409, `请先将${({knowledge:'知识展示',information:'综合信息',courses:'课程表',clock:'桌面时钟',announcements:'班级公告',timer:'课堂计时',media:'媒体播放器'})[appId]}切换到前台，再发送应用专属控制。`);
       if(!['set-view','set-style','set-effect'].includes(operation)&&body.value!==undefined)error(400,'此应用操作不接受额外参数。');
-      if(operation==='set-view'&&!['week','today','next'].includes(body.value))error(400,'课程表视图无效。');
+      if(operation==='set-view'&&!['week','today','timeline','focus','next'].includes(body.value))error(400,'课程表视图无效。');
       if(operation==='set-style'&&!['digital','flip','analog','oversized','wallpaper','pixel','outline','information'].includes(body.value))error(400,'时钟样式无效。');
       if(operation==='set-effect'&&!['roll','flip','crossfade','blur','elastic','none'].includes(body.value))error(400,'时钟动效无效。');
       if (whiteboardBusy) error(409, '白板正在使用中，不能发送应用控制。');

@@ -6,6 +6,8 @@ import { DISPLAY_AUTOMATION_TRIGGERS, DisplayAutomationEngine } from './automati
 import { DisplayAnnouncementCenter, DISPLAY_ANNOUNCEMENT_STYLES } from './announcement-center.js';
 import { buildLiveActivities, filterLiveActivities, normalizeLiveActivityPreferences } from './live-activities.js';
 import { normalizeRemoteWhiteboardPage } from './whiteboard-protocol.js';
+import { CourseLifecycleService, courseKey, deriveCourseLifecycle, formatCourseDuration, normalizeCourseAlertPreferences } from './course-lifecycle.js';
+import { DisplayLayoutCoordinator } from './layout-coordinator.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const workspace = $('#dos-workspace');
@@ -14,6 +16,8 @@ const dock = $('#dos-dock');
 const statusNode = $('#dos-status');
 const overlayRoot = $('#dos-overlay-root');
 const liveActivityRoot = $('#dos-live-activity-root');
+const courseNoticeRoot = $('#dos-course-notice-root');
+const topbarActivityButton = $('#dos-topbar-activity');
 const params = new URLSearchParams(location.search);
 const preview = params.get('preview') === '1';
 const safeMode = params.get('safe') === '1';
@@ -32,6 +36,7 @@ const terminalToken = getOrCreate('classnote.display.credential', () => {
   let binary = ''; for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replaceAll('+','-').replaceAll('/','_').replace(/=+$/g,'');
 });
+const courseLifecycle = new CourseLifecycleService({storage: localStorage, key: `classnote.display-os.course-events.v1.${terminalId}`});
 const motionController = new DisplayMotionController({ host: $('#dos-primary-surface'), key:`classnote.display-os.motion.${terminalId}`, safeMode });
 const activityCenter = new ActivityCenter({ key:`classnote.display-os.activity.${terminalId}` });
 let notificationQuery = '';
@@ -110,7 +115,14 @@ let screenCaptureVideo = null;
 let screenCaptureTimer = 0;
 let screenCaptureBusy = false;
 let windowStateHeartbeatTimer = 0;
-let courseView = (() => { try { return localStorage.getItem(`classnote.display-os.course-view.${terminalId}`) || 'week'; } catch { return 'week'; } })();
+let courseView = (() => { try { return localStorage.getItem(`classnote.display-os.course-view.v2.${terminalId}`) || localStorage.getItem(`classnote.display-os.course-view.${terminalId}`) || 'today'; } catch { return 'today'; } })();
+let courseAlertPreferences = null;
+let settingsSubpage = '';
+let selectedLiveActivityId = '';
+let mediaActivityEndedId = '';
+let liveActivityStructure = '';
+let courseNoticeTimer = 0;
+let courseNoticeQueue = [];
 let secondaryWindowNode = null;
 let splitDividerNode = null;
 let windowManagerOpen = false;
@@ -179,6 +191,16 @@ announcementHost.id = 'dos-announcement-host';
 announcementHost.className = 'dos-announcement-host';
 announcementHost.setAttribute('aria-live', 'polite');
 overlayRoot.parentElement?.insertBefore(announcementHost, overlayRoot);
+const layoutCoordinator = new DisplayLayoutCoordinator({
+  root: $('#display-os-root'), workspace, topbar: $('#dos-topbar'), dock,
+  activity: liveActivityRoot, notices: courseNoticeRoot, status: statusNode,
+  getContext: () => ({
+    dockPosition: document.body.dataset.dockPosition || config().dock_position || 'bottom',
+    activityPosition: document.body.dataset.livePosition || 'above-dock',
+    embedded: Boolean(embeddedApp),
+    whiteboard: activeApp === 'whiteboard'
+  })
+});
 let announcementManualAt = 0;
 let announcementRenderedKey = '';
 let snapshotPollAt = 0;
@@ -390,9 +412,8 @@ async function executeDisplayOSAppControl(appId,operation,value){
     if(!loaded)throw new Error('知识数据暂不可用；综合信息已刷新其他模块。');
     renderInformation();return '综合信息与知识内容已刷新';
   }
-  if(appId==='courses'&&operation==='set-view'&&['week','today','next'].includes(value)){
-    courseView=value;try{localStorage.setItem(`classnote.display-os.course-view.${terminalId}`,courseView);}catch{}
-    renderCourses();return `已切换到${({week:'完整周',today:'今天',next:'下一教学日'})[value]}课程视图`;
+  if(appId==='courses'&&operation==='set-view'&&['week','today','timeline','focus','next'].includes(value)){
+    storeCourseView(value);renderCourses();return `已切换到${({week:'完整周',today:'今天',timeline:'时间轴',focus:'专注倒计时',next:'下一教学日'})[value]}课程视图`;
   }
   if(appId==='clock'&&['set-style','set-effect'].includes(operation)){
     await ensureAppRuntime('clock');
@@ -674,33 +695,81 @@ function currentMediaActivity(){
   const video=[...document.querySelectorAll('video[data-dos-media]')][0];
   if(!items.length)return null;
   const item=items[Math.max(0,Math.min(selectedMediaIndex,items.length-1))];
-  if(!video||video.dataset.mediaId!==String(item.media_id))return{item,active:false};
+  if(!video||video.dataset.mediaId!==String(item.media_id)||mediaActivityEndedId===video.dataset.mediaId)return{item,active:false};
   return{item,active:true,title:item.filename||'媒体播放',playing:!video.paused&&!video.ended,ended:video.ended,currentTime:Number(video.currentTime)||0,duration:Number(video.duration)||0,error:mediaPlayback.error,endedAt:mediaPlayback.endedAt};
 }
 function currentLiveActivities(){
-  return buildLiveActivities({state:currentState||{},now:new Date(),activeApp,media:currentMediaActivity(),automationHistory:automationEngine?.history()||[]});
+  const now=new Date(Date.now()+(Date.now()-serverClockSyncedAt<5*60_000?serverClockOffsetMs:0));
+  return buildLiveActivities({state:currentState||{},now,activeApp,media:currentMediaActivity(),automationHistory:automationEngine?.history()||[],courseSnapshot:deriveCourseLifecycle(currentState||{},now)});
+}
+function readCourseAlertPreferences(){
+  if(courseAlertPreferences)return courseAlertPreferences;
+  try{courseAlertPreferences=normalizeCourseAlertPreferences(JSON.parse(localStorage.getItem(`classnote.display-os.course-alerts.v1.${terminalId}`)||'null'));}
+  catch{courseAlertPreferences=normalizeCourseAlertPreferences();}
+  return courseAlertPreferences;
+}
+function saveCourseAlertPreferences(){
+  courseAlertPreferences=normalizeCourseAlertPreferences(courseAlertPreferences);
+  try{localStorage.setItem(`classnote.display-os.course-alerts.v1.${terminalId}`,JSON.stringify(courseAlertPreferences));}catch{}
+}
+function activityCanEnd(item){return (item.type==='timer'&&item.status!=='finished')||(item.type==='media'&&!item.ended)||item.type==='announcement';}
+function renderLiveActivityItems(activities){
+  if(!activities.length)return '<p class="dos-live-empty">当前没有正在进行的实时活动。</p>';
+  return activities.map(item=>`<article class="dos-live-activity-item" data-activity-id="${escapeHtml(item.id)}" data-selected="${item.id===selectedLiveActivityId}"><span class="dos-live-indicator" aria-hidden="true"></span><button class="dos-live-activity-select" data-action="live-select-activity" data-activity-id="${escapeHtml(item.id)}"><strong data-live-title>${escapeHtml(item.title)}</strong><small data-live-detail>${escapeHtml(item.detail)}</small>${item.progress==null?'':`<span class="dos-live-progress"><i data-live-progress style="--live-progress:${Math.round(item.progress*100)}%"></i></span>`}</button><div class="dos-live-item-actions"><button data-action="live-open-app" data-app-id="${escapeHtml(item.appId)}" aria-label="打开${escapeHtml(appTitle(item.appId))}" title="打开${escapeHtml(appTitle(item.appId))}">${icon('arrow-up-right')}</button>${item.status==='failed'&&item.sceneId?`<button data-action="live-retry-scene" data-scene-id="${escapeHtml(item.sceneId)}">重试</button>`:''}${activityCanEnd(item)?`<button data-action="live-end-activity" data-activity-id="${escapeHtml(item.id)}" aria-label="结束${escapeHtml(item.title)}" title="结束此活动">${icon('x')}</button>`:''}</div></article>`).join('');
 }
 function renderLiveActivityPanel(activities){
   const prefs=readLiveActivityPreferences();
-  return `<section class="dos-live-activity-panel" role="dialog" aria-label="实时活动详情"><header><strong>实时活动</strong><button data-action="live-activity-close" aria-label="关闭活动详情">${icon('x')}</button></header><div class="dos-live-activity-list">${activities.length?activities.map((item,index)=>`<article class="dos-live-activity-item"><span class="dos-live-indicator" aria-hidden="true"></span><div><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.detail)}</small>${item.progress==null?'':`<span class="dos-live-progress"><i style="--live-progress:${Math.round(item.progress*100)}%"></i></span>`}</div><button data-action="live-open-app" data-app-id="${escapeHtml(item.appId)}" aria-label="打开${escapeHtml(appTitle(item.appId))}">${icon('arrow-up-right')}</button>${item.status==='failed'&&item.sceneId?`<button data-action="live-retry-scene" data-scene-id="${escapeHtml(item.sceneId)}">重试</button>`:''}</article>`).join(''):'<p class="dos-live-empty">当前没有正在进行的实时活动。</p>'}</div><details class="dos-live-preferences"><summary>活动显示设置</summary><div><button data-action="live-pref-toggle" data-pref="enabled" role="switch" aria-checked="${prefs.enabled}"><span>显示实时活动</span><i></i></button>${[['timer','课堂计时'],['course','课程'],['announcement','公告'],['media','媒体'],['automation','自动化']].map(([id,label])=>`<button data-action="live-pref-type" data-type="${id}" role="switch" aria-checked="${prefs.types[id]}"><span>${label}</span><i></i></button>`).join('')}<button data-action="live-pref-position" data-position="${prefs.position==='above-dock'?'top':'above-dock'}"><span>显示位置</span><strong>${prefs.position==='above-dock'?'Dock 上方':'顶部导航下方'}</strong></button></div></details></section>`;
+  return `<div class="dos-live-activity-details" aria-hidden="${!liveActivityOpen}"><div class="dos-live-activity-details-inner"><div class="dos-live-activity-details-head"><strong>活动控制中心</strong><button data-action="live-activity-hide" aria-label="隐藏整个实时活动胶囊" title="隐藏实时活动">${icon('eye-off')}<span>隐藏</span></button></div><div class="dos-live-activity-list">${renderLiveActivityItems(activities)}</div><details class="dos-live-preferences"><summary>活动显示设置</summary><div><button data-action="live-pref-toggle" data-pref="enabled" role="switch" aria-checked="${prefs.enabled}"><span>启用实时活动</span><i></i></button>${[['timer','课堂计时'],['course','课程'],['announcement','公告'],['media','媒体'],['automation','自动化']].map(([id,label])=>`<button data-action="live-pref-type" data-type="${id}" role="switch" aria-checked="${prefs.types[id]}"><span>${label}</span><i></i></button>`).join('')}<button data-action="live-pref-position" data-position="${prefs.position==='above-dock'?'top':'above-dock'}"><span>显示位置</span><strong>${prefs.position==='above-dock'?'Dock 上方':'顶部导航下方'}</strong></button></div></details></div></div>`;
 }
 function renderLiveActivities(){
   if(!liveActivityRoot)return;
   const prefs=readLiveActivityPreferences();
   const suppressed=Boolean(embeddedApp)||activeApp==='whiteboard'||document.fullscreenElement;
-  const activities=filterLiveActivities(currentLiveActivities(),prefs,new Date());
-  const visible=!suppressed&&activities.length>0;
+  const activities=filterLiveActivities(currentLiveActivities(),{...prefs,visible:true},new Date());
+  const visible=!suppressed&&prefs.enabled&&prefs.visible&&activities.length>0;
   document.body.dataset.liveActivity=String(visible);
   document.body.dataset.livePosition=prefs.position;
+  if(topbarActivityButton)topbarActivityButton.hidden=Boolean(suppressed||!prefs.enabled||prefs.visible||!activities.length);
   liveActivityRoot.hidden=!visible;
-  if(!visible){liveActivityOpen=false;liveActivityRoot.replaceChildren();return;}
-  const primary=activities[0];
-  const label=primary.type==='timer'?`${primary.title} · ${primary.detail}`:primary.type==='course'?`${primary.title} · ${primary.detail}`:primary.title;
-  if(liveActivityOpen&&liveActivityRoot.querySelector('.dos-live-activity-panel')){
-    const summary=liveActivityRoot.querySelector('.dos-live-activity-summary');if(summary)summary.textContent=label;
-    return;
+  if(!activities.length){liveActivityOpen=false;liveActivityStructure='';liveActivityRoot.replaceChildren();layoutCoordinator.schedule();return;}
+  if(!visible){liveActivityStructure='';liveActivityRoot.replaceChildren();layoutCoordinator.schedule();return;}
+  if(!activities.some(item=>item.id===selectedLiveActivityId))selectedLiveActivityId=activities[0].id;
+  const structure=activities.map(item=>`${item.id}:${item.type}:${item.appId}:${item.status}:${activityCanEnd(item)}:${item.sceneId||''}`).join('|');
+  const primary=activities.find(item=>item.id===selectedLiveActivityId)||activities[0];
+  if(structure!==liveActivityStructure||!liveActivityRoot.querySelector('.dos-live-activity-surface')){
+    liveActivityStructure=structure;
+    liveActivityRoot.innerHTML=`<section class="dos-live-activity-surface" data-expanded="${liveActivityOpen}"><button class="dos-live-activity-pill" data-action="live-activity-toggle" aria-haspopup="region" aria-expanded="${liveActivityOpen}"><span class="dos-live-indicator" aria-hidden="true"></span><span class="dos-live-primary-copy"><strong class="dos-live-activity-summary"></strong><small class="dos-live-activity-primary-detail"></small></span><span class="dos-live-primary-progress dos-live-progress--pill"><i data-live-primary-progress></i></span>${icon(liveActivityOpen?'chevron-down':'chevron-up')}</button>${renderLiveActivityPanel(activities)}</section>`;
   }
-  liveActivityRoot.innerHTML=`<button class="dos-live-activity-pill" data-action="live-activity-toggle" aria-haspopup="dialog" aria-expanded="${liveActivityOpen}"><span class="dos-live-indicator" aria-hidden="true"></span><span class="dos-live-activity-summary">${escapeHtml(label)}</span>${primary.progress==null?'':`<span class="dos-live-progress dos-live-progress--pill"><i style="--live-progress:${Math.round(primary.progress*100)}%"></i></span>`}${icon('chevron-down')}</button>${liveActivityOpen?renderLiveActivityPanel(activities):''}`;
+  const surface=liveActivityRoot.querySelector('.dos-live-activity-surface');surface.dataset.expanded=String(liveActivityOpen);
+  const toggle=liveActivityRoot.querySelector('[data-action="live-activity-toggle"]');
+  toggle.setAttribute('aria-expanded',String(liveActivityOpen));toggle.setAttribute('aria-label',`${liveActivityOpen?'收起':'展开'}实时活动：${primary.title}`);
+  const chevron=toggle.querySelector('img');if(chevron)chevron.src=`/assets/icons/${liveActivityOpen?'chevron-down':'chevron-up'}.svg`;
+  const details=liveActivityRoot.querySelector('.dos-live-activity-details');details.setAttribute('aria-hidden',String(!liveActivityOpen));details.inert=!liveActivityOpen;
+  toggle.querySelector('.dos-live-activity-summary').textContent=primary.title;
+  toggle.querySelector('.dos-live-activity-primary-detail').textContent=primary.detail;
+  const primaryProgress=toggle.querySelector('[data-live-primary-progress]');primaryProgress.parentElement.hidden=primary.progress==null;
+  if(primary.progress!=null)primaryProgress.style.setProperty('--live-progress',`${Math.round(primary.progress*100)}%`);
+  for(const item of activities){
+    const row=[...liveActivityRoot.querySelectorAll('[data-activity-id]')].find(node=>node.dataset.activityId===item.id);if(!row)continue;
+    row.dataset.selected=String(item.id===selectedLiveActivityId);
+    const title=row.querySelector('[data-live-title]'),detail=row.querySelector('[data-live-detail]');if(title)title.textContent=item.title;if(detail)detail.textContent=item.detail;
+    const progress=row.querySelector('[data-live-progress]');if(progress)progress.style.setProperty('--live-progress',`${Math.round((item.progress||0)*100)}%`);
+  }
+  layoutCoordinator.schedule();
+}
+async function endLiveActivity(activityId){
+  const item=currentLiveActivities().find(activity=>activity.id===activityId);
+  if(!item)return;
+  if(item.type==='timer'){await timerAction('end');}
+  else if(item.type==='media'){
+    const video=$('video[data-dos-media]',primarySurface);
+    if(video){mediaActivityEndedId=video.dataset.mediaId||'';video.pause();}
+    renderLiveActivities();
+  }else if(item.type==='announcement'){
+    const announcement=announcementItems().find(candidate=>String(candidate.id)===String(item.sourceId));
+    if(announcement)announcementCenter.dismiss(Number(announcement.id),announcementContext());
+    renderAnnouncementLayer();renderLiveActivities();
+  }
 }
 function orderedDisplayApps(ids){
   return orderedWorkspaceApps(apps,ids);
@@ -924,40 +993,127 @@ function updateInformationLiveValues(){
     }
   }
 }
-function renderCourses() {
-  const week = Array.isArray(currentState?.week_courses) ? currentState.week_courses : [];
-  const weekdays = ['星期一','星期二','星期三','星期四','星期五','星期六','星期日'];
-  const isoDate = String(currentState?.local_date || new Intl.DateTimeFormat('en-CA',{timeZone:currentState?.settings?.time_zone||'Asia/Shanghai'}).format(new Date())).slice(0,10);
-  const dateParts = isoDate.split('-').map(Number);
-  const today = dateParts.length===3&&dateParts.every(Number.isFinite) ? (new Date(Date.UTC(dateParts[0],dateParts[1]-1,dateParts[2])).getUTCDay()||7) : (new Date().getDay()||7);
-  const validView=['week','today','next'].includes(courseView)?courseView:'week';
-  courseView=validView;
-  const ordered = [...week].sort((a,b)=>String(a.start_time||'').localeCompare(String(b.start_time||''))||String(a.end_time||'').localeCompare(String(b.end_time||''))||Number(a.weekday)-Number(b.weekday));
-  const currentIds = new Set((currentState?.courses||[]).map(item=>String(item.id)));
-  let selectedDay=today;
-  if(validView==='next'){
-    selectedDay=0;
-    for(let offset=1;offset<=7;offset++){const day=((today-1+offset)%7)+1;if(ordered.some(item=>Number(item.weekday)===day)){selectedDay=day;break;}}
-  }
+function courseStateLabel(state){return ({'no-classes':'今天没有课程安排','before-class':'尚未开始','starting-soon':'即将上课','in-class':'正在上课','ending-soon':'即将下课','break':'课间休息','finished':'今日课程已结束'})[state]||'课程状态暂不可用';}
+function storeCourseView(value){
+  if(!['today','timeline','focus','week','next'].includes(value))return false;
+  courseView=value;try{localStorage.setItem(`classnote.display-os.course-view.v2.${terminalId}`,value);}catch{}
+  return true;
+}
+function courseRowMarkup(item,index,{timeline=false}={}){
+  const course=item.course||item,key=item.key||courseKey(course,index),state=item.state||'upcoming';
+  return `<article class="dos-course-row${timeline?' dos-course-row--timeline':''}" data-course-key="${escapeHtml(key)}" data-state="${state}"><div class="dos-course-index">${String(index+1).padStart(2,'0')}</div><div class="dos-course-main"><h2>${escapeHtml(course.title||'未命名课程')}</h2>${course.notes?`<p>${escapeHtml(course.notes)}</p>`:''}${timeline?`<small>${state==='current'?'正在上课':state==='past'?'已结束':'待上课'}</small>`:''}</div><time>${escapeHtml(course.start_time||'')}–${escapeHtml(course.end_time||'')}</time></article>`;
+}
+function renderCourseRows(items,{timeline=false}={}){
+  if(!items.length)return '<div class="dos-course-week-empty">今天没有课程安排。</div>';
+  let previousEnd=-1,markup='';
+  items.forEach((item,index)=>{
+    if(timeline&&previousEnd>=0){
+      const start=Number(item.start),gap=Number(item.start)-previousEnd;
+      if(Number.isFinite(start)&&gap>0){const label=gap>=3600?'午休':gap>=1800?'大课间':'课间休息';markup+=`<div class="dos-course-break" data-break-seconds="${gap}"><span></span><strong>${label}</strong><time>${Math.floor(gap/60)} 分钟</time></div>`;}
+    }
+    markup+=courseRowMarkup(item,index,{timeline});previousEnd=Number(item.end)||previousEnd;
+  });
+  return markup;
+}
+function renderCourses(){
+  const weekdays=['星期一','星期二','星期三','星期四','星期五','星期六','星期日'];
+  const now=new Date(Date.now()+(Date.now()-serverClockSyncedAt<5*60_000?serverClockOffsetMs:0));
+  const snapshot=deriveCourseLifecycle(currentState||{},now);
+  const week=Array.isArray(currentState?.week_courses)?[...currentState.week_courses]:[];
+  const validView=['today','timeline','focus','week','next'].includes(courseView)?courseView:'today';courseView=validView;
+  const ordered=week.sort((a,b)=>String(a.start_time||'').localeCompare(String(b.start_time||''))||String(a.end_time||'').localeCompare(String(b.end_time||''))||Number(a.weekday)-Number(b.weekday));
+  const today=snapshot.weekday;
+  const views=[['today','今日'],['timeline','时间轴'],['focus','专注'],['week','完整周'],['next','下一教学日']];
+  const switcher=`<nav class="dos-course-view-switch" aria-label="课程视图">${views.map(([id,label])=>`<button type="button" data-action="course-view" data-value="${id}" aria-pressed="${validView===id}">${label}</button>`).join('')}</nav>`;
   let content='';
   if(validView==='week'){
     const slotMap=new Map();
     for(const item of ordered){const key=`${item.start_time||''}|${item.end_time||''}`;if(!slotMap.has(key))slotMap.set(key,{start:item.start_time||'',end:item.end_time||'',items:new Map()});const slot=slotMap.get(key),day=Number(item.weekday);if(!slot.items.has(day))slot.items.set(day,[]);slot.items.get(day).push(item);}
     const slots=[...slotMap.values()].sort((a,b)=>a.start.localeCompare(b.start)||a.end.localeCompare(b.end));
-    content=`<div class="dos-course-week-scroll" role="region" aria-label="完整周课程表，可横向滚动" tabindex="0"><table class="dos-course-week-grid"><thead><tr><th scope="col">时间</th>${weekdays.map((label,index)=>`<th scope="col" aria-current="${index+1===today?'date':'false'}"><span>${label}</span>${index+1===today?'<small>今天</small>':''}</th>`).join('')}</tr></thead><tbody>${slots.map((slot,index)=>`<tr><th scope="row"><span>${escapeHtml(slot.start||'—')}</span><small>${escapeHtml(slot.end||'')}</small></th>${weekdays.map((_,index)=>{const day=index+1,items=slot.items.get(day)||[];return `<td data-today="${day===today}">${items.map(item=>`<article class="dos-course-cell" data-current="${currentIds.has(String(item.id))}"><strong>${escapeHtml(item.title||'未命名课程')}</strong>${item.notes?`<small>${escapeHtml(item.notes)}</small>`:''}</article>`).join('')}</td>`;}).join('')}</tr>`).join('')}</tbody></table>${slots.length?'':'<div class="dos-course-week-empty">本周还没有课程安排。</div>'}</div>`;
+    const todayKeys=new Set(snapshot.courses.map(item=>item.key));
+    content=`<div class="dos-course-week-scroll" role="region" aria-label="完整周课程表，可横向滚动" tabindex="0"><table class="dos-course-week-grid"><thead><tr><th scope="col">时间</th>${weekdays.map((label,index)=>`<th scope="col" aria-current="${index+1===today?'date':'false'}"><span>${label}</span>${index+1===today?'<small>今天</small>':''}</th>`).join('')}</tr></thead><tbody>${slots.map(slot=>`<tr><th scope="row"><span>${escapeHtml(slot.start||'—')}</span><small>${escapeHtml(slot.end||'')}</small></th>${weekdays.map((_,index)=>{const day=index+1,items=slot.items.get(day)||[];return `<td data-today="${day===today}">${items.map((item,index)=>{const key=courseKey(item,index),active=todayKeys.has(key)&&snapshot.courses.find(row=>row.key===key)?.state==='current';return `<article class="dos-course-cell" data-current="${active}" data-course-key="${escapeHtml(key)}"><strong>${escapeHtml(item.title||'未命名课程')}</strong>${item.notes?`<small>${escapeHtml(item.notes)}</small>`:''}</article>`;}).join('')}</td>`;}).join('')}</tr>`).join('')}</tbody></table>${slots.length?'':'<div class="dos-course-week-empty">本周还没有课程安排。</div>'}</div>`;
+  }else if(validView==='next'){
+    const day=snapshot.nextTeachingDay,dayCourses=day?.courses||[];
+    content=`<div class="dos-course-day-heading">${day?`下一教学日 · ${weekdays[day.weekday-1]}`:'没有后续课程安排'}${day?`<small>${dayCourses.length} 节课程</small>`:''}</div><div class="dos-course-list">${day?dayCourses.map((item,index)=>courseRowMarkup(item,index)).join(''):'<div class="dos-course-week-empty">当前周课表中没有后续教学日课程。</div>'}</div>`;
   }else{
-    const dayCourses=validView==='today'?ordered.filter(item=>Number(item.weekday)===today):selectedDay?ordered.filter(item=>Number(item.weekday)===selectedDay):[];
-    const label=validView==='today'?`今天 · ${weekdays[today-1]}`:selectedDay?`下一教学日 · ${weekdays[selectedDay-1]}`:'没有后续课程安排';
-    content=`<div class="dos-course-day-heading">${escapeHtml(label)}${validView==='today'&&currentState?.local_date?`<time>${escapeHtml(dateString(currentState.local_date))}</time>`:''}</div><div class="dos-course-list">${dayCourses.length?dayCourses.map((item,index)=>`<article class="dos-course-row" data-current="${currentIds.has(String(item.id))}"><div class="dos-course-index">${String(index+1).padStart(2,'0')}</div><div class="dos-course-main"><h2>${escapeHtml(item.title||'未命名课程')}</h2>${item.notes?`<p>${escapeHtml(item.notes)}</p>`:''}</div><time>${escapeHtml(item.start_time||'')}–${escapeHtml(item.end_time||'')}</time></article>`).join(''):'<div class="dos-course-week-empty">此日期没有课程安排。</div>'}</div>`;
+    const list=validView==='today'?`<div class="dos-course-list" data-course-list>${renderCourseRows(snapshot.courses)}</div>`:'';
+    const nextCourse=snapshot.next?.course;
+    const heroTitle=snapshot.current?.course.title||snapshot.next?.course.title|| (snapshot.state==='no-classes'?'今天没有课程安排':snapshot.state==='finished'?'课程安排已完成':'课间休息');
+    const currentTime=snapshot.current?`${snapshot.current.course.start_time}–${snapshot.current.course.end_time}`:snapshot.next?`${snapshot.next.course.start_time} 开始`:'';
+    const nextLabel=nextCourse?`下一节 · ${nextCourse.title} · ${nextCourse.start_time}`:snapshot.state==='no-classes'?'无课程安排':snapshot.state==='finished'?'今天没有后续课程':'暂无下一节课程';
+    const progress=validView==='focus'?(snapshot.current?.progress||0):snapshot.progress;
+    const countdown=snapshot.current||snapshot.next?snapshot.remainingSeconds:0;
+    content=`<section class="dos-course-dashboard" data-course-state="${snapshot.state}" data-course-view="${validView}"><div class="dos-course-dashboard-main"><div class="dos-course-status"><span data-course-state-label>${courseStateLabel(snapshot.state)}</span><time>${escapeHtml(dateString(snapshot.date))} · ${weekdays[today-1]||''}</time></div><p class="dos-course-current-label">${snapshot.current?'当前课程':snapshot.next?'下一节课程':snapshot.state==='break'?'当前时段':'课程安排'}</p><h1 data-course-title>${escapeHtml(heroTitle)}</h1><div class="dos-course-current-time" data-course-time>${escapeHtml(currentTime)}</div><div class="dos-course-countdown"><time data-course-countdown>${formatCourseDuration(countdown)}</time><span>${snapshot.current?'剩余时间':snapshot.next?'距离开始':'课时计时'}</span></div><div class="dos-course-progress"><i data-course-progress style="--course-progress:${Math.round(progress*100)}%"></i></div><div class="dos-course-metrics"><div><strong data-course-duration>${formatCourseDuration(snapshot.current?.duration||snapshot.next?.duration||0)}</strong><small>本节时长</small></div><div><strong data-course-elapsed>${formatCourseDuration(snapshot.current?.elapsedSeconds||0)}</strong><small>已上课</small></div><div><strong data-course-remaining>${formatCourseDuration(countdown)}</strong><small>剩余</small></div></div></div><aside class="dos-course-dashboard-aside"><div class="dos-course-next-card"><small>课程进度</small><strong><span data-course-completed>${snapshot.completedCount}</span> / <span data-course-total>${snapshot.totalCount}</span></strong><span>已完成课程</span></div><div class="dos-course-next-card" data-course-next-card><small>后续安排</small><strong data-course-next-title>${escapeHtml(nextLabel)}</strong><span>${snapshot.next?`还有 ${Math.ceil(snapshot.next.secondsUntil/60)} 分钟开始`:snapshot.state==='finished'?'今日课程已结束':''}</span></div></aside></section>${validView==='today'?list:`<div class="dos-course-focus-note">${snapshot.current?'保持课堂专注，课程倒计时按实际结束时间校准。':snapshot.next?'下一节课程尚未开始，时间将按终端时钟实时更新。':'当前没有正在进行的课程。'}</div>`}`;
+    if(validView==='timeline')content+=`<div class="dos-course-list dos-course-timeline" data-course-list>${renderCourseRows(snapshot.courses,{timeline:true})}</div>`;
   }
-  primarySurface.innerHTML=`<section class="dos-app-view dos-courses-app"><nav class="dos-course-view-switch" aria-label="课程表视图">${[['week','完整周'],['today','今天'],['next','下一教学日']].map(([id,label])=>`<button type="button" data-action="course-view" data-value="${id}" aria-pressed="${validView===id}">${label}</button>`).join('')}</nav>${content}</section>`;
+  primarySurface.innerHTML=`<section class="dos-app-view dos-courses-app">${switcher}<div class="dos-course-content" data-course-view-content="${validView}">${content}</div></section>`;
   finishPrimaryRender();
+  updateCourseDashboard(snapshot);
 }
-function renderClock() {
-  const preferences=readClockPreferences();
-  primarySurface.innerHTML = `<section class="dos-app-view dos-clock-studio" data-editor-open="${clockEditorOpen}">${clockEditorOpen?makeHeader('桌面时钟','Display OS 本终端偏好'):''}<div class="dos-clock-studio-grid"><div class="dos-clock-preview" id="dos-clock-preview" aria-label="桌面时钟">${clockEditorOpen?'':`<button class="dos-clock-editor-trigger" data-action="clock-editor-toggle" aria-expanded="false" aria-controls="dos-clock-editor">自定义时钟</button>`}<div class="dos-clock-analog" aria-hidden="true"><i class="dos-clock-hand dos-clock-hand--hour" id="dos-clock-hour-hand"></i><i class="dos-clock-hand dos-clock-hand--minute" id="dos-clock-minute-hand"></i><i class="dos-clock-hand dos-clock-hand--second" id="dos-clock-second-hand"></i><i class="dos-clock-pivot"></i><span>12</span><span>3</span><span>6</span><span>9</span></div><div class="dos-clock-readout"><div id="dos-clock-date" class="dos-clock-date"></div><div id="dos-clock-value" class="dos-clock-value" aria-live="off"></div><div id="dos-clock-next-course" class="dos-clock-detail" hidden></div><div id="dos-clock-announcement" class="dos-clock-detail" hidden></div><div id="dos-clock-countdown" class="dos-clock-detail" hidden></div></div></div><section class="dos-clock-editor" id="dos-clock-editor" aria-label="时钟自定义" ${clockEditorOpen?'':'hidden'}><div class="dos-clock-editor-heading"><strong>自定义时钟</strong><button class="dos-clock-editor-close" data-action="clock-editor-toggle" aria-label="关闭时钟自定义">${icon('x')}</button></div><div class="dos-clock-tabs" role="tablist" aria-label="时钟设置分类">${clockStudioRuntime.CLOCK_TABS.map(([id,label])=>`<button role="tab" id="dos-clock-tab-${id}" aria-selected="${clockEditorTab===id}" data-action="clock-tab" data-tab="${id}">${label}</button>`).join('')}</div><div class="dos-clock-editor-panel" id="dos-clock-editor-panel" role="tabpanel" aria-labelledby="dos-clock-tab-${clockEditorTab}"></div></section></div></section>`;
-  finishPrimaryRender();
-  if(clockEditorOpen)renderClockEditor();applyClockPreferences();updateClock();
+function updateCourseDashboard(snapshot=deriveCourseLifecycle(currentState||{},new Date(Date.now()+(Date.now()-serverClockSyncedAt<5*60_000?serverClockOffsetMs:0)))){
+  if(activeApp!=='courses'&&activeApp!=='home'&&activeApp!=='clock'&&activeApp!=='information')return;
+  const dashboard=$('.dos-course-dashboard',primarySurface);
+  if(dashboard){
+    const course=snapshot.current?.course,next=snapshot.next?.course;
+    dashboard.dataset.courseState=snapshot.state;
+    $('[data-course-state-label]',dashboard).textContent=courseStateLabel(snapshot.state);
+    $('[data-course-title]',dashboard).textContent=course?.title||next?.title||(snapshot.state==='no-classes'?'今天没有课程安排':snapshot.state==='finished'?'课程安排已完成':'课间休息');
+    $('[data-course-time]',dashboard).textContent=snapshot.current?`${course.start_time}–${course.end_time}`:next?`${next.start_time} 开始`:'';
+    const countdown=snapshot.current||snapshot.next?snapshot.remainingSeconds:0;
+    $('[data-course-countdown]',dashboard).textContent=formatCourseDuration(countdown);
+    $('[data-course-duration]',dashboard).textContent=formatCourseDuration(snapshot.current?.duration||snapshot.next?.duration||0);
+    $('[data-course-elapsed]',dashboard).textContent=formatCourseDuration(snapshot.current?.elapsedSeconds||0);
+    $('[data-course-remaining]',dashboard).textContent=formatCourseDuration(countdown);
+    $('[data-course-completed]',dashboard).textContent=String(snapshot.completedCount);
+    $('[data-course-total]',dashboard).textContent=String(snapshot.totalCount);
+    const progress=$('[data-course-progress]',dashboard);progress?.style.setProperty('--course-progress',`${Math.round((snapshot.current?.progress||0)*100)}%`);
+    const nextTitle=$('[data-course-next-title]',dashboard);if(nextTitle)nextTitle.textContent=snapshot.next?`下一节 · ${snapshot.next.course.title} · ${snapshot.next.course.start_time}`:snapshot.state==='finished'?'今日课程已结束':snapshot.state==='no-classes'?'无课程安排':'暂无下一节课程';
+  }
+  for(const item of snapshot.courses||[]){for(const node of primarySurface.querySelectorAll('[data-course-key]'))if(node.dataset.courseKey===item.key){node.dataset.state=item.state;node.dataset.current=String(item.state==='current');}}
+}
+function playCourseAlertSound(){
+  if(!readCourseAlertPreferences().sound)return;
+  try{
+    const AudioContextClass=window.AudioContext||window.webkitAudioContext;if(!AudioContextClass)return;
+    const context=new AudioContextClass(),oscillator=context.createOscillator(),gain=context.createGain();
+    oscillator.type='sine';oscillator.frequency.value=740;gain.gain.setValueAtTime(.0001,context.currentTime);gain.gain.exponentialRampToValueAtTime(.12,context.currentTime+.025);gain.gain.exponentialRampToValueAtTime(.0001,context.currentTime+.32);oscillator.connect(gain);gain.connect(context.destination);oscillator.start();oscillator.stop(context.currentTime+.34);oscillator.onended=()=>void context.close();
+  }catch{}
+}
+function showCourseLifecycleEvent(event){
+  if(!courseNoticeRoot)return;
+  if(!['starting-soon','started','ending-soon','ended','day-finished'].includes(event.kind))return;
+  if(courseNoticeQueue.some(item=>item.id===event.id)||[...courseNoticeRoot.querySelectorAll('[data-event-id]')].some(node=>node.dataset.eventId===event.id))return;
+  courseNoticeQueue.push(event);
+  presentCourseLifecycleNotice();
+}
+function presentCourseLifecycleNotice(){
+  if(!courseNoticeRoot||courseNoticeRoot.dataset.visible==='true'||!courseNoticeQueue.length)return;
+  const event=courseNoticeQueue.shift(),title=event.course?.title||'课程';
+  const message=({'starting-soon':`即将上课 · ${title} · ${event.course?.start_time||''} 开始`,started:`上课啦 · ${title}`,'ending-soon':`即将下课 · ${title}`,ended:`下课啦 · ${title} · 课间休息`,'day-finished':'今日课程已结束'})[event.kind];
+  if(!message){presentCourseLifecycleNotice();return;}
+  courseNoticeRoot.innerHTML=`<div class="dos-course-notice" data-event-id="${escapeHtml(event.id)}" data-kind="${escapeHtml(event.kind)}"><span class="dos-live-indicator" aria-hidden="true"></span><strong>${escapeHtml(message)}</strong><span>${escapeHtml(event.course?.start_time&&event.course?.end_time?`${event.course.start_time}–${event.course.end_time}`:'')}</span></div>`;
+  courseNoticeRoot.dataset.visible='true';
+  window.clearTimeout(courseNoticeTimer);
+  courseNoticeTimer=window.setTimeout(()=>{courseNoticeRoot.dataset.visible='false';window.setTimeout(()=>{if(courseNoticeRoot.dataset.visible!=='true'){courseNoticeRoot.replaceChildren();presentCourseLifecycleNotice();}},260);},3000);
+  playCourseAlertSound();
+  layoutCoordinator.schedule();
+}
+function syncCourseLifecycle(){
+  if(!currentState)return;
+  const now=new Date(Date.now()+(Date.now()-serverClockSyncedAt<5*60_000?serverClockOffsetMs:0));
+  const {snapshot,events}=courseLifecycle.tick(currentState,now,readCourseAlertPreferences());
+  updateCourseDashboard(snapshot);
+  for(const event of events)showCourseLifecycleEvent(event);
+}
+function clockPreviewMarkup(){return `<div class="dos-clock-analog" aria-hidden="true"><i class="dos-clock-hand dos-clock-hand--hour" id="dos-clock-hour-hand"></i><i class="dos-clock-hand dos-clock-hand--minute" id="dos-clock-minute-hand"></i><i class="dos-clock-hand dos-clock-hand--second" id="dos-clock-second-hand"></i><i class="dos-clock-pivot"></i><span>12</span><span>3</span><span>6</span><span>9</span></div><div class="dos-clock-readout"><div id="dos-clock-date" class="dos-clock-date"></div><div id="dos-clock-value" class="dos-clock-value" aria-live="off"></div><div id="dos-clock-next-course" class="dos-clock-detail" hidden></div><div id="dos-clock-announcement" class="dos-clock-detail" hidden></div><div id="dos-clock-countdown" class="dos-clock-detail" hidden></div></div>`;}
+function renderClock(){
+  clockEditorOpen=false;
+  primarySurface.innerHTML=`<section class="dos-app-view dos-clock-studio" data-editor-open="false"><div class="dos-clock-studio-grid"><div class="dos-clock-preview" id="dos-clock-preview" aria-label="桌面时钟">${clockPreviewMarkup()}</div></div></section>`;
+  finishPrimaryRender();applyClockPreferences();updateClock();
+}
+function renderClockSettingsPage(){
+  primarySurface.innerHTML=`<section class="dos-app-view dos-settings-app dos-clock-settings-page"><header class="dos-app-heading"><div><h1>桌面时钟设置</h1><p>样式、布局、壁纸与日期显示</p></div><button class="dos-clock-settings-back" type="button" data-action="settings-clock-back">${icon('arrow-left')}返回设置</button></header><div class="dos-clock-settings-grid"><div class="dos-clock-preview" id="dos-clock-preview" aria-label="时钟设置预览">${clockPreviewMarkup()}</div><section class="dos-clock-editor" id="dos-clock-editor" aria-label="时钟设置"><div class="dos-clock-tabs" role="tablist" aria-label="时钟设置分类">${clockStudioRuntime.CLOCK_TABS.map(([id,label])=>`<button role="tab" id="dos-clock-tab-${id}" aria-selected="${clockEditorTab===id}" data-action="clock-tab" data-tab="${id}">${label}</button>`).join('')}</div><div class="dos-clock-editor-panel" id="dos-clock-editor-panel" role="tabpanel" aria-labelledby="dos-clock-tab-${clockEditorTab}"></div></section></div></section>`;
+  finishPrimaryRender();renderClockEditor();applyClockPreferences();updateClock();
 }
 function readClockPreferences(){if(clockPreferences)return clockPreferences;let saved={};try{saved=JSON.parse(localStorage.getItem(`classnote.display-os.clock.${terminalId}`)||'{}')||{};}catch{}const layouts=Array.isArray(saved.layouts)?saved.layouts.slice(0,20).filter(item=>item&&typeof item==='object'&&typeof item.id==='string').map(item=>({id:item.id.slice(0,80),name:String(item.name||'时钟布局').slice(0,32),settings:clockStudioRuntime.normalizeClockPreferences(item.settings)})):[];clockPreferences={...clockStudioRuntime.normalizeClockPreferences(saved),activeLayoutId:layouts.some(item=>item.id===saved.activeLayoutId)?saved.activeLayoutId:'',layouts};return clockPreferences;}
 function clockPreferenceSnapshot(){const prefs=readClockPreferences();return clockStudioRuntime.normalizeClockPreferences(prefs);}
@@ -971,7 +1127,7 @@ function renderClockEditor(){const host=$('#dos-clock-editor-panel');if(!host)re
 }
 function applyClockPreferences(){const prefs=readClockPreferences(),preview=$('#dos-clock-preview');if(!preview)return;preview.dataset.style=prefs.style;preview.dataset.effect=prefs.effect;preview.dataset.background=prefs.background;preview.style.setProperty('--clock-size',`${prefs.size}px`);preview.style.setProperty('--clock-weight',String(prefs.weight));preview.style.setProperty('--clock-spacing',`${prefs.spacing}px`);preview.style.backgroundImage=prefs.wallpaper&&prefs.background==='wallpaper'?`linear-gradient(rgba(0,0,0,.18),rgba(0,0,0,.32)),url("${prefs.wallpaper}")`:'';}
 function updateClockHands(now){const timeZone=currentState?.settings?.time_zone||'Asia/Shanghai';let parts;try{parts=new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23',timeZone}).formatToParts(now);}catch{parts=new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23',timeZone:'UTC'}).formatToParts(now);}const v=Object.fromEntries(parts.filter(item=>item.type!=='literal').map(item=>[item.type,Number(item.value)])),s=v.second||0,m=v.minute||0,h=v.hour||0;$('#dos-clock-hour-hand')?.style.setProperty('--hand-angle',`${((h%12)+m/60)*30}deg`);$('#dos-clock-minute-hand')?.style.setProperty('--hand-angle',`${(m+s/60)*6}deg`);$('#dos-clock-second-hand')?.style.setProperty('--hand-angle',`${s*6}deg`);}
-function updateClockDetails(prefs){const next=$('#dos-clock-next-course'),announcement=$('#dos-clock-announcement'),countdown=$('#dos-clock-countdown'),timeZone=currentState?.settings?.time_zone||'Asia/Shanghai';if(next){const nowParts=new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone}).formatToParts(new Date()),v=Object.fromEntries(nowParts.filter(item=>item.type!=='literal').map(item=>[item.type,Number(item.value)])),minute=(v.hour||0)*60+(v.minute||0),rows=(currentState?.courses||[]).map(item=>({...item,mins:Number(String(item.start_time||'').slice(0,2))*60+Number(String(item.start_time||'').slice(3,5))})).filter(item=>Number.isFinite(item.mins)&&item.mins>=minute).sort((a,b)=>a.mins-b.mins),course=rows[0];next.hidden=!prefs.showNextCourse||!course;next.textContent=course?`下一节 · ${course.title} · ${course.start_time}`:'';}if(announcement){const item=currentState?.announcement;announcement.hidden=!prefs.showAnnouncement||!item;announcement.textContent=item?`公告 · ${String(item.title||'班级公告')}`:'';}if(countdown){const settings=currentState?.settings||{},status=settings.countdown_status||settings.timer_status||'idle',value=informationWidgetsRuntime.informationWidgetModel({type:'countdown',title:'课堂计时'},{state:currentState||{},now:new Date()}).value;countdown.hidden=!prefs.showCountdown||status==='idle';countdown.textContent=`课堂计时 · ${value}`;}}
+function updateClockDetails(prefs){const next=$('#dos-clock-next-course'),announcement=$('#dos-clock-announcement'),countdown=$('#dos-clock-countdown');if(next){const now=new Date(Date.now()+(Date.now()-serverClockSyncedAt<5*60_000?serverClockOffsetMs:0)),schedule=deriveCourseLifecycle(currentState||{},now),course=schedule.next?.course;next.hidden=!prefs.showNextCourse||!course;next.textContent=course?`下一节 · ${course.title} · ${course.start_time}`:'';}if(announcement){const item=currentState?.announcement;announcement.hidden=!prefs.showAnnouncement||!item;announcement.textContent=item?`公告 · ${String(item.title||'班级公告')}`:'';}if(countdown){const settings=currentState?.settings||{},status=settings.countdown_status||settings.timer_status||'idle',value=informationWidgetsRuntime.informationWidgetModel({type:'countdown',title:'课堂计时'},{state:currentState||{},now:new Date(Date.now()+(Date.now()-serverClockSyncedAt<5*60_000?serverClockOffsetMs:0))}).value;countdown.hidden=!prefs.showCountdown||status==='idle';countdown.textContent=`课堂计时 · ${value}`;}}
 function updateClock() {
   const time = $('#dos-topbar-time');
   if (time && !time.hidden) time.textContent = new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit'}).format(new Date());
@@ -996,7 +1152,7 @@ function bindMediaPlayer(item){
   };
   video.addEventListener('error',()=>{mediaPlayback.error=video.error?.message||'浏览器无法解码或加载该媒体。';renderMedia();renderLiveActivities();});
   video.addEventListener('ended',()=>{mediaPlayback.endedAt=Date.now();update(true);window.setTimeout(()=>renderLiveActivities(),12_000);});
-  video.addEventListener('play',()=>{mediaPlayback.error='';update(true);});
+  video.addEventListener('play',()=>{mediaActivityEndedId='';mediaPlayback.error='';update(true);});
   video.addEventListener('pause',()=>update(true));
   video.addEventListener('timeupdate',()=>update(false));
 }
@@ -1008,7 +1164,7 @@ function renderMedia() {
   const item = queue[selectedMediaIndex];
   const failed=mediaPlayback.mediaId===String(item.media_id)&&mediaPlayback.error;
   const media = item.kind === 'image' ? `<img src="${escapeHtml(item.url)}" alt="${escapeHtml(item.filename || '媒体图片')}">` : item.kind === 'video' ? `<video src="${escapeHtml(item.url)}" data-dos-media data-media-id="${escapeHtml(String(item.media_id))}" controls playsinline preload="metadata"></video>${failed?`<div class="dos-media-error" role="alert"><strong>媒体播放失败</strong><span>${escapeHtml(mediaPlayback.error)}</span><button class="dos-action" data-action="media-retry">重试加载</button></div>`:''}` : item.kind === 'pdf' ? `<iframe src="${escapeHtml(item.url)}#page=${Number(item.start_page)||1}" title="${escapeHtml(item.filename || 'PDF 课件')}" loading="lazy" sandbox="allow-scripts allow-same-origin"></iframe>` : `<div class="dos-empty">当前资源格式不支持直接预览。</div>`;
-  primarySurface.innerHTML = `<section class="dos-app-view dos-media-workspace"><div class="dos-surface dos-media-player">${media}<div class="dos-media-controls"><button class="dos-action" data-action="media-prev">上一项</button><span>${selectedMediaIndex+1} / ${queue.length}</span><button class="dos-action" data-action="media-next">下一项</button></div></div></section>`;
+  primarySurface.innerHTML = `<section class="dos-app-view dos-media-workspace"><div class="dos-surface dos-media-player">${media}<nav class="dos-media-edge-controls" aria-label="媒体翻页"><button type="button" data-action="media-prev" aria-label="上一项" ${selectedMediaIndex===0?'disabled':''}>${icon('chevron-left')}</button><button type="button" data-action="media-next" aria-label="下一项" ${selectedMediaIndex===queue.length-1?'disabled':''}>${icon('chevron-right')}</button></nav><div class="dos-media-footer" aria-live="polite">${selectedMediaIndex+1} / ${queue.length}</div></div></section>`;
   finishPrimaryRender();
   bindMediaPlayer(item);
 }
@@ -1282,11 +1438,17 @@ function handleScenesClick(event){
 }
 
 function renderSettings() {
+  if(settingsSubpage==='clock'){
+    if(clockStudioRuntime)renderClockSettingsPage();
+    else void ensureAppRuntime('clock').then(renderClockSettingsPage).catch(error=>setStatus(`时钟设置暂时无法打开：${error.message}`,'error',4500));
+    return;
+  }
   ensureSceneSystem();
   const settings = config();
   const motion=motionController.snapshot();
+  const alerts=readCourseAlertPreferences();
   const selectedEffect=DISPLAY_MOTION_EFFECTS.find(item=>item.id===motion.effect)||DISPLAY_MOTION_EFFECTS[0];
-  primarySurface.innerHTML = `<section class="dos-app-view dos-settings-app">${makeHeader('Display OS 设置','仅本终端本系统的运行偏好')}<section class="dos-surface"><div class="dos-row-list"><div class="dos-row"><strong>外观</strong><span>${settings.theme==='dark'?'深色':'浅色'}</span></div><div class="dos-row"><strong>顶部样式</strong><span>${settings.topbar_style==='pill'?'胶囊':settings.topbar_style==='separated'?'分离信息':'极简'}</span></div><div class="dos-row"><strong>Dock 位置</strong><span>${settings.dock_position==='left'?'左侧':'底部'}</span></div><div class="dos-row"><strong>启动应用</strong><span>${escapeHtml(appTitle(settings.startup_app||'home'))}</span></div><div class="dos-row"><strong>系统配置版本</strong><span>${Number(currentState?.display_os?.revision||0)}</span></div><div class="dos-row"><strong>运行系统</strong><span>${currentSystem().active_system==='display-os'?'Display OS':'Classic OS'}</span></div></div></section><section class="dos-settings-entry-group" aria-label="系统管理工具"><h2>系统管理</h2><div class="dos-row-list"><button type="button" class="dos-row dos-settings-entry" data-open-app="scenes"><strong>工作区与教学场景</strong><span>打开场景管理</span></button><button type="button" class="dos-row dos-settings-entry" data-open-app="diagnostics"><strong>运行诊断</strong><span>查看系统状态</span></button></div></section><section class="dos-motion-studio" aria-labelledby="dos-motion-title"><header class="dos-motion-heading"><div><h2 id="dos-motion-title">动态效果</h2><p>仅保存在此终端的 Display OS 偏好中</p></div><button class="dos-switch" role="switch" aria-checked="${motion.enabled}" data-action="motion-toggle" aria-label="启用动态效果"><span></span></button></header><div class="dos-motion-preview-stage" data-motion-preview-stage data-preview-frame="0" aria-live="polite"><span>${escapeHtml(selectedEffect.label)}预览</span><strong data-motion-preview-copy>知识展示 → 综合信息</strong><button class="dos-action" data-action="motion-preview" aria-label="预览当前动态效果" ${motion.enabled?'':'disabled'}>预览当前效果</button></div><p class="dos-motion-current">当前：${escapeHtml(selectedEffect.label)} · ${DISPLAY_MOTION_PROFILES.find(item=>item.id===motion.profile)?.label||'均衡'}${motion.effectiveProfile!==motion.profile?`（实际采用${motion.effectiveProfile==='performance'?'性能':'均衡'}级别）`:''}</p><div class="dos-motion-effects" aria-label="场景切换效果">${DISPLAY_MOTION_EFFECTS.map(item=>`<button class="dos-motion-effect" data-action="motion-effect" data-value="${item.id}" aria-pressed="${motion.effect===item.id}"><strong>${escapeHtml(item.label)}</strong><span>${escapeHtml(item.description)}</span><small>用于真实工作区切换</small></button>`).join('')}</div><div class="dos-motion-profiles" role="group" aria-label="动效性能级别">${DISPLAY_MOTION_PROFILES.map(item=>`<button class="dos-motion-profile" data-action="motion-profile" data-value="${item.id}" aria-pressed="${motion.profile===item.id}">${item.label}</button>`).join('')}</div><label class="dos-motion-range"><span>切换时长</span><input type="range" min="600" max="1200" step="50" value="${motion.duration}" data-motion-setting="duration"><output>${motion.duration} ms</output></label><label class="dos-motion-range"><span>动效强度</span><input type="range" min="10" max="100" step="5" value="${motion.intensity}" data-motion-setting="intensity"><output>${motion.intensity}%</output></label><div class="dos-row dos-motion-reduced"><strong>遵循系统减少动态效果</strong><button class="dos-switch" role="switch" aria-checked="${motion.respectReducedMotion}" data-action="motion-reduced" aria-label="遵循系统减少动态效果"><span></span></button></div><p class="dos-setting-note">设备开启减少动态效果或选择“性能”时，工作区切换会自动降为轻量反馈。</p></section><section class="dos-settings-transfer" aria-labelledby="dos-snapshot-title"><header><div><h2 id="dos-snapshot-title">配置快照</h2><p>可迁移 Display OS 本地偏好和场景；保存到服务器后可由管理员复制到其他终端，不包含账号凭据或知识内容。</p></div></header><div class="dos-settings-transfer-actions"><button class="dos-action" data-action="snapshot-export">${icon('download')}导出快照</button><button class="dos-action" data-action="snapshot-import">${icon('upload')}导入到本终端</button><button class="dos-action" data-action="snapshot-upload">保存到服务器</button></div><input type="file" accept="application/json,.json" data-settings-snapshot-file hidden></section></section>`;
+  primarySurface.innerHTML = `<section class="dos-app-view dos-settings-app">${makeHeader('Display OS 设置','仅本终端本系统的运行偏好')}<section class="dos-surface"><div class="dos-row-list"><div class="dos-row"><strong>外观</strong><span>${settings.theme==='dark'?'深色':'浅色'}</span></div><div class="dos-row"><strong>顶部样式</strong><span>${settings.topbar_style==='pill'?'胶囊':settings.topbar_style==='separated'?'分离信息':'极简'}</span></div><div class="dos-row"><strong>Dock 位置</strong><span>${settings.dock_position==='left'?'左侧':'底部'}</span></div><div class="dos-row"><strong>启动应用</strong><span>${escapeHtml(appTitle(settings.startup_app||'home'))}</span></div><div class="dos-row"><strong>系统配置版本</strong><span>${Number(currentState?.display_os?.revision||0)}</span></div><div class="dos-row"><strong>运行系统</strong><span>${currentSystem().active_system==='display-os'?'Display OS':'Classic OS'}</span></div></div></section><section class="dos-settings-entry-group" aria-label="系统管理工具"><h2>外观与课程提醒</h2><div class="dos-row-list"><button type="button" class="dos-row dos-settings-entry" data-action="settings-clock-open"><strong>桌面时钟与壁纸</strong><span>时钟样式、日期、字号与动效　${icon('chevron-right')}</span></button><label class="dos-course-alert-row"><span><strong>上课前提醒</strong><small>提前 ${alerts.startLeadSeconds} 秒提示下一节课程</small></span><input type="range" min="0" max="900" step="30" value="${alerts.startLeadSeconds}" data-course-alert-setting="startLeadSeconds" aria-label="上课前提醒秒数"><output>${alerts.startLeadSeconds} 秒</output></label><label class="dos-course-alert-row"><span><strong>下课前提醒</strong><small>提前 ${alerts.endLeadSeconds} 秒提示当前课程结束</small></span><input type="range" min="0" max="600" step="30" value="${alerts.endLeadSeconds}" data-course-alert-setting="endLeadSeconds" aria-label="下课前提醒秒数"><output>${alerts.endLeadSeconds} 秒</output></label><div class="dos-row dos-course-sound-row"><strong>课程提醒声音</strong><button class="dos-switch" role="switch" aria-checked="${alerts.sound}" data-action="course-alert-toggle" aria-label="课程提醒声音"><span></span></button></div></div></section><section class="dos-settings-entry-group" aria-label="系统管理工具"><h2>系统管理</h2><div class="dos-row-list"><button type="button" class="dos-row dos-settings-entry" data-open-app="scenes"><strong>工作区与教学场景</strong><span>打开场景管理</span></button><button type="button" class="dos-row dos-settings-entry" data-open-app="diagnostics"><strong>运行诊断</strong><span>查看系统状态</span></button></div></section><section class="dos-motion-studio" aria-labelledby="dos-motion-title"><header class="dos-motion-heading"><div><h2 id="dos-motion-title">动态效果</h2><p>仅保存在此终端的 Display OS 偏好中</p></div><button class="dos-switch" role="switch" aria-checked="${motion.enabled}" data-action="motion-toggle" aria-label="启用动态效果"><span></span></button></header><div class="dos-motion-preview-stage" data-motion-preview-stage data-preview-frame="0" aria-live="polite"><span>${escapeHtml(selectedEffect.label)}预览</span><strong data-motion-preview-copy>知识展示 → 综合信息</strong><button class="dos-action" data-action="motion-preview" aria-label="预览当前动态效果" ${motion.enabled?'':'disabled'}>预览当前效果</button></div><p class="dos-motion-current">当前：${escapeHtml(selectedEffect.label)} · ${DISPLAY_MOTION_PROFILES.find(item=>item.id===motion.profile)?.label||'均衡'}${motion.effectiveProfile!==motion.profile?`（实际采用${motion.effectiveProfile==='performance'?'性能':'均衡'}级别）`:''}</p><div class="dos-motion-effects" aria-label="场景切换效果">${DISPLAY_MOTION_EFFECTS.map(item=>`<button class="dos-motion-effect" data-action="motion-effect" data-value="${item.id}" aria-pressed="${motion.effect===item.id}"><strong>${escapeHtml(item.label)}</strong><span>${escapeHtml(item.description)}</span><small>用于真实工作区切换</small></button>`).join('')}</div><div class="dos-motion-profiles" role="group" aria-label="动效性能级别">${DISPLAY_MOTION_PROFILES.map(item=>`<button class="dos-motion-profile" data-action="motion-profile" data-value="${item.id}" aria-pressed="${motion.profile===item.id}">${item.label}</button>`).join('')}</div><label class="dos-motion-range"><span>切换时长</span><input type="range" min="600" max="1200" step="50" value="${motion.duration}" data-motion-setting="duration"><output>${motion.duration} ms</output></label><label class="dos-motion-range"><span>动效强度</span><input type="range" min="10" max="100" step="5" value="${motion.intensity}" data-motion-setting="intensity"><output>${motion.intensity}%</output></label><div class="dos-row dos-motion-reduced"><strong>遵循系统减少动态效果</strong><button class="dos-switch" role="switch" aria-checked="${motion.respectReducedMotion}" data-action="motion-reduced" aria-label="遵循系统减少动态效果"><span></span></button></div><p class="dos-setting-note">设备开启减少动态效果或选择“性能”时，工作区切换会自动降为轻量反馈。</p></section><section class="dos-settings-transfer" aria-labelledby="dos-snapshot-title"><header><div><h2 id="dos-snapshot-title">配置快照</h2><p>可迁移 Display OS 本地偏好和场景；保存到服务器后可由管理员复制到其他终端，不包含账号凭据或知识内容。</p></div></header><div class="dos-settings-transfer-actions"><button class="dos-action" data-action="snapshot-export">${icon('download')}导出快照</button><button class="dos-action" data-action="snapshot-import">${icon('upload')}导入到本终端</button><button class="dos-action" data-action="snapshot-upload">保存到服务器</button></div><input type="file" accept="application/json,.json" data-settings-snapshot-file hidden></section></section>`;
   finishPrimaryRender();
 }
 
@@ -2068,13 +2230,22 @@ function renderDock() {
   const previousScrollLeft=dock.scrollLeft;
   dock.dataset.compact='false';
   dock.setAttribute('aria-label','应用 Dock');
-  dock.innerHTML = allDockApps.map(item => `<button class="dos-dock-button" data-open-app="${item.id}" data-running="${active===item.id||windowState.secondaryApp===item.id}" data-window-focused="${windowState.focusedWindow==='secondary'&&windowState.secondaryApp===item.id}" aria-label="${escapeHtml(item.name)}${active===item.id?'，主窗口':windowState.secondaryApp===item.id?'，副窗口':''}" aria-current="${active===item.id?'page':'false'}" aria-haspopup="${windowState.secondaryApp===item.id?'true':'false'}" title="${escapeHtml(item.name)}">${icon(item.icon)}</button>`).join('');
+  dock.innerHTML = `${allDockApps.map(item => `<button class="dos-dock-button" data-open-app="${item.id}" data-running="${active===item.id||windowState.secondaryApp===item.id}" data-window-focused="${windowState.focusedWindow==='secondary'&&windowState.secondaryApp===item.id}" aria-label="${escapeHtml(item.name)}${active===item.id?'，主窗口':windowState.secondaryApp===item.id?'，副窗口':''}" aria-current="${active===item.id?'page':'false'}" aria-haspopup="${windowState.secondaryApp===item.id?'true':'false'}" title="${escapeHtml(item.name)}">${icon(item.icon)}</button>`).join('')}<span class="dos-dock-active-indicator" aria-hidden="true" hidden></span>`;
   dock.scrollLeft=previousScrollLeft;
   dock.dataset.position = configured.dock_position === 'left' ? 'left' : 'bottom';
+  syncDockIndicator();
   if (configured.show_dock === false && dockTemporarilyVisible && !embeddedApp) {
     dock.insertAdjacentHTML('beforeend', `<button class="dos-dock-button dos-dock-dismiss" data-action="dock-temporary-hide" aria-label="暂时收起 Dock" title="暂时收起 Dock">${icon('chevron-down')}</button>`);
   }
   renderSystemChrome();
+}
+function syncDockIndicator(){
+  const marker=$('.dos-dock-active-indicator',dock),active=$('.dos-dock-button[aria-current="page"]',dock);
+  if(!marker)return;
+  if(!active){marker.hidden=true;return;}
+  const nav=dock.getBoundingClientRect(),item=active.getBoundingClientRect();
+  marker.hidden=false;
+  marker.style.transform=`translate3d(${Math.round(item.left-nav.left+item.width/2-9.5)}px,${Math.round(item.bottom-nav.top-7)}px,0)`;
 }
 function renderSystemChrome() {
   const configured=config();
@@ -2093,6 +2264,7 @@ function renderSystemChrome() {
   document.body.dataset.dockHidden=String(dockHidden);
   document.body.dataset.dockPosition=configured.dock_position==='left'?'left':'bottom';
   const topbarToggle=$('.dos-topbar-collapse');
+  layoutCoordinator.schedule();
   if(topbarToggle){
     topbarToggle.hidden=configured.show_topbar!==false||topbarHidden;
     topbarToggle.setAttribute('aria-label','暂时收起系统栏');
@@ -2156,6 +2328,7 @@ function handleMotionSettingsClick(event){
 }
 async function openApp(id,{remoteControl=false}={}) {
   if(safeMode&&!['home','settings','diagnostics'].includes(id)){setStatus('安全模式下仅开放桌面、设置与诊断。','error',4000);return;}
+  if(id!=='settings'||activeApp!=='settings')settingsSubpage='';
   const revision=++appOpenRevision;
   if (embeddedApp && id !== embeddedApp) return;
   try{await ensureAppRuntime(id);}catch(error){setStatus(`${appTitle(id)}模块无法加载：${error.message}`,'error',5000);return;}
@@ -2189,7 +2362,7 @@ async function openApp(id,{remoteControl=false}={}) {
   if(revision!==appOpenRevision)return;
   setActiveApp(id);
 }
-async function closeToHome() { if(embeddedApp)return;if(activeApp==='whiteboard'&&boardHasContent()){openBoardExitDialog('home');return;}if(activeApp==='whiteboard'){await finalizeBoardExit('home');return;}selectedEntryId=null;windowManager.openMain('home');setActiveApp('home'); }
+async function closeToHome() { if(embeddedApp)return;if(activeApp==='whiteboard'&&boardHasContent()){openBoardExitDialog('home');return;}if(activeApp==='whiteboard'){await finalizeBoardExit('home');return;}settingsSubpage='';selectedEntryId=null;windowManager.openMain('home');setActiveApp('home'); }
 async function loadKnowledge({force=false}={}){
   if(!force&&entriesLoadedAt&&Date.now()-entriesLoadedAt<60000)return true;
   knowledgeStatus='loading';
@@ -2263,7 +2436,7 @@ async function timerAction(action){
   const settings=currentState?.settings||{};
   try{await api('/api/display/local-control',{method:'POST',body:{action:'timer',timer_action:action,timer_type:settings.timer_type||'countdown',display_mode:settings.timer_display_mode||'fullscreen',duration_seconds:Number(settings.countdown_duration_seconds)||2700,title:settings.timer_title||'课堂计时'}});await refreshState({quiet:true});setStatus('计时指令已发送；状态以终端确认和同步数据为准。','info',3500);}catch(error){setStatus(`计时指令失败：${error.message}`,'error',5000);}
 }
-const clockTick = () => { updateClock(); tickAnnouncements(); };
+const clockTick = () => { updateClock(); tickAnnouncements(); syncCourseLifecycle(); };
 workspace.addEventListener('pointerdown',event=>{
   if(boardRemoteControlled&&activeApp==='whiteboard'&&event.target.closest('#dos-board-toolbar,#dos-board-settings-panel,#dos-board-pages-panel,#dos-board-selection-toolbar')&&!event.target.closest('[data-action="home"]')){event.preventDefault();event.stopPropagation();return;}
   const control=event.target.closest('[data-action="board-pen"],[data-action="board-eraser"],[data-action="board-shape"]');
@@ -2282,6 +2455,14 @@ workspace.addEventListener('click',event=>{
   if(!event.target.closest('.dos-secondary-window')&&windowManager.snapshot.focusedWindow!=='main')windowManager.focus('main');
   if(event.target.closest('[data-action="dock-temporary-hide"]')){temporarilyHideNavigation('dock');return;}
   const open=event.target.closest('[data-open-app]');if(open){void openApp(open.dataset.openApp);return;}
+  if(activeApp==='settings'&&event.target.closest('[data-action="settings-clock-open"]')){
+    settingsSubpage='clock';
+    void ensureAppRuntime('clock').then(()=>{if(activeApp==='settings'&&settingsSubpage==='clock')renderSettings();}).catch(error=>setStatus(`时钟设置暂时无法打开：${error.message}`,'error',4500));
+    return;
+  }
+  if(activeApp==='settings'&&settingsSubpage==='clock'&&event.target.closest('[data-action="settings-clock-back"]')){settingsSubpage='';renderSettings();return;}
+  if(activeApp==='settings'&&settingsSubpage==='clock'&&handleClockEditorClick(event))return;
+  if(activeApp==='settings'&&event.target.closest('[data-action="course-alert-toggle"]')){courseAlertPreferences=readCourseAlertPreferences();courseAlertPreferences.sound=!courseAlertPreferences.sound;saveCourseAlertPreferences();renderSettings();return;}
   if(activeApp==='settings'&&handleSettingsTransferClick(event))return;
   if(activeApp==='settings'&&handleMotionSettingsClick(event))return;
   if(activeApp==='clock'&&handleClockEditorClick(event))return;
@@ -2289,7 +2470,7 @@ workspace.addEventListener('click',event=>{
   const readingLayout=event.target.closest('button[data-reading-layout]')?.dataset.readingLayout;
   if(readingLayout&&['full','dual','editorial'].includes(readingLayout)){try{localStorage.setItem(`classnote.display-os.reading-layout.${terminalId}`,readingLayout);}catch{}renderKnowledge();return;}
   const requestedCourseView=event.target.closest('button[data-action="course-view"]')?.dataset.value;
-  if(requestedCourseView&&['week','today','next'].includes(requestedCourseView)){courseView=requestedCourseView;try{localStorage.setItem(`classnote.display-os.course-view.${terminalId}`,courseView);}catch{}renderCourses();return;}
+  if(requestedCourseView&&storeCourseView(requestedCourseView)){renderCourses();return;}
   const entry=event.target.closest('button[data-entry-id]');if(entry){selectedEntryId=entry.dataset.entryId;knowledgeHistoryOpen=false;knowledgeToolsOpen=false;saveKnowledgeSelection(selectedEntryId);renderKnowledge();return;}
   const penType=event.target.closest('[data-board-pen-type]')?.dataset.boardPenType;
   if(penType&&boardContext&&BOARD_PEN_TYPES.includes(penType)){const prefs=readBoardPreferences(),pen=selectBoardPen(prefs,penType);boardContext.penType=penType;boardContext.color=pen.color;boardContext.brushWidth=pen.width;boardContext.opacity=pen.opacity;boardContext.tool='pen';saveBoardPreferences();closeBoardPanels();syncBoardToolbar();return;}
@@ -2307,7 +2488,7 @@ workspace.addEventListener('click',event=>{
   if(action==='knowledge-history'){knowledgeHistoryOpen=true;knowledgeToolsOpen=false;renderKnowledge();return;}
   if(action==='knowledge-list'){knowledgeHistoryOpen=false;knowledgeToolsOpen=false;if(currentReadingLayout()==='dual'){try{localStorage.setItem(`classnote.display-os.reading-layout.${terminalId}`,'full');}catch{}}renderKnowledge();return;}
   if(action==='entry-prev'||action==='entry-next'){stepKnowledgeEntry(action==='entry-next'?1:-1);return;}
-  if(action==='media-prev'||action==='media-next'){const items=currentState?.media_queue||[];selectedMediaIndex=(selectedMediaIndex+(action==='media-next'?1:-1)+items.length)%items.length;mediaPlayback={mediaId:'',error:'',endedAt:0,lastUpdateAt:0};renderMedia();return;}
+  if(action==='media-prev'||action==='media-next'){const items=currentState?.media_queue||[];if(!items.length)return;const nextIndex=Math.max(0,Math.min(items.length-1,selectedMediaIndex+(action==='media-next'?1:-1)));if(nextIndex===selectedMediaIndex)return;selectedMediaIndex=nextIndex;mediaActivityEndedId='';mediaPlayback={mediaId:'',error:'',endedAt:0,lastUpdateAt:0};renderMedia();return;}
   if(action==='media-retry'){const video=$('video[data-dos-media]',primarySurface);mediaPlayback.error='';selectorMediaRetry(video);return;}
   if(action==='fullscreen'){if(document.fullscreenElement)void document.exitFullscreen?.();else void document.documentElement.requestFullscreen?.().catch(()=>setStatus('浏览器未允许全屏；请在终端本地确认。','error',4000));return;}
   if(boardRemoteControlled&&action.startsWith('board-')){setStatus('白板由管理端远程控制，当前终端仅显示同步内容。','info',2500);return;}
@@ -2430,6 +2611,14 @@ workspace.addEventListener('change',event=>{
 });
 workspace.addEventListener('input',event=>{if(!event.target.matches('[data-clock-setting]'))return;const prefs=readClockPreferences(),key=event.target.dataset.clockSetting;if(!['size','weight','spacing'].includes(key))return;prefs[key]=Number(event.target.value);const output=event.target.nextElementSibling;if(output)output.value=key==='size'?`${prefs[key]}px`:key==='spacing'?`${prefs[key]}px`:String(prefs[key]);saveClockPreferences();applyClockPreferences();updateClock();});
 workspace.addEventListener('input',event=>{
+  const input=event.target.closest('[data-course-alert-setting]');if(!input||activeApp!=='settings')return;
+  const key=input.dataset.courseAlertSetting;if(!['startLeadSeconds','endLeadSeconds'].includes(key))return;
+  const maximum=key==='startLeadSeconds'?900:600;
+  courseAlertPreferences=readCourseAlertPreferences();courseAlertPreferences[key]=Math.max(0,Math.min(maximum,Math.round(Number(input.value)||0)));saveCourseAlertPreferences();
+  const output=input.parentElement?.querySelector('output');if(output)output.value=`${courseAlertPreferences[key]} 秒`;
+  const description=input.parentElement?.querySelector('small');if(description)description.textContent=key==='startLeadSeconds'?`提前 ${courseAlertPreferences[key]} 秒提示下一节课程`:`提前 ${courseAlertPreferences[key]} 秒提示当前课程结束`;
+});
+workspace.addEventListener('input',event=>{
   const input=event.target.closest('[data-motion-setting]');if(!input)return;
   const key=input.dataset.motionSetting;
   if(!['duration','intensity'].includes(key))return;
@@ -2454,26 +2643,31 @@ $('#dos-dock').addEventListener('pointerenter',()=>{if(config().dock_auto_hide==
 $('#dos-dock').addEventListener('pointerleave',()=>{if(config().dock_auto_hide===true)window.setTimeout(()=>{if(!dock.matches(':hover')){dockAutoHideRevealed=false;renderSystemChrome();}},180);});
 window.addEventListener('pointermove',revealNavigationAtEdge,{passive:true});
 window.addEventListener('pointerdown',revealNavigationAtEdge,{capture:true});
-$('.dos-topbar').addEventListener('click',event=>{const open=event.target.closest('[data-open-app]');if(open){void openApp(open.dataset.openApp);return;}if(event.target.closest('[data-action="notifications"]'))openNotificationCenter();else if(event.target.closest('[data-action="focus-open"]'))renderFocusCenter();else if(event.target.closest('[data-action="home"]'))void closeToHome();else if(event.target.closest('[data-action="launcher"]'))openWindowManager();else if(event.target.closest('[data-action="topbar-toggle"]'))temporarilyHideNavigation('topbar');else if(event.target.closest('[data-action="fullscreen"]')){if(document.fullscreenElement)void document.exitFullscreen?.();else void document.documentElement.requestFullscreen?.().catch(()=>setStatus('浏览器未允许全屏；请在终端本地确认。','error',4000));}});
+$('.dos-topbar').addEventListener('click',event=>{const open=event.target.closest('[data-open-app]');if(open){void openApp(open.dataset.openApp);return;}if(event.target.closest('[data-action="notifications"]'))openNotificationCenter();else if(event.target.closest('[data-action="live-activity-restore"]')){liveActivityPreferences=readLiveActivityPreferences();liveActivityPreferences.visible=true;saveLiveActivityPreferences();renderLiveActivities();}else if(event.target.closest('[data-action="focus-open"]'))renderFocusCenter();else if(event.target.closest('[data-action="home"]'))void closeToHome();else if(event.target.closest('[data-action="launcher"]'))openWindowManager();else if(event.target.closest('[data-action="topbar-toggle"]'))temporarilyHideNavigation('topbar');else if(event.target.closest('[data-action="fullscreen"]')){if(document.fullscreenElement)void document.exitFullscreen?.();else void document.documentElement.requestFullscreen?.().catch(()=>setStatus('浏览器未允许全屏；请在终端本地确认。','error',4000));}});
 document.addEventListener('click',event=>{
   const dismiss=event.target.closest('[data-action="announcement-dismiss"]');
   if(dismiss){announcementCenter.dismiss(Number(dismiss.dataset.id),announcementContext());renderAnnouncementLayer();return;}
   if(event.target.closest('[data-open-app],[data-action="home"],[data-action="announcement-open-app"]'))announcementManualAt=Date.now();
 },true);
-document.addEventListener('keydown',event=>{if(event.key==='F2'||event.key==='F3'){event.preventDefault();if(activeApp==='whiteboard')return;const c=config(),target=event.key==='F3'?'dock':'topbar',hidden=target==='topbar'?c.show_topbar===false:c.show_dock===false,visible=target==='topbar'?topbarTemporarilyVisible:dockTemporarilyVisible;if(hidden){if(visible)temporarilyHideNavigation(target);else temporarilyRevealNavigation(target);}return;}if(event.key==='Escape'){if(windowManagerOpen){dismissWindowManager();return;}if(liveActivityOpen){liveActivityOpen=false;renderLiveActivities();return;}if(overlayRoot.querySelector('.dos-notification-backdrop')){closeNotificationCenter();return;}if(overlayRoot.querySelector('.dos-focus-backdrop')){closeFocusCenter();return;}if(overlayRoot.firstElementChild){closeBoardDialog();return;}if(activeApp!=='home')void closeToHome();}else if(event.key==='Home'&&event.altKey){event.preventDefault();void closeToHome();}});
+document.addEventListener('keydown',event=>{if(event.key==='F2'||event.key==='F3'){event.preventDefault();if(activeApp==='whiteboard')return;const c=config(),target=event.key==='F3'?'dock':'topbar',hidden=target==='topbar'?c.show_topbar===false:c.show_dock===false,visible=target==='topbar'?topbarTemporarilyVisible:dockTemporarilyVisible;if(hidden){if(visible)temporarilyHideNavigation(target);else temporarilyRevealNavigation(target);}return;}if(event.key==='Escape'){if(activeApp==='settings'&&settingsSubpage==='clock'){event.preventDefault();settingsSubpage='';renderSettings();return;}if(windowManagerOpen){dismissWindowManager();return;}if(liveActivityOpen){liveActivityOpen=false;renderLiveActivities();return;}if(overlayRoot.querySelector('.dos-notification-backdrop')){closeNotificationCenter();return;}if(overlayRoot.querySelector('.dos-focus-backdrop')){closeFocusCenter();return;}if(overlayRoot.firstElementChild){closeBoardDialog();return;}if(activeApp!=='home')void closeToHome();}else if(event.key==='Home'&&event.altKey){event.preventDefault();void closeToHome();}});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&!safeMode){void refreshState({quiet:true}).then(sendHeartbeat).catch(()=>{});}});
 document.addEventListener('fullscreenchange',()=>{renderLiveActivities();});
 for(const activityEvent of ['pointerdown','pointermove','keydown','wheel','touchstart'])document.addEventListener(activityEvent,()=>{const now=Date.now();if(now-lastInteractionAt>=1000)lastInteractionAt=now;},{passive:true,capture:true});
 window.addEventListener('offline',()=>{activityCenter.push({category:'network',title:'网络连接已断开',detail:'本终端将继续显示已加载内容；依赖服务端的更新暂不可用。',priority:'important',dedupeKey:'network-offline'});if($('.dos-notification-list',overlayRoot))renderNotificationList();setStatus('网络连接已断开，正在使用已加载内容。','info',4500);});
 window.addEventListener('online',()=>{activityCenter.push({category:'network',title:'浏览器网络已恢复',detail:safeMode?'安全模式下不会启动后台同步。':'正在重新校验 ClassNote 服务状态。',dedupeKey:'network-online'});if($('.dos-notification-list',overlayRoot))renderNotificationList();if(!safeMode)void refreshState({quiet:true}).then(sendHeartbeat).catch(()=>{});});
 window.addEventListener('resize',applyWindowLayout,{passive:true});
+window.addEventListener('resize',syncDockIndicator,{passive:true});
 window.addEventListener('resize',resizeBoard,{passive:true});
+dock.addEventListener('scroll',syncDockIndicator,{passive:true});
 matchMedia('(max-width: 700px)').addEventListener?.('change',renderDock);
 liveActivityRoot?.addEventListener('click',event=>{
   const control=event.target.closest('[data-action]');if(!control)return;
   const action=control.dataset.action,prefs=readLiveActivityPreferences();
   if(action==='live-activity-toggle'){liveActivityOpen=!liveActivityOpen;renderLiveActivities();return;}
   if(action==='live-activity-close'){liveActivityOpen=false;renderLiveActivities();return;}
+  if(action==='live-activity-hide'){prefs.visible=false;liveActivityOpen=false;saveLiveActivityPreferences();renderLiveActivities();return;}
+  if(action==='live-select-activity'){selectedLiveActivityId=control.dataset.activityId||'';renderLiveActivities();return;}
+  if(action==='live-end-activity'){void endLiveActivity(control.dataset.activityId||'');return;}
   if(action==='live-pref-toggle'){prefs.enabled=!prefs.enabled;saveLiveActivityPreferences();renderLiveActivities();return;}
   if(action==='live-pref-type'&&Object.hasOwn(prefs.types,control.dataset.type)){prefs.types[control.dataset.type]=!prefs.types[control.dataset.type];saveLiveActivityPreferences();renderLiveActivities();return;}
   if(action==='live-pref-position'){prefs.position=control.dataset.position==='top'?'top':'above-dock';saveLiveActivityPreferences();renderLiveActivities();return;}
@@ -2508,8 +2702,10 @@ async function boot(){
     const requested=safeMode?'home':apps.some(item=>item.id===appCandidate&&(!embeddedApp||item.windowable!==false))?appCandidate:apps.some(item=>item.id===savedMain)?savedMain:apps.some(item=>item.id===remembered)?remembered:initial;
     await openApp(requested);
     ensureSceneSystem();
+    await Promise.race([document.fonts?.ready||Promise.resolve(),new Promise(resolve=>window.setTimeout(resolve,1200))]).catch(()=>{});
+    await Promise.race([new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))),new Promise(resolve=>window.setTimeout(resolve,250))]);
     window.__classnoteSystemReady=true;
-    window.dispatchEvent(new Event('classnote-system-ready'));
+    window.dispatchEvent(new CustomEvent('classnote-system-ready',{detail:{ok:true,system:'display-os',source:'first-frame'}}));
     window.dispatchEvent(new Event('classnote-display-os-ready'));
     updateClock();
     if(safeMode)setStatus('安全模式已启用：仅开放桌面、设置与诊断；未清除本地偏好。','info');
@@ -2520,10 +2716,10 @@ async function boot(){
     setStatus(`Display OS 启动失败：${error.message}`,'error');
     if(!preview&&!embeddedApp&&!safeMode){
       try{await api('/api/display/heartbeat',{method:'POST',body:{terminal_id:terminalId,terminal_token:terminalToken,kind:'screen',system_id:'classic',system_revision:Number(currentSystem().system_revision||0),system_error:`Display OS 初始化失败：${error.message}`}});}catch{}
-      // Keep the recovery marker even when the first rollback heartbeat failed.
-      // Classic OS then remains the safe fallback and retries the rollback when
-      // connectivity returns instead of redirecting straight back to Display OS.
-      window.setTimeout(()=>location.replace('/display.html?recover=classic'),800);
+      // Preserve the handoff cover and let the operator choose retry or the
+      // Classic fallback when a routed Display OS transition could not boot.
+      const held=window.ClassNoteSystemTransition?.fail?.(`Display OS 初始化失败：${error.message}`);
+      if(!held)window.setTimeout(()=>location.replace('/display.html?recover=classic'),800);
     }
   }
 }
@@ -2545,10 +2741,11 @@ window.addEventListener('message',event=>{
 });
 document.addEventListener('visibilitychange',syncClockTicker);
 syncClockTicker();
-window.addEventListener('pagehide',()=>{
+window.addEventListener('pagehide',event=>{
   window.clearInterval(intervalId);
   window.clearInterval(clockIntervalId);
   window.clearTimeout(desktopWallpaperTimer);
+  if(!event.persisted)layoutCoordinator.destroy();
   if(activeApp==='whiteboard'){
     // A normal fetch is cancelled as the page is torn down, which can leave a
     // short-lived remote whiteboard ownership lease behind. Use a bounded

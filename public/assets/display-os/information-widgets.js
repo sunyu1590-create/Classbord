@@ -1,3 +1,5 @@
+import { deriveCourseLifecycle } from './course-lifecycle.js';
+
 const WIDGETS = Object.freeze({
   clock: '桌面时钟',
   date: '日期与星期',
@@ -86,21 +88,21 @@ function countdownValue(settings, now) {
 function courseModel(widget, state, now, timeZone) {
   const settings = widget.settings || {};
   const view = ['today','current','next','timeline','week'].includes(settings.view) ? settings.view : 'today';
-  const minute = clockMinutes(now, timeZone);
-  const today = (Array.isArray(state.courses) ? state.courses : []).slice().sort((a,b) => timeMinutes(a.start_time) - timeMinutes(b.start_time));
-  const current = today.find(course => timeMinutes(course.start_time) <= minute && minute < timeMinutes(course.end_time)) || null;
-  const next = today.find(course => timeMinutes(course.start_time) > minute) || null;
+  const lifecycle = deriveCourseLifecycle(state, now);
+  const today = lifecycle.courses;
+  const current = lifecycle.current?.course || null;
+  const next = lifecycle.next?.course || null;
   if (view === 'week') {
     const days = Array.from({length:7}, (_,index) => ({ weekday:index+1, courses:(state.week_courses || []).filter(course => Number(course.weekday) === index+1).slice().sort((a,b) => timeMinutes(a.start_time)-timeMinutes(b.start_time)) }));
     return { kind:'week', view, days };
   }
-  if (view === 'current') return { kind:'selected-course', label:'当前课程', course:current, empty:'当前没有正在进行的课程。' };
-  if (view === 'next') return { kind:'selected-course', label:'下一节课程', course:next, empty:'今天没有下一节课程。' };
+  if (view === 'current') return { kind:'selected-course', label:'当前课程', course:current, lifecycle:lifecycle.state, progress:lifecycle.progress, remainingSeconds:lifecycle.remainingSeconds, empty:lifecycle.state==='no-classes'?'今天没有课程安排。':'当前没有正在进行的课程。' };
+  if (view === 'next') return { kind:'selected-course', label:'下一节课程', course:next, lifecycle:lifecycle.state, remainingSeconds:lifecycle.next?.secondsUntil||0, empty:lifecycle.state==='no-classes'?'今天没有课程安排。':'今天没有下一节课程。' };
   if (view === 'today') {
     const selected = current || next;
-    return { kind:'selected-course', label:current ? '当前课程' : '下一节课程', course:selected, empty:today.length ? '今天的课程已结束。' : '今天没有课程安排。' };
+    return { kind:'selected-course', label:current ? '当前课程' : next ? '下一节课程' : lifecycle.state==='break'?'课间休息':'今日课程', course:selected, lifecycle:lifecycle.state, progress:lifecycle.progress, remainingSeconds:lifecycle.remainingSeconds, completedCount:lifecycle.completedCount, totalCount:lifecycle.totalCount, empty:lifecycle.state==='no-classes'?'今天没有课程安排。':lifecycle.state==='finished'?'今天的课程已结束。':'当前没有正在进行的课程。' };
   }
-  return { kind:'timeline', courses:today, currentId:current?.id ?? null, nextId:next?.id ?? null, minute, empty:'今天没有课程安排。' };
+  return { kind:'timeline', courses:today.map(item=>({ ...item.course, lifecycleState:item.state, key:item.key })), currentId:current?.id ?? null, nextId:next?.id ?? null, minute:lifecycle.nowSeconds/60, lifecycle:lifecycle.state, remainingSeconds:lifecycle.remainingSeconds, empty:lifecycle.state==='no-classes'?'今天没有课程安排。':'今日课程已结束。' };
 }
 
 export function informationWidgetModel(widget, { state = {}, entries = [], now = new Date(), knowledgeStatus = 'loaded' } = {}) {

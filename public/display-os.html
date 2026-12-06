@@ -14,7 +14,9 @@
   <link rel="stylesheet" href="/vendor/katex/katex.min.css?v=__CLASSNOTE_BUILD__">
   <link rel="stylesheet" href="/assets/display-os/shell.css?v=__CLASSNOTE_BUILD__">
   <link rel="stylesheet" href="/assets/display-os/workspace-layout.css?v=__CLASSNOTE_BUILD__">
+  <link rel="stylesheet" href="/assets/display-os/experience.css?v=__CLASSNOTE_BUILD__">
   <link rel="stylesheet" href="/assets/system-transition.css?v=__CLASSNOTE_BUILD__">
+  <script defer src="/assets/system-transition.js?v=__CLASSNOTE_BUILD__"></script>
 </head>
 <body class="display-os" data-theme="light">
   <div id="display-os-root" class="dos-root">
@@ -23,6 +25,7 @@
       <div class="dos-topbar-center"><span id="dos-class-name"></span><span class="dos-divider" aria-hidden="true"></span><time id="dos-topbar-time"></time><button id="dos-topbar-focus" class="dos-focus-indicator" data-action="focus-open" aria-pressed="false" aria-label="课堂专注设置">专注</button></div>
       <div class="dos-topbar-actions">
         <button class="dos-icon-button dos-notification-button" data-action="notifications" aria-label="通知中心"><img src="/assets/icons/bell.svg" alt=""><span class="dos-notification-badge" data-notification-count hidden></span></button>
+        <button id="dos-topbar-activity" class="dos-icon-button" data-action="live-activity-restore" aria-label="恢复实时活动" title="恢复实时活动" hidden><img src="/assets/icons/activity.svg" alt=""></button>
         <button class="dos-icon-button" data-action="launcher" aria-label="应用与窗口"><img src="/assets/icons/layout-grid.svg" alt=""></button>
         <button class="dos-icon-button" data-open-app="settings" aria-label="Display OS 设置"><img src="/assets/icons/settings.svg" alt=""></button>
         <button class="dos-icon-button dos-topbar-collapse" data-action="topbar-toggle" aria-label="暂时收起系统栏" aria-expanded="true" hidden><img src="/assets/icons/chevron-up.svg" alt=""></button>
@@ -33,6 +36,7 @@
     <nav id="dos-dock" class="dos-dock" aria-label="应用 Dock"></nav>
     <aside id="dos-status" class="dos-status" role="status" aria-live="polite" hidden></aside>
     <div id="dos-live-activity-root" class="dos-live-activity-root" hidden></div>
+    <div id="dos-course-notice-root" class="dos-course-notice-root" aria-live="polite" aria-atomic="true"></div>
     <div id="dos-overlay-root" class="dos-overlay-root"></div>
     <a id="dos-recovery-link" class="dos-recovery-link" href="/display.html?recover=classic" hidden>返回 Classic OS</a>
   </div>
@@ -41,6 +45,5 @@
   <script src="/assets/markdown-renderer.js?v=__CLASSNOTE_BUILD__"></script>
   <script src="/assets/display-os/boot-guard.js?v=__CLASSNOTE_BUILD__"></script>
   <script type="module" data-display-os-entry src="/assets/display-os/app.js?v=__CLASSNOTE_BUILD__"></script>
-  <script src="/assets/system-transition.js?v=__CLASSNOTE_BUILD__"></script>
 </body>
 </html>

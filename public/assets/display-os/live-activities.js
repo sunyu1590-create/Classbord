@@ -1,4 +1,5 @@
 const TYPES = new Set(['timer','course','announcement','media','automation']);
+import { deriveCourseLifecycle } from './course-lifecycle.js';
 
 const safeText = (value, max = 100) => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 const timeMinutes = value => {
@@ -36,21 +37,18 @@ function timerActivity(settings, now) {
   return {id:'timer',type:'timer',title:safeText(settings.timer_title || settings.countdown_title || '课堂计时'),detail:status==='finished'?'计时已结束':status==='paused'?`已暂停 · ${shown}`:`${type==='countup'||type==='focus'?'已计时':'剩余'} ${shown}`,status,appId:'timer',priority:100,progress:duration>0?Math.max(0,Math.min(1,elapsed/duration)):null,remainingSeconds:seconds};
 }
 
-function courseActivity(state, now) {
-  const courses = Array.isArray(state.courses) ? state.courses : [];
-  if (!courses.length) return null;
-  const timeZone = String(state.settings?.time_zone || 'Asia/Shanghai');
-  const parts = zonedParts(now,timeZone);
-  const minute = parts.hour * 60 + parts.minute;
-  const sorted = courses.map(course => ({course,start:timeMinutes(course?.start_time),end:timeMinutes(course?.end_time)}))
-    .filter(item => item.start >= 0 && item.end > item.start).sort((a,b) => a.start-b.start);
-  const current = sorted.find(item => item.start <= minute && minute < item.end);
-  if (current) return {id:'course',type:'course',title:`正在上课 · ${safeText(current.course.title || '课程',60)}`,detail:`预计 ${current.course.end_time} 下课`,status:'running',appId:'courses',priority:80,progress:(minute-current.start)/(current.end-current.start)};
-  const next = sorted.find(item => item.start > minute);
-  if (!next) return null;
-  const minutes = next.start-minute;
-  if (minutes > 60) return null;
-  return {id:'course',type:'course',title:`下一节 · ${safeText(next.course.title || '课程',60)}`,detail:`${next.course.start_time} 开始 · ${minutes} 分钟后`,status:'upcoming',appId:'courses',priority:70,progress:null,minutesUntil:minutes};
+function courseActivity(state, now, snapshot = null) {
+  const schedule = snapshot || deriveCourseLifecycle(state, now);
+  if (schedule.current) return {
+    id:'course',type:'course',title:`正在上课 · ${safeText(schedule.current.course.title || '课程',60)}`,
+    detail:`预计 ${schedule.current.course.end_time} 下课`,status:schedule.state === 'ending-soon' ? 'ending-soon' : 'running',
+    appId:'courses',priority:80,progress:schedule.current.progress,remainingSeconds:schedule.current.remainingSeconds
+  };
+  const next = schedule.next;
+  if (!next || next.secondsUntil > 3600 || schedule.state === 'finished') return null;
+  const minutes = Math.ceil(next.secondsUntil / 60);
+  const title = schedule.state === 'starting-soon' ? `即将上课 · ${safeText(next.course.title || '课程',60)}` : `下一节 · ${safeText(next.course.title || '课程',60)}`;
+  return {id:'course',type:'course',title,detail:`${next.course.start_time} 开始 · ${minutes} 分钟后`,status:'upcoming',appId:'courses',priority:70,progress:null,minutesUntil:minutes};
 }
 
 function automationActivity(history, now) {
@@ -63,16 +61,16 @@ function automationActivity(history, now) {
 }
 
 /** Derive Display OS live activities only from current runtime/server state. */
-export function buildLiveActivities({state={},now=new Date(),activeApp='home',mediaPlaying=false,media=null,automationHistory=[]}={}) {
+export function buildLiveActivities({state={},now=new Date(),activeApp='home',mediaPlaying=false,media=null,automationHistory=[],courseSnapshot=null}={}) {
   const instant = now instanceof Date ? now : new Date(now);
   if (!Number.isFinite(instant.getTime())) return [];
   const activities = [];
   const timer = timerActivity(state.settings || {},instant);
   if (timer) activities.push(timer);
-  const course = courseActivity(state,instant);
+  const course = courseActivity(state,instant,courseSnapshot);
   if (course) activities.push(course);
   if (state.announcement && typeof state.announcement === 'object') {
-    activities.push({id:'announcement',type:'announcement',title:safeText(state.announcement.title || '班级公告'),detail:'正在此终端展示',status:'displaying',appId:'announcements',priority:60,progress:null});
+    activities.push({id:'announcement',sourceId:state.announcement.id,type:'announcement',title:safeText(state.announcement.title || '班级公告'),detail:'正在此终端展示',status:'displaying',appId:'announcements',priority:60,progress:null});
   }
   if (media && media.active) {
     const duration = Number(media.duration);
@@ -92,6 +90,7 @@ export function normalizeLiveActivityPreferences(value={}) {
   const types=source.types&&typeof source.types==='object'?source.types:{};
   return {
     enabled:source.enabled!==false,
+    visible:source.visible!==false,
     types:Object.fromEntries([...TYPES].map(type=>[type,types[type]!==false])),
     position:source.position==='top'?'top':'above-dock',
     hideFinished:source.hideFinished!==false,
@@ -101,7 +100,7 @@ export function normalizeLiveActivityPreferences(value={}) {
 
 export function filterLiveActivities(activities,preferences,now=new Date()) {
   const prefs=normalizeLiveActivityPreferences(preferences);
-  if(!prefs.enabled)return [];
+  if(!prefs.enabled||!prefs.visible)return [];
   const instant=now instanceof Date?now:new Date(now);
   return (Array.isArray(activities)?activities:[]).filter(activity=>{
     if(!TYPES.has(activity?.type)||prefs.types[activity.type]===false)return false;

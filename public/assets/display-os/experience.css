@@ -1,0 +1,274 @@
+/* Shared Display OS layout, activity, course and media coordination.
+   This layer defines system-wide geometry; app pages do not calculate
+   navigation offsets independently. */
+:root {
+  --dos-safe-top: env(safe-area-inset-top, 0px);
+  --dos-safe-right: env(safe-area-inset-right, 0px);
+  --dos-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --dos-safe-left: env(safe-area-inset-left, 0px);
+  --dos-layout-top: 0px;
+  --dos-layout-right: 0px;
+  --dos-layout-bottom: 0px;
+  --dos-layout-left: 0px;
+  --dos-live-top: 0px;
+  --dos-live-bottom: 0px;
+  --dos-notice-top: 84px;
+  --dos-status-top: 84px;
+  --dos-layout-motion: 240ms;
+}
+
+.dos-workspace:not([data-layout="side-by-side"]):not([data-layout="stacked"]) {
+  inset: var(--dos-layout-top) var(--dos-layout-right) var(--dos-layout-bottom) var(--dos-layout-left);
+  transition: inset var(--dos-layout-motion) cubic-bezier(.4,0,.2,1);
+}
+
+.dos-workspace[data-layout="side-by-side"],
+.dos-workspace[data-layout="stacked"] {
+  inset: var(--dos-layout-top) var(--dos-layout-right) var(--dos-layout-bottom) var(--dos-layout-left);
+  transition: inset var(--dos-layout-motion) cubic-bezier(.4,0,.2,1);
+}
+
+.dos-primary-surface {
+  inset: 0;
+  width: auto;
+  height: auto;
+  transition: inset var(--dos-layout-motion) cubic-bezier(.4,0,.2,1);
+}
+
+body[data-embedded="true"] .dos-workspace,
+body[data-active-app="whiteboard"] .dos-workspace {
+  inset: 0;
+  transition: none;
+}
+
+.dos-status { top: var(--dos-status-top, var(--dos-notice-top, 84px)); }
+
+.dos-live-activity-root {
+  top: auto;
+  bottom: var(--dos-live-bottom, calc(84px + env(safe-area-inset-bottom, 0px)));
+  transition: top var(--dos-layout-motion) cubic-bezier(.4,0,.2,1), bottom var(--dos-layout-motion) cubic-bezier(.4,0,.2,1);
+}
+
+.dos-live-activity-root[data-position="top"] {
+  top: var(--dos-live-top, calc(78px + env(safe-area-inset-top, 0px)));
+  bottom: auto;
+}
+
+/* One shared surface morphs between the compact activity capsule and its
+   detail view. The detail area never creates a second floating panel. */
+.dos-live-activity-surface {
+  display: grid;
+  width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  background: var(--surface);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.25);
+  backdrop-filter: blur(var(--glass-blur)) saturate(1.25);
+  box-shadow: var(--shadow);
+  transition: border-radius 220ms cubic-bezier(.22,1,.36,1), background-color 180ms ease;
+}
+
+@supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  .dos-live-activity-surface { background: var(--surface-solid); }
+}
+
+.dos-live-activity-surface[data-expanded="true"] { border-radius: 22px; }
+.dos-live-activity-pill {
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  box-shadow: none;
+  text-align: left;
+}
+.dos-live-activity-surface[data-expanded="true"] .dos-live-activity-pill { border-radius: 0; }
+.dos-live-primary-copy { display: grid; flex: 1 1 auto; min-width: 0; gap: 2px; }
+.dos-live-primary-copy strong,
+.dos-live-primary-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dos-live-primary-copy strong { font-size: 13px; font-weight: 600; }
+.dos-live-primary-copy small { color: var(--muted); font-size: 11px; }
+.dos-live-activity-details {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transform: translateY(-4px);
+  transition: grid-template-rows 240ms cubic-bezier(.22,1,.36,1), opacity 160ms ease, transform 220ms cubic-bezier(.22,1,.36,1);
+}
+.dos-live-activity-surface[data-expanded="true"] .dos-live-activity-details {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transform: translateY(0);
+}
+.dos-live-activity-details-inner { min-height: 0; overflow: hidden; padding: 0 12px; }
+.dos-live-activity-surface[data-expanded="true"] .dos-live-activity-details-inner { padding-bottom: 12px; }
+.dos-live-activity-details-head { display: flex; align-items: center; justify-content: space-between; min-height: 42px; border-top: 1px solid var(--line); }
+.dos-live-activity-details-head strong { font-size: 13px; }
+.dos-live-activity-details-head button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-width: 44px; min-height: 40px; padding: 0 9px; border: 0; border-radius: 999px;
+  background: transparent; color: var(--muted); cursor: pointer; font-size: 12px;
+}
+.dos-live-activity-details-head button img { width: 16px; height: 16px; }
+.dos-live-activity-list { max-height: min(46dvh, 360px); overflow: auto; }
+.dos-live-activity-item { grid-template-columns: 10px minmax(0,1fr) auto; }
+.dos-live-activity-select { display: grid; gap: 3px; min-width: 0; padding: 3px 0; border: 0; background: transparent; color: var(--text); text-align: left; cursor: pointer; }
+.dos-live-activity-select strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.dos-live-activity-select small { color: var(--muted); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
+.dos-live-activity-item[data-selected="true"] { background: color-mix(in srgb, var(--accent) 7%, var(--surface-solid)); }
+.dos-live-item-actions { display: flex; align-items: center; gap: 3px; }
+.dos-live-item-actions button { display: grid; place-items: center; min-width: 40px; min-height: 40px; border: 0; border-radius: 50%; background: transparent; color: var(--muted); cursor: pointer; }
+.dos-live-item-actions img { width: 17px; height: 17px; }
+.dos-live-item-actions button[data-action="live-retry-scene"] { min-width: 48px; padding: 0 9px; border-radius: 999px; }
+.dos-live-preferences { max-height: min(28dvh, 220px); overflow: auto; }
+
+/* The selected Dock item owns the only active marker. Other running windows
+   remain discoverable through the window manager, not through duplicate dots. */
+.dos-dock { position: absolute; }
+.dos-dock-button[data-running="true"]::after { display: none; }
+.dos-dock-active-indicator { position: absolute; z-index: 4; top: 0; left: 0; width: 19px; height: 3px; border-radius: 999px; background: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb,var(--accent) 16%,transparent); pointer-events: none; transition: transform 240ms cubic-bezier(.22,1,.36,1), opacity 160ms ease; }
+.dos-dock-active-indicator[hidden] { display: none; }
+
+.dos-course-notice-root {
+  position: fixed;
+  z-index: 55;
+  top: var(--dos-notice-top, 84px);
+  left: 50%;
+  display: grid;
+  justify-items: center;
+  width: min(760px, calc(100vw - 32px));
+  transform: translateX(-50%);
+  pointer-events: none;
+  transition: top var(--dos-layout-motion) cubic-bezier(.4,0,.2,1);
+}
+.dos-course-notice { display: flex; align-items: center; gap: 12px; max-width: 100%; padding: 13px 18px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); -webkit-backdrop-filter: blur(var(--glass-blur)); backdrop-filter: blur(var(--glass-blur)); box-shadow: var(--shadow); color: var(--text); animation: dos-course-notice-in 360ms cubic-bezier(.22,1,.36,1) both; }
+.dos-course-notice strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: clamp(14px, 1.3vw, 20px); }
+.dos-course-notice>span:last-child { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dos-course-notice[data-kind="ending-soon"] { border-color: color-mix(in srgb, #ff9f0a 35%, var(--line)); }
+.dos-course-notice-root[data-visible="false"] { opacity: 0; transition: opacity 240ms ease, top var(--dos-layout-motion) cubic-bezier(.4,0,.2,1); }
+@keyframes dos-course-notice-in { from { opacity: 0; transform: translateY(-6px) scale(.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
+
+.dos-app-view.dos-courses-app { width: 100%; }
+.dos-courses-app > .dos-course-view-switch { align-self: center; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.dos-courses-app > .dos-course-view-switch::-webkit-scrollbar { display: none; }
+.dos-course-content { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 0 12px; overscroll-behavior: contain; }
+.dos-course-dashboard {
+  display: grid;
+  grid-template-columns: minmax(0,1.5fr) minmax(220px,.7fr);
+  gap: clamp(16px,2.5vw,32px);
+  min-height: clamp(260px, 38vh, 430px);
+  padding: clamp(20px,3.2vw,42px);
+  border: 1px solid var(--line);
+  border-radius: clamp(18px,2vw,28px);
+  background: var(--surface-solid);
+}
+.dos-course-dashboard-main { display: flex; min-width: 0; flex-direction: column; justify-content: center; }
+.dos-course-status { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; color: var(--muted); font-size: clamp(13px,1vw,16px); }
+.dos-course-status>span { display: inline-flex; align-items: center; min-height: 30px; padding: 0 12px; border-radius: 999px; background: color-mix(in srgb,var(--accent) 10%,var(--surface-solid)); color: var(--accent); font-weight: 600; }
+.dos-course-status time { font-variant-numeric: tabular-nums; }
+.dos-course-current-label { margin: 22px 0 5px; color: var(--muted); font-size: clamp(13px,1vw,16px); }
+.dos-course-dashboard h1 { margin: 0; font-size: clamp(30px,5.3vw,68px); font-weight: 600; line-height: 1.12; letter-spacing: -.04em; overflow-wrap: anywhere; }
+.dos-course-current-time { margin-top: 9px; color: var(--muted); font-size: clamp(14px,1.2vw,19px); font-variant-numeric: tabular-nums; }
+.dos-course-countdown { display: flex; align-items: baseline; flex-wrap: wrap; gap: 10px; margin-top: clamp(14px,2.5vh,26px); }
+.dos-course-countdown time { font-size: clamp(34px,6vw,82px); font-weight: 500; line-height: 1; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
+.dos-course-countdown span { color: var(--muted); font-size: clamp(12px,1vw,15px); }
+.dos-course-progress { height: 5px; margin-top: 15px; overflow: hidden; border-radius: 999px; background: var(--surface-secondary); }
+.dos-course-progress i { display: block; width: var(--course-progress,0%); height: 100%; border-radius: inherit; background: var(--accent); transition: width 700ms linear; }
+.dos-course-metrics { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; margin-top: 18px; }
+.dos-course-metrics>div { display: grid; gap: 3px; min-width: 0; }
+.dos-course-metrics strong { font-size: clamp(15px,1.5vw,22px); font-variant-numeric: tabular-nums; }
+.dos-course-metrics small { color: var(--muted); font-size: 11px; }
+.dos-course-dashboard-aside { display: grid; align-content: center; gap: 12px; }
+.dos-course-next-card { display: grid; gap: 7px; min-height: 92px; padding: 16px; border-radius: 17px; background: color-mix(in srgb,var(--surface-secondary) 60%,var(--surface-solid)); }
+.dos-course-next-card small,.dos-course-next-card>span { color: var(--muted); font-size: 12px; }
+.dos-course-next-card strong { font-size: clamp(16px,1.7vw,23px); line-height: 1.25; overflow-wrap: anywhere; }
+.dos-course-focus-note { padding: 12px 4px; color: var(--muted); font-size: 13px; }
+.dos-course-list { margin-top: 14px; }
+.dos-course-row { grid-template-columns: 48px minmax(0,1fr) minmax(112px,auto); min-height: 70px; padding: 13px clamp(14px,2vw,22px); }
+.dos-course-row[data-state="past"] { opacity: .58; }
+.dos-course-row[data-state="current"] { background: color-mix(in srgb,var(--accent) 9%,var(--surface-solid)); }
+.dos-course-row[data-state="upcoming"] .dos-course-index { color: var(--accent); }
+.dos-course-row--timeline { position: relative; }
+.dos-course-row--timeline::before { content: ""; position: absolute; left: 31px; top: 0; bottom: 0; width: 2px; background: var(--line); }
+.dos-course-row--timeline[data-state="current"]::before { background: var(--accent); }
+.dos-course-break { display: grid; grid-template-columns: 48px minmax(0,1fr) auto; align-items: center; gap: 18px; min-height: 42px; padding: 0 clamp(14px,2vw,22px); color: var(--muted); font-size: 12px; }
+.dos-course-break strong { font-weight: 500; }
+.dos-course-break time { font-variant-numeric: tabular-nums; }
+.dos-course-day-heading { display: flex; justify-content: space-between; gap: 12px; margin: 4px 0 12px; font-size: 15px; font-weight: 600; }
+.dos-course-day-heading small { color: var(--muted); font-weight: 400; }
+.dos-course-week-empty { display: grid; min-height: 110px; place-items: center; padding: 24px; color: var(--muted); text-align: center; }
+
+.dos-clock-settings-grid { display: grid; grid-template-columns: minmax(0,1.1fr) minmax(320px,.9fr); gap: 16px; min-width: 0; }
+.dos-clock-settings-page .dos-app-heading { align-items: center; }
+.dos-clock-settings-back { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 13px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--text); cursor: pointer; }
+.dos-clock-settings-back img { width: 18px; height: 18px; }
+.dos-clock-settings-grid .dos-clock-preview { min-height: 360px; height: min(62vh,640px); }
+.dos-clock-settings-grid .dos-clock-editor { min-height: 0; }
+.dos-clock-settings-grid .dos-clock-editor-panel { min-height: 0; max-height: min(58vh,620px); }
+
+.dos-course-alert-row { display: grid; grid-template-columns: minmax(140px,1fr) minmax(110px,1.2fr) auto; align-items: center; gap: 12px; min-height: 58px; padding: 8px 13px; background: var(--surface-solid); }
+.dos-course-alert-row>span { display: grid; gap: 3px; }
+.dos-course-alert-row strong { font-size: 13px; }
+.dos-course-alert-row small { color: var(--muted); font-size: 11px; }
+.dos-course-alert-row input { width: 100%; min-width: 0; accent-color: var(--accent); }
+.dos-course-alert-row output { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dos-course-sound-row { min-height: 56px; padding: 0 13px; }
+
+.dos-media-player > img,
+.dos-media-player > video,
+.dos-media-player > iframe { width: calc(100% - 120px); height: calc(100% - 62px); }
+.dos-media-edge-controls { position: absolute; z-index: 5; inset: 0 0 54px; display: flex; align-items: center; justify-content: space-between; padding: 0 clamp(8px,2vw,28px); pointer-events: none; }
+.dos-media-edge-controls button { display: grid; place-items: center; width: clamp(44px,4vw,58px); height: clamp(44px,4vw,58px); border: 1px solid var(--line); border-radius: 50%; background: var(--surface); -webkit-backdrop-filter: blur(var(--glass-blur)); backdrop-filter: blur(var(--glass-blur)); color: var(--text); box-shadow: var(--shadow); cursor: pointer; pointer-events: auto; }
+.dos-media-edge-controls button img { width: 22px; height: 22px; }
+.dos-media-edge-controls button:disabled { opacity: .38; cursor: default; }
+.dos-media-footer { position: absolute; z-index: 5; bottom: 5px; left: 50%; display: flex; align-items: center; justify-content: center; min-width: 62px; min-height: 38px; padding: 0 14px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); -webkit-backdrop-filter: blur(var(--glass-blur)); backdrop-filter: blur(var(--glass-blur)); box-shadow: var(--shadow); transform: translateX(-50%); color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+.dos-live-activity-root[hidden],
+#dos-topbar-activity[hidden] { display: none !important; }
+
+@media (max-width: 800px) {
+  .dos-course-dashboard { grid-template-columns: minmax(0,1fr); gap: 14px; padding: 18px; }
+  .dos-course-dashboard-aside { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .dos-course-dashboard h1 { font-size: clamp(28px,7vw,48px); }
+  .dos-course-countdown time { font-size: clamp(34px,10vw,60px); }
+  .dos-clock-settings-grid { grid-template-columns: minmax(0,1fr); }
+  .dos-clock-settings-grid .dos-clock-preview { height: min(44vh,390px); min-height: 240px; }
+  .dos-clock-settings-grid .dos-clock-editor-panel { max-height: 48dvh; }
+  .dos-course-alert-row { grid-template-columns: minmax(0,1fr) auto; }
+  .dos-course-alert-row input { grid-column: 1; grid-row: 2; }
+  .dos-course-alert-row output { grid-column: 2; grid-row: 1 / span 2; }
+}
+@media (max-width: 520px) {
+  .dos-live-activity-root { width: calc(100vw - 24px); }
+  .dos-live-activity-pill { min-height: 46px; gap: 7px; padding-inline: 10px; }
+  .dos-live-progress--pill { width: 36px; flex-basis: 36px; }
+  .dos-live-activity-list { max-height: 38dvh; }
+  .dos-course-view-switch { align-self: stretch !important; justify-content: flex-start; }
+  .dos-course-view-switch button { flex: 1 0 auto; min-width: 66px; padding-inline: 10px; }
+  .dos-course-dashboard { min-height: 0; padding: 15px; }
+  .dos-course-current-label { margin-top: 14px; }
+  .dos-course-metrics { gap: 8px; }
+  .dos-course-metrics strong { font-size: 14px; }
+  .dos-course-dashboard-aside { gap: 8px; }
+  .dos-course-next-card { min-height: 78px; padding: 12px; }
+  .dos-course-row { grid-template-columns: 34px minmax(0,1fr); gap: 9px; }
+  .dos-course-row time { grid-column: 2; grid-row: 2; font-size: 12px; }
+  .dos-course-row--timeline::before { left: 25px; }
+  .dos-course-break { grid-template-columns: 34px minmax(0,1fr) auto; gap: 9px; }
+  .dos-media-player > img,
+  .dos-media-player > video,
+  .dos-media-player > iframe { width: calc(100% - 70px); height: calc(100% - 58px); }
+  .dos-media-edge-controls { bottom: 48px; padding-inline: 4px; }
+  .dos-media-edge-controls button { width: 44px; height: 44px; }
+  .dos-media-footer { bottom: 4px; min-height: 36px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { --dos-layout-motion: 1ms; }
+  .dos-live-activity-details,
+  .dos-live-activity-surface,
+  .dos-course-progress i,
+  .dos-course-notice,
+  .dos-dock-active-indicator { transition-duration: 1ms !important; }
+}
