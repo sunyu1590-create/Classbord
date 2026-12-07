@@ -128,7 +128,7 @@ const lucideIcons = [
   'blend', 'waves', 'boxes', 'globe', 'wind', 'list-checks', 'megaphone', 'circle-stop', 'maximize', 'minimize', 'grid-2x2', 'repeat-2', 'layers-3', 'send'
   , 'square-pen', 'images', 'layout-grid', 'calendar-plus', 'panels-top-left', 'book-open', 'moon', 'cloud-sun', 'qr-code', 'image-plus', 'file', 'file-plus', 'highlighter', 'arrow-up', 'arrow-down', 'check', 'x', 'circle-help', 'info', 'history', 'tags', 'list-filter', 'life-buoy', 'shield-check', 'message-square', 'school', 'log-out', 'command', 'search-x', 'calendar-range', 'user-round-plus', 'users-round', 'archive', 'archive-restore', 'user-round-check', 'shuffle', 'focus', 'scan-search',
   'minus', 'eraser', 'paint-bucket', 'maximize-2', 'pipette', 'hand', 'grip-vertical', 'pointer', 'move', 'square', 'type', 'ruler', 'triangle', 'axis-3d', 'circle', 'undo-2', 'redo-2', 'pen-tool', 'pen', 'paintbrush', 'link-2', 'triangle-alert', 'octagon-alert', 'bookmark-plus', 'arrow-up-right', 'eye-off', 'lock', 'bring-to-front', 'send-to-back', 'upload-cloud', 'zoom-in', 'zoom-out', 'folder-plus', 'list-plus', 'circle-play',
-  'star', 'star-off', 'pin', 'pin-off', 'notebook-pen'
+  'star', 'star-off', 'pin', 'pin-off', 'notebook-pen', 'hexagon', 'film', 'chevrons-up-down'
 ];
 const lucideDir = path.join(root, 'node_modules', 'lucide-static', 'icons');
 for (const icon of lucideIcons) {

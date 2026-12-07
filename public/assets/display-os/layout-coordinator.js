@@ -1,5 +1,11 @@
-const clamp = (value, minimum = 0, maximum = 2000) => Math.max(minimum, Math.min(maximum, Number(value) || 0));
+const clamp = (value, minimum = 0, maximum = 4000) => Math.max(minimum, Math.min(maximum, Number(value) || 0));
 
+/**
+ * Computes overlay safe-area geometry for Display OS without shrinking the
+ * primary workspace viewport. Dock and Topbar float above the workspace;
+ * scrollable pages consume `--dos-topbar-safe` and `--dos-scroll-safe-bottom`
+ * locally while full-bleed surfaces extend edge-to-edge.
+ */
 export function computeDisplayLayout({
   width = 0, height = 0, safeTop = 0, safeRight = 0, safeBottom = 0, safeLeft = 0,
   topbar = null, dock = null, activity = null, topbarHidden = false, dockHidden = false,
@@ -7,36 +13,58 @@ export function computeDisplayLayout({
   gap = 12
 } = {}) {
   const viewWidth = clamp(width), viewHeight = clamp(height);
-  if (embedded || whiteboard) return { top: 0, right: 0, bottom: 0, left: 0, activityTop: 0, activityBottom: 0, noticeTop: 12 };
-  const topbarBottom = !topbarHidden && topbar ? clamp(topbar.bottom + gap) : safeTop;
+  if (embedded || whiteboard) {
+    return {
+      top: 0, right: 0, bottom: 0, left: 0,
+      topbarSafeTop: 0, dockSafeBottom: 0, dockSafeLeft: 0,
+      floatingTop: 12, floatingBottom: 16, scrollSafeBottom: 16,
+      activityTop: 0, activityBottom: 0, noticeTop: 12
+    };
+  }
+  const topbarBottom = !topbarHidden && topbar ? clamp(topbar.bottom + gap, safeTop, viewHeight) : safeTop;
   const visibleDock = !dockHidden && dock ? dock : null;
-  const verticalDock = visibleDock && dockPosition === 'bottom' ? clamp(viewHeight - visibleDock.top + gap) : 0;
-  const horizontalDock = visibleDock && dockPosition === 'left' ? clamp(visibleDock.right + gap) : 0;
+  const dockSafeBottom = visibleDock && dockPosition === 'bottom'
+    ? clamp(viewHeight - visibleDock.top + gap, safeBottom, viewHeight)
+    : safeBottom;
+  const dockSafeLeft = visibleDock && dockPosition === 'left'
+    ? clamp(visibleDock.right + gap, safeLeft, viewWidth)
+    : safeLeft;
+
   const visibleActivity = !activityHidden && activity ? activity : null;
-  const activityHeight = visibleActivity ? clamp(visibleActivity.height) : 0;
+  const activityHeight = visibleActivity ? clamp(visibleActivity.height, 0, viewHeight) : 0;
   const activityAtTop = Boolean(visibleActivity && activityPosition === 'top');
+
   const activityBottom = visibleActivity && !activityAtTop
-    ? (dockPosition === 'bottom' ? verticalDock : safeBottom)
+    ? (dockPosition === 'bottom' ? dockSafeBottom : safeBottom)
     : safeBottom;
   const activityTop = visibleActivity && activityAtTop ? topbarBottom : 0;
-  const top = activityAtTop ? clamp(topbarBottom + activityHeight + gap) : topbarBottom;
-  const bottom = visibleActivity && !activityAtTop
-    ? clamp((dockPosition === 'bottom' ? verticalDock : safeBottom) + activityHeight + gap)
-    : verticalDock || safeBottom;
-  const left = horizontalDock || safeLeft;
-  const noticeTop = clamp(Math.max(topbarBottom, activityAtTop ? topbarBottom + activityHeight + gap : topbarBottom) + gap, 0, viewHeight);
+
+  const floatingTop = activityAtTop ? clamp(topbarBottom + activityHeight + gap, safeTop, viewHeight) : topbarBottom;
+  const floatingBottom = visibleActivity && !activityAtTop
+    ? clamp(activityBottom + activityHeight + gap, safeBottom, viewHeight)
+    : Math.max(dockSafeBottom, safeBottom);
+  const scrollSafeBottom = Math.max(floatingBottom, dockSafeBottom, safeBottom);
+  const noticeTop = clamp(Math.max(topbarBottom, floatingTop) + gap, 0, viewHeight);
+
   return {
-    top: Math.min(top, viewHeight),
-    right: Math.min(safeRight, viewWidth),
-    bottom: Math.min(bottom, viewHeight),
-    left: Math.min(left, viewWidth),
+    // Primary workspace always spans the full viewport (no Dock/Topbar deduction).
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    topbarSafeTop: Math.min(topbarBottom, viewHeight),
+    dockSafeBottom: Math.min(dockSafeBottom, viewHeight),
+    dockSafeLeft: Math.min(dockSafeLeft, viewWidth),
+    floatingTop: Math.min(floatingTop, viewHeight),
+    floatingBottom: Math.min(floatingBottom, viewHeight),
+    scrollSafeBottom: Math.min(scrollSafeBottom, viewHeight),
     activityTop,
     activityBottom,
     noticeTop
   };
 }
 
-/** Measures shared Display OS chrome and expresses the usable workspace as CSS variables. */
+/** Measures shared Display OS chrome and expresses overlay safe zones as CSS variables. */
 export class DisplayLayoutCoordinator {
   constructor({ root, workspace, topbar, dock, activity, notices, status, getContext = () => ({}) } = {}) {
     this.root = root;
@@ -48,6 +76,8 @@ export class DisplayLayoutCoordinator {
     this.status = status;
     this.getContext = getContext;
     this.frame = 0;
+    this.lastState = null;
+    this.listeners = new Set();
     this.observer = typeof ResizeObserver === 'function' ? new ResizeObserver(() => this.schedule()) : null;
     for (const node of [root, topbar, dock, activity, notices, status]) if (node) this.observer?.observe(node);
     this.schedule = this.schedule.bind(this);
@@ -57,6 +87,17 @@ export class DisplayLayoutCoordinator {
     window.visualViewport?.addEventListener('resize', this.schedule, { passive: true });
     window.visualViewport?.addEventListener('scroll', this.schedule, { passive: true });
     this.schedule();
+  }
+
+  subscribe(listener) {
+    if (typeof listener !== 'function') return () => {};
+    this.listeners.add(listener);
+    if (this.lastState) listener(this.lastState);
+    return () => this.listeners.delete(listener);
+  }
+
+  getState() {
+    return this.lastState;
   }
 
   schedule() {
@@ -70,7 +111,9 @@ export class DisplayLayoutCoordinator {
   measure() {
     if (!this.root || !this.workspace) return null;
     const viewport = window.visualViewport;
-    const visible = node => Boolean(node && !node.hidden && getComputedStyle(node).display !== 'none');
+    const viewWidth = viewport?.width || window.innerWidth;
+    const viewHeight = viewport?.height || window.innerHeight;
+    const visible = node => Boolean(node && !node.hidden && node.dataset.hidden !== 'true' && getComputedStyle(node).display !== 'none');
     const rect = node => {
       if (!visible(node)) return null;
       const box = node.getBoundingClientRect();
@@ -80,18 +123,21 @@ export class DisplayLayoutCoordinator {
     const context = this.getContext() || {};
     const safe = getComputedStyle(this.root);
     const number = name => parseFloat(safe.getPropertyValue(name)) || 0;
+    const topbarRect = rect(this.topbar);
+    const dockRect = rect(this.dock);
+    const activityRect = rect(this.activity);
     const offsets = computeDisplayLayout({
-      width: viewport?.width || window.innerWidth,
-      height: viewport?.height || window.innerHeight,
+      width: viewWidth,
+      height: viewHeight,
       safeTop: number('--dos-safe-top'),
       safeRight: number('--dos-safe-right'),
       safeBottom: number('--dos-safe-bottom'),
       safeLeft: number('--dos-safe-left'),
-      topbar: rect(this.topbar),
-      dock: rect(this.dock),
-      activity: rect(this.activity),
-      topbarHidden: !visible(this.topbar) || this.topbar.dataset.hidden === 'true',
-      dockHidden: !visible(this.dock) || this.dock.dataset.hidden === 'true',
+      topbar: topbarRect,
+      dock: dockRect,
+      activity: activityRect,
+      topbarHidden: !visible(this.topbar),
+      dockHidden: !visible(this.dock),
       activityHidden: !visible(this.activity),
       dockPosition: context.dockPosition,
       activityPosition: context.activityPosition,
@@ -102,25 +148,41 @@ export class DisplayLayoutCoordinator {
       const next = `${Math.round(value * 10) / 10}px`;
       if (this.root.style.getPropertyValue(name) !== next) this.root.style.setProperty(name, next);
     };
-    write('--dos-layout-top', offsets.top);
-    write('--dos-layout-right', offsets.right);
-    write('--dos-layout-bottom', offsets.bottom);
-    write('--dos-layout-left', offsets.left);
+    write('--dos-layout-top', 0);
+    write('--dos-layout-right', 0);
+    write('--dos-layout-bottom', 0);
+    write('--dos-layout-left', 0);
+    write('--dos-topbar-safe', offsets.topbarSafeTop);
+    write('--dos-dock-safe-bottom', offsets.dockSafeBottom);
+    write('--dos-dock-safe-left', offsets.dockSafeLeft);
+    write('--dos-floating-top', offsets.floatingTop);
+    write('--dos-floating-bottom', offsets.floatingBottom);
+    write('--dos-scroll-safe-bottom', offsets.scrollSafeBottom);
     write('--dos-live-top', offsets.activityTop);
     write('--dos-live-bottom', offsets.activityBottom);
     write('--dos-notice-top', offsets.noticeTop);
     const noticeRect = rect(this.notices);
-    const statusTop = noticeRect ? clamp(noticeRect.bottom + 10, 0, (viewport?.height || window.innerHeight)) : offsets.noticeTop;
+    const statusTop = noticeRect ? clamp(noticeRect.bottom + 10, 0, viewHeight) : offsets.noticeTop;
     write('--dos-status-top', statusTop);
-    this.root.dataset.chromeLayout = `${Math.round(offsets.top)}:${Math.round(offsets.right)}:${Math.round(offsets.bottom)}:${Math.round(offsets.left)}`;
+    this.root.dataset.chromeLayout = `0:0:0:0|${Math.round(offsets.topbarSafeTop)}:${Math.round(offsets.floatingBottom)}:${Math.round(offsets.dockSafeLeft)}`;
     this.notices?.style.setProperty('--dos-notice-top', `${offsets.noticeTop}px`);
     this.status?.style.setProperty('--dos-status-top', `${statusTop}px`);
+    this.lastState = {
+      viewportWidth: viewWidth,
+      viewportHeight: viewHeight,
+      topbar: topbarRect,
+      dock: dockRect,
+      activity: activityRect,
+      ...offsets
+    };
+    for (const listener of this.listeners) listener(this.lastState);
     return offsets;
   }
 
   destroy() {
     this.observer?.disconnect();
     cancelAnimationFrame(this.frame);
+    this.listeners.clear();
     window.removeEventListener('resize', this.schedule);
     window.removeEventListener('orientationchange', this.schedule);
     document.removeEventListener('fullscreenchange', this.schedule);

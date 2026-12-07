@@ -14,6 +14,10 @@ const DISPLAY_OS_DEFAULT_CONFIG = Object.freeze({
   desktop_grid_columns: 6, desktop_icon_size: 64, desktop_tile_gap: 16, desktop_labels_visible: true,
   desktop_wallpaper_id: '', desktop_wallpaper_cycle_ids: [], desktop_wallpaper_cycle_seconds: 600,
   show_clock: true, show_class: true, startup_app: 'home', reading_layout: 'editorial', title_size: 64, body_size: 38,
+  course_default_view: 'today',
+  overview: { preset: 'adaptive', hide_empty: false, show_seconds: false, show_date: true, show_weekday: true },
+  knowledge: { default_mode: 'standard', font_scale: 'standard', show_date: true, carousel_enabled: false, carousel_interval_seconds: 20 },
+  media: { default_view: 'single', default_fit: 'contain', capsule_auto_hide: false, slideshow_enabled: false, slideshow_interval_seconds: 12 },
   desktop_app_ids: ['knowledge','information','courses','clock','whiteboard','media','timer','announcements'],
   dock_app_ids: ['knowledge','information','courses','clock','whiteboard','media','timer','announcements']
 });
@@ -1043,7 +1047,7 @@ function validateDisplayOSConfig(input, current = DISPLAY_OS_DEFAULT_CONFIG) {
   const next = { ...DISPLAY_OS_DEFAULT_CONFIG, ...current };
   const enums = {
     theme: ['light','dark'], topbar_style: ['minimal','pill','separated'], dock_position: ['bottom','left'], dock_alignment: ['start','center','end'],
-    startup_app: [...DISPLAY_OS_APPS], reading_layout: ['full','dual','editorial']
+    startup_app: [...DISPLAY_OS_APPS], reading_layout: ['full','dual','editorial'], course_default_view: ['today','timeline','focus','week','next']
   };
   for (const [key, choices] of Object.entries(enums)) {
     if (input[key] === undefined) continue;
@@ -1088,6 +1092,46 @@ function validateDisplayOSConfig(input, current = DISPLAY_OS_DEFAULT_CONFIG) {
     const value = Number(input[key]);
     if (!Number.isInteger(value) || value < min || value > max) error(400, `Display OS 配置 ${key} 超出范围。`);
     next[key] = value;
+  }
+  if (input.overview !== undefined) {
+    if (!input.overview || typeof input.overview !== 'object' || Array.isArray(input.overview)) error(400, 'Display OS 总览配置格式无效。');
+    const curOv = current.overview || DISPLAY_OS_DEFAULT_CONFIG.overview;
+    const preset = ['adaptive', 'structured', 'clock-focused'].includes(input.overview.preset) ? input.overview.preset : curOv.preset;
+    next.overview = {
+      preset,
+      hide_empty: input.overview.hide_empty !== undefined ? Boolean(input.overview.hide_empty) : Boolean(curOv.hide_empty),
+      show_seconds: input.overview.show_seconds !== undefined ? Boolean(input.overview.show_seconds) : Boolean(curOv.show_seconds),
+      show_date: input.overview.show_date !== undefined ? Boolean(input.overview.show_date) : curOv.show_date !== false,
+      show_weekday: input.overview.show_weekday !== undefined ? Boolean(input.overview.show_weekday) : curOv.show_weekday !== false
+    };
+  }
+  if (input.knowledge !== undefined) {
+    if (!input.knowledge || typeof input.knowledge !== 'object' || Array.isArray(input.knowledge)) error(400, 'Display OS 知识配置格式无效。');
+    const curKn = current.knowledge || DISPLAY_OS_DEFAULT_CONFIG.knowledge;
+    const default_mode = ['standard', 'board', 'immersive'].includes(input.knowledge.default_mode) ? input.knowledge.default_mode : curKn.default_mode;
+    const font_scale = ['compact', 'standard', 'large'].includes(input.knowledge.font_scale) ? input.knowledge.font_scale : curKn.font_scale;
+    const interval = Number(input.knowledge.carousel_interval_seconds ?? curKn.carousel_interval_seconds);
+    next.knowledge = {
+      default_mode,
+      font_scale,
+      show_date: input.knowledge.show_date !== undefined ? Boolean(input.knowledge.show_date) : curKn.show_date !== false,
+      carousel_enabled: input.knowledge.carousel_enabled !== undefined ? Boolean(input.knowledge.carousel_enabled) : Boolean(curKn.carousel_enabled),
+      carousel_interval_seconds: Number.isFinite(interval) ? Math.max(5, Math.min(180, Math.round(interval))) : 20
+    };
+  }
+  if (input.media !== undefined) {
+    if (!input.media || typeof input.media !== 'object' || Array.isArray(input.media)) error(400, 'Display OS 媒体配置格式无效。');
+    const curMd = current.media || DISPLAY_OS_DEFAULT_CONFIG.media;
+    const default_view = ['single', 'grid', 'honeycomb', 'filmstrip'].includes(input.media.default_view) ? input.media.default_view : curMd.default_view;
+    const default_fit = ['contain', 'cover'].includes(input.media.default_fit) ? input.media.default_fit : curMd.default_fit;
+    const interval = Number(input.media.slideshow_interval_seconds ?? curMd.slideshow_interval_seconds);
+    next.media = {
+      default_view,
+      default_fit,
+      capsule_auto_hide: input.media.capsule_auto_hide !== undefined ? Boolean(input.media.capsule_auto_hide) : Boolean(curMd.capsule_auto_hide),
+      slideshow_enabled: input.media.slideshow_enabled !== undefined ? Boolean(input.media.slideshow_enabled) : Boolean(curMd.slideshow_enabled),
+      slideshow_interval_seconds: Number.isFinite(interval) ? Math.max(3, Math.min(120, Math.round(interval))) : 12
+    };
   }
   next.schema_version = 2;
   return next;
