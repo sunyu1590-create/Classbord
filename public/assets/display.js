@@ -2601,11 +2601,16 @@
     pollBusy = true;
     try {
       const remote = await getJSON(`/api/display/state?whiteboard_revision=${encodeURIComponent(remoteWhiteboardRevision)}`);
-      displayStateLoadFailed=false;hasLoadedDisplayState=true;
+      displayStateLoadFailed=false;const _wasFirstLoad=!hasLoadedDisplayState;hasLoadedDisplayState=true;if(_wasFirstLoad&&new URLSearchParams(location.search).get('shell')==='1'&&window.parent&&window.parent!==window){window.parent.postMessage({type:'classnote:system-ready',system:'classic'},location.origin);}
       if (terminalKind !== 'preview') {
         const desiredSystem = remote.display_system?.desired_system === 'display-os' ? 'display-os' : 'classic';
         displaySystemRevision = Math.max(0, Number(remote.display_system?.system_revision) || 0);
         if (desiredSystem !== 'classic' && !forceClassicRecovery) {
+          const inShell = new URLSearchParams(location.search).get('shell') === '1' && window.parent && window.parent !== window;
+          if (inShell) {
+            window.parent.postMessage({ type: 'classnote:switch-system', target: 'display-os' }, location.origin);
+            return;
+          }
           const transition=window.ClassNoteSystemTransition;
           if(transition){ void transition.leave('spatial-focus','/display-os.html'); }
           else location.replace('/display-os.html');
@@ -2877,6 +2882,11 @@
     controlsIdleTimer = window.setTimeout(() => {if(document.body.classList.contains('controls-awake')){document.body.classList.remove('controls-awake');sendHeartbeat();}}, Math.max(1000,Math.min(30000,(Number(settings.toolbar_auto_hide_seconds)||4)*1000)));
   }
   async function toggleFullscreen() {
+    const inShell = new URLSearchParams(location.search).get('shell') === '1' && window.parent && window.parent !== window;
+    if (inShell) {
+      window.parent.postMessage({ type: 'classnote:toggle-fullscreen' }, location.origin);
+      return;
+    }
     try {
       if (!fullscreenElement()) {
         const request=document.documentElement.requestFullscreen||document.documentElement.webkitRequestFullscreen;

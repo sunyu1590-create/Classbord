@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="classnote-version" content="__CLASSNOTE_VERSION__">
+  <meta name="classnote-build" content="__CLASSNOTE_BUILD__">
+  <meta name="classnote-build-id" content="__CLASSNOTE_BUILD_ID__">
+  <title>ClassNote · 持久全屏双系统容器</title>
+  <link rel="icon" href="/favicon.svg?v=__CLASSNOTE_BUILD__" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/system-transition.css?v=__CLASSNOTE_BUILD__">
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #101012;
+    }
+    #cn-fullscreen-root {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #101012;
+    }
+    #cn-shell-stage {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+    .cn-shell-frame {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      border: 0;
+      display: block;
+      background: transparent;
+      transition: transform 600ms cubic-bezier(.22, 1, .36, 1), filter 600ms cubic-bezier(.22, 1, .36, 1), opacity 600ms cubic-bezier(.22, 1, .36, 1);
+    }
+    .cn-shell-frame[data-phase="exiting"] {
+      transform: scale(.98);
+      filter: blur(12px);
+      opacity: .72;
+    }
+    .cn-shell-frame[data-phase="entering"] {
+      transform: scale(1.01);
+      filter: blur(8px);
+      opacity: 0;
+    }
+    .cn-shell-frame[data-phase="active"] {
+      transform: scale(1);
+      filter: blur(0);
+      opacity: 1;
+    }
+    #cn-shell-cover {
+      position: absolute;
+      inset: 0;
+      z-index: 9999;
+      pointer-events: none;
+      opacity: 0;
+      background: rgba(18, 18, 20, .32);
+      backdrop-filter: blur(20px) saturate(1.08);
+      -webkit-backdrop-filter: blur(20px) saturate(1.08);
+      transition: opacity 600ms cubic-bezier(.22, 1, .36, 1);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    #cn-shell-cover[data-visible="true"] {
+      opacity: 1;
+      pointer-events: auto;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .cn-shell-frame, #cn-shell-cover {
+        transition-duration: 180ms;
+      }
+      .cn-shell-frame[data-phase="exiting"],
+      .cn-shell-frame[data-phase="entering"] {
+        transform: none;
+        filter: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="cn-fullscreen-root" data-active-system="">
+    <div id="cn-shell-stage"></div>
+    <div id="cn-shell-cover" data-visible="false" aria-hidden="true"></div>
+  </div>
+  <script type="module" src="/assets/display-shell.js?v=__CLASSNOTE_BUILD__"></script>
+</body>
+</html>

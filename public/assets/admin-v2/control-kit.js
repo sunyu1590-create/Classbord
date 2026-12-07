@@ -43,15 +43,126 @@ function hsvToHex({h,s,v}) {
   return `#${rgb.map(value=>Math.round((value+m)*255).toString(16).padStart(2,'0')).join('')}`.toUpperCase();
 }
 
-function selectMarkup(select, id) {
-  const options = [...select.options].filter(option => !option.disabled);
-  const choices = options.map((option, index) => `<button type="button" class="cn-select-option" data-cn-choice-index="${index}" role="option" aria-selected="${option.selected}" ${option.selected ? 'data-selected="true"' : ''}>${option.selected ? icon('check') : '<span class="cn-option-check-spacer"></span>'}<span>${esc(option.textContent.trim())}</span></button>`).join('');
-  const search = options.length > 8 ? `<label class="search-field cn-select-search">${icon('search')}<input type="search" data-cn-choice-search placeholder="搜索选项" aria-label="搜索选项"></label>` : '';
-  return openModal({
-    title: labelFor(select),
-    body: `${search}<div class="cn-select-options" role="listbox" aria-label="${attr(labelFor(select))}" data-cn-choice-control="${attr(id)}">${choices}</div>`,
-    actions: `<button type="button" class="button" data-modal-close>取消</button>`,
-    label: `${labelFor(select)}选项`
+function openStackedPicker(select, triggerButton) {
+  return new Promise(resolve => {
+    const isMulti = select.multiple === true;
+    const allOptions = [...select.options].map((opt, idx) => ({
+      idx,
+      value: opt.value,
+      label: opt.textContent.trim(),
+      disabled: opt.disabled,
+      selected: opt.selected
+    }));
+    const draft = new Set(allOptions.filter(o => o.selected).map(o => o.value));
+    const backdrop = document.createElement('div');
+    backdrop.className = 'cn-picker-backdrop';
+    backdrop.setAttribute('role', 'presentation');
+
+    const renderOptions = (query = '') => {
+      const q = query.trim().toLowerCase();
+      return allOptions
+        .filter(o => !q || o.label.toLowerCase().includes(q))
+        .map(o => {
+          const checked = draft.has(o.value);
+          return `<button type="button" class="cn-select-option" data-cn-picker-value="${attr(o.value)}" role="option" aria-selected="${checked}" ${checked ? 'data-selected="true"' : ''} ${o.disabled ? 'disabled' : ''}>${checked ? icon('check') : '<span class="cn-option-check-spacer"></span>'}<span>${esc(o.label)}</span></button>`;
+        }).join('') || '<div class="cn-picker-empty">没有匹配选项</div>';
+    };
+
+    const showSearch = allOptions.length > 7;
+    const multiToolbar = isMulti
+      ? `<div class="cn-picker-multi-bar"><span data-cn-picker-count>已选 ${draft.size} 项</span><div><button type="button" class="button button--quiet" data-cn-picker-all>全选当前</button><button type="button" class="button button--quiet" data-cn-picker-clear>清空</button></div></div>`
+      : '';
+    backdrop.innerHTML = `
+      <section class="cn-picker-sheet" role="dialog" aria-modal="true" aria-label="${attr(labelFor(select))}">
+        <header class="cn-picker-head">
+          <strong>${esc(labelFor(select))}</strong>
+          <button type="button" class="icon-button" data-cn-picker-cancel aria-label="关闭">${icon('close')}</button>
+        </header>
+        ${showSearch ? `<label class="search-field cn-select-search">${icon('search')}<input type="search" data-cn-picker-search placeholder="搜索选项" aria-label="搜索选项"></label>` : ''}
+        ${multiToolbar}
+        <div class="cn-select-options" role="listbox" ${isMulti ? 'aria-multiselectable="true"' : ''} data-cn-picker-list>${renderOptions()}</div>
+        <footer class="cn-picker-foot">
+          <button type="button" class="button" data-cn-picker-cancel>取消</button>
+          ${isMulti ? '<button type="button" class="button button--primary" data-cn-picker-confirm>确认选择</button>' : ''}
+        </footer>
+      </section>`;
+
+    let closed = false;
+    const close = result => {
+      if (closed) return;
+      closed = true;
+      document.removeEventListener('keydown', onKeydown, true);
+      backdrop.remove();
+      triggerButton?.focus?.({ preventScroll: true });
+      resolve(result);
+    };
+    const syncList = () => {
+      const searchVal = backdrop.querySelector('[data-cn-picker-search]')?.value || '';
+      const listEl = backdrop.querySelector('[data-cn-picker-list]');
+      if (listEl) listEl.innerHTML = renderOptions(searchVal);
+      const countEl = backdrop.querySelector('[data-cn-picker-count]');
+      if (countEl) countEl.textContent = `已选 ${draft.size} 项`;
+    };
+    const onKeydown = event => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        close(null);
+      }
+    };
+
+    backdrop.addEventListener('click', event => {
+      if (event.target === backdrop || event.target.closest('[data-cn-picker-cancel]')) {
+        event.preventDefault();
+        event.stopPropagation();
+        close(null);
+        return;
+      }
+      if (event.target.closest('[data-cn-picker-confirm]')) {
+        event.preventDefault();
+        event.stopPropagation();
+        close([...draft]);
+        return;
+      }
+      if (event.target.closest('[data-cn-picker-all]')) {
+        event.preventDefault();
+        event.stopPropagation();
+        const q = (backdrop.querySelector('[data-cn-picker-search]')?.value || '').trim().toLowerCase();
+        for (const o of allOptions) {
+          if (!o.disabled && (!q || o.label.toLowerCase().includes(q))) draft.add(o.value);
+        }
+        syncList();
+        return;
+      }
+      if (event.target.closest('[data-cn-picker-clear]')) {
+        event.preventDefault();
+        event.stopPropagation();
+        draft.clear();
+        syncList();
+        return;
+      }
+      const optBtn = event.target.closest('[data-cn-picker-value]');
+      if (optBtn && !optBtn.disabled) {
+        event.preventDefault();
+        event.stopPropagation();
+        const val = optBtn.dataset.cnPickerValue;
+        if (isMulti) {
+          if (draft.has(val)) draft.delete(val);
+          else draft.add(val);
+          syncList();
+        } else {
+          close([val]);
+        }
+      }
+    });
+
+    backdrop.addEventListener('input', event => {
+      if (event.target.matches('[data-cn-picker-search]')) syncList();
+    });
+
+    document.addEventListener('keydown', onKeydown, true);
+    document.body.appendChild(backdrop);
+    (backdrop.querySelector('[data-cn-picker-search]') || backdrop.querySelector('.cn-select-option[data-selected="true"]') || backdrop.querySelector('.cn-select-option'))?.focus?.();
   });
 }
 function monthMarkup(input, year, month) {
@@ -203,7 +314,19 @@ export function installControlKit() {
     if (selectButton) {
       event.preventDefault(); event.stopImmediatePropagation();
       const select = document.getElementById(selectButton.dataset.cnOpenSelect); if (!select) return;
-      selectMarkup(select, select.id).then(value => { if (value == null) return; const option = [...select.options].filter(item=>!item.disabled)[Number(value)]; if (!option) return; select.value=option.value; const proxy=select.nextElementSibling?.matches('.cn-select-trigger')?select.nextElementSibling:null; const label=proxy?.querySelector('.cn-select-trigger__value');if(label)label.textContent=selectedLabel(select);emit(select,'input');emit(select,'change'); });
+      openStackedPicker(select, selectButton).then(values => {
+        if (!Array.isArray(values)) return;
+        const chosen = new Set(values.map(String));
+        for (const opt of select.options) {
+          if (select.multiple) opt.selected = chosen.has(String(opt.value));
+          else if (chosen.has(String(opt.value))) { select.value = opt.value; break; }
+        }
+        const proxy = select.nextElementSibling?.matches('.cn-select-trigger') ? select.nextElementSibling : null;
+        const label = proxy?.querySelector('.cn-select-trigger__value');
+        if (label) label.textContent = selectedLabel(select);
+        emit(select, 'input');
+        emit(select, 'change');
+      });
       return;
     }
     const optionButton = event.target.closest('[data-cn-choice-index]');

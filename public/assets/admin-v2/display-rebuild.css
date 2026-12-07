@@ -476,3 +476,203 @@ html[data-admin-system-switch-phase="failure"] .cn-admin-switch-overlay::before 
     animation: none !important;
   }
 }
+
+/* --- App Task Center & Compact Terminal Strip --- */
+.cn-terminal-compact {
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--cn-line);
+  border-radius: 14px;
+  background: var(--cn-surface);
+  color: var(--cn-text);
+}
+.cn-terminal-compact__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.cn-terminal-compact__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  color: var(--cn-muted);
+  font-size: 13px;
+}
+
+.cn-section-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.cn-section-label h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--cn-text);
+}
+.cn-section-label span {
+  font-size: 12px;
+  color: var(--cn-muted);
+}
+
+.cn-app-task-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 339px) {
+  .cn-app-task-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (min-width: 900px) {
+  .cn-app-task-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+.cn-app-task-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  min-height: 98px;
+  padding: 14px;
+  border: 1px solid var(--cn-line);
+  border-radius: 14px;
+  background: var(--cn-surface);
+  color: var(--cn-text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 160ms ease, background-color 160ms ease, transform 160ms ease;
+}
+.cn-app-task-card:hover {
+  border-color: var(--cn-blue);
+  transform: translateY(-1px);
+}
+.cn-app-task-card[data-active="true"] {
+  border-color: var(--cn-blue);
+  background: var(--cn-blue-soft);
+}
+.cn-app-task-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px;
+}
+.cn-app-task-icon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--cn-surface-2);
+  color: var(--cn-text);
+}
+.cn-app-task-card[data-active="true"] .cn-app-task-icon {
+  color: var(--cn-blue);
+}
+.cn-app-task-state {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--cn-muted);
+  white-space: nowrap;
+}
+.cn-app-task-card[data-active="true"] .cn-app-task-state {
+  color: var(--cn-blue);
+}
+.cn-app-task-title {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.cn-app-task-summary {
+  font-size: 12px;
+  color: var(--cn-muted);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+/* Hide desktop settings sidebar strictly on mobile/tablet below 1024px */
+@media (max-width: 1023px) {
+  .desktop-only {
+    display: none !important;
+  }
+}
+
+/* --- Stacked In-Page Picker Overlay (Single & Multi-Select, Never Clobbers Parent Modal) --- */
+.cn-picker-backdrop {
+  position: fixed;
+  z-index: 200;
+  inset: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 16px;
+  background: var(--cn-overlay);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+@media (min-width: 720px) {
+  .cn-picker-backdrop { align-items: center; }
+}
+.cn-picker-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(440px, 100%);
+  max-height: min(78dvh, 580px);
+  padding: 16px;
+  border: 1px solid var(--cn-line);
+  border-radius: 18px;
+  background: var(--cn-surface);
+  color: var(--cn-text);
+  box-shadow: var(--cn-shadow);
+}
+.cn-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.cn-picker-head strong {
+  font-size: 16px;
+  font-weight: 600;
+}
+.cn-picker-multi-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--cn-muted);
+}
+.cn-picker-sheet .cn-select-options {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  display: grid;
+  gap: 4px;
+}
+.cn-picker-empty {
+  padding: 24px;
+  text-align: center;
+  color: var(--cn-muted);
+  font-size: 14px;
+}
+.cn-picker-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--cn-line);
+}

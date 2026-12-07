@@ -11,6 +11,7 @@ import { DisplayLayoutCoordinator } from './layout-coordinator.js';
 import { OVERVIEW_LAYOUT_PRESETS, buildOverviewModel, normalizeOverviewConfig } from './overview-engine.js';
 import { KNOWLEDGE_MODES, normalizeKnowledgeFontScale, normalizeKnowledgeMode, paginateBlocks, resolvePageForBlock } from './knowledge-paginator.js';
 import { DisplayMediaController } from './media-viewer-ui.js';
+import { compileMathExpression, sampleFunctionSegments, TEACHING_TOOLS, createTeachingToolState, snapPointToRulerEdge, renderTeachingToolSvg, buildMultiPagePrintHtml } from './whiteboard-pro.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const workspace = $('#dos-workspace');
@@ -25,6 +26,39 @@ const params = new URLSearchParams(location.search);
 const preview = params.get('preview') === '1';
 const safeMode = params.get('safe') === '1';
 const embeddedApp = params.get('window_app') || '';
+const inPersistentShell = params.get('shell') === '1' && window.parent && window.parent !== window;
+let quickControlOpen = false;
+let settingsCategory = 'display';
+let boardPanelPinned = false;
+let boardImmersiveCollapsed = false;
+let boardActiveTeachingTool = null;
+let boardFunctionExpr = 'sin(x)';
+let boardStickyColor = '#fef08a';
+let boardSwitchUploadTimer = 0;
+function readFrameUploadPreferences() {
+  const saved = readLocalPref(`classnote.display-os.screen-frame.${terminalId}`, {});
+  const intervalSec = [0, 10, 30, 60, 300].includes(Number(saved.intervalSec)) ? Number(saved.intervalSec) : 30;
+  return {
+    intervalSec,
+    uploadOnSwitch: saved.uploadOnSwitch !== false,
+    quality: saved.quality === 'compact' ? 'compact' : 'standard',
+    lastSuccessAt: Number(saved.lastSuccessAt) || 0,
+    lastError: String(saved.lastError || '')
+  };
+}
+function saveFrameUploadPreferences(patch) {
+  const next = { ...readFrameUploadPreferences(), ...patch };
+  writeLocalPref(`classnote.display-os.screen-frame.${terminalId}`, next);
+  return next;
+}
+function requestShellFullscreenToggle() {
+  if (inPersistentShell) {
+    window.parent.postMessage({ type: 'classnote:toggle-fullscreen' }, location.origin);
+    return;
+  }
+  if (document.fullscreenElement) void document.exitFullscreen?.();
+  else void document.documentElement.requestFullscreen?.().catch(() => setStatus('浏览器未允许全屏；请在终端本地确认。', 'error', 4000));
+}
 if (embeddedApp) {
   document.body.dataset.embedded = 'true';
   document.body.dataset.embeddedApp = embeddedApp;
@@ -1700,62 +1734,190 @@ function handleScenesClick(event){
   return false;
 }
 
-function renderSettings() {
-  if(settingsSubpage==='clock'){
-    if(clockStudioRuntime)renderClockSettingsPage();
-    else void ensureAppRuntime('clock').then(renderClockSettingsPage).catch(error=>setStatus(`时钟设置暂时无法打开：${error.message}`,'error',4500));
-    return;
-  }
-  ensureSceneSystem();
+const SETTINGS_CATEGORIES = Object.freeze([
+  { id: 'display', label: '显示与外观', icon: 'sun' },
+  { id: 'overview', label: '总览与桌面', icon: 'layout-dashboard' },
+  { id: 'knowledge', label: '知识与课程', icon: 'book-open' },
+  { id: 'media', label: '媒体与播放', icon: 'images' },
+  { id: 'upload', label: '连接与回传', icon: 'wifi' },
+  { id: 'motion', label: '动态效果', icon: 'sparkles' },
+  { id: 'system', label: '系统与快照', icon: 'settings' }
+]);
+
+function formatFrameTime(ts) {
+  if (!ts) return '尚未回传';
+  try { return new Date(ts).toLocaleString('zh-CN', { hour12: false }); } catch { return '未知'; }
+}
+
+function framePermissionSummary() {
+  if (preview || embeddedApp || safeMode) return '预览或安全模式不可开启';
+  if (globalThis.isSecureContext !== true) return '需 HTTPS 安全环境授权';
+  if (!navigator.mediaDevices?.getDisplayMedia) return '当前浏览器不支持屏幕共享';
+  return screenCaptureStream ? '已授权屏幕共享（运行中）' : '未授权（开启时由本机确认）';
+}
+
+function openQuickControlCenter() {
+  quickControlOpen = true;
+  renderQuickControlCenter();
+}
+
+function closeQuickControlCenter() {
+  if (!quickControlOpen) return;
+  quickControlOpen = false;
+  const existing = overlayRoot.querySelector('.dos-quick-control-backdrop');
+  if (existing) existing.remove();
+}
+
+function renderQuickControlCenter() {
+  if (!quickControlOpen) return;
   const settings = config();
-  const motion=motionController.snapshot();
-  const alerts=readCourseAlertPreferences();
-  const selectedEffect=DISPLAY_MOTION_EFFECTS.find(item=>item.id===motion.effect)||DISPLAY_MOTION_EFFECTS[0];
+  const fu = readFrameUploadPreferences();
+  const activeUpload = Boolean(screenCaptureStream);
+  const currentTheme = document.body.dataset.theme === 'dark' ? 'dark' : 'light';
+  const intervalLabel = fu.intervalSec === 0 ? '仅手动' : fu.intervalSec >= 60 ? `每 ${fu.intervalSec / 60} 分钟` : `每 ${fu.intervalSec} 秒`;
+  overlayRoot.innerHTML = `<div class="dos-quick-control-backdrop" data-quick-control-backdrop>
+    <aside class="dos-quick-control-panel" role="dialog" aria-modal="true" aria-label="快捷控制中心">
+      <header class="dos-qc-header">
+        <div><strong>控制中心</strong><span>${escapeHtml(appTitle(activeApp))} · 不中断当前内容</span></div>
+        <button type="button" class="dos-icon-button" data-action="qc-close" aria-label="关闭控制中心">${icon('x')}</button>
+      </header>
+      <div class="dos-qc-grid">
+        <button type="button" class="dos-qc-tile" data-action="qc-theme-toggle" aria-pressed="${currentTheme === 'dark'}">
+          ${icon(currentTheme === 'dark' ? 'moon' : 'sun')}
+          <span><strong>外观主题</strong><small>${currentTheme === 'dark' ? '深色' : '浅色'}</small></span>
+        </button>
+        <button type="button" class="dos-qc-tile" data-action="qc-focus-toggle" aria-pressed="${focusMode}">
+          ${icon('eye')}
+          <span><strong>课堂专注</strong><small>${focusMode ? '已开启' : '未开启'}</small></span>
+        </button>
+        <button type="button" class="dos-qc-tile" data-action="qc-fullscreen">
+          ${icon('maximize')}
+          <span><strong>全屏显示</strong><small>${document.fullscreenElement ? '退出全屏' : '进入全屏'}</small></span>
+        </button>
+        <button type="button" class="dos-qc-tile" data-action="qc-open-whiteboard">
+          ${icon('pen-tool')}
+          <span><strong>电子白板</strong><small>独立沉浸画板</small></span>
+        </button>
+      </div>
+      <section class="dos-qc-card" aria-label="最近画面回传">
+        <div class="dos-qc-card-head">
+          <div><strong>最近画面回传</strong><small>${activeUpload ? `已开启 · ${intervalLabel}` : '未开启 · 仅静态回传'}</small></div>
+          <button type="button" class="dos-switch" role="switch" aria-checked="${activeUpload}" data-action="frame-upload-toggle" aria-label="开启最近画面回传"><span></span></button>
+        </div>
+        <div class="dos-qc-card-meta"><span>最近成功：${escapeHtml(formatFrameTime(fu.lastSuccessAt))}</span></div>
+        <div class="dos-qc-card-actions">
+          <button type="button" class="dos-action" data-action="frame-upload-now" ${activeUpload ? '' : 'disabled'}>立即回传</button>
+          <button type="button" class="dos-action" data-action="qc-open-upload-settings">回传设置</button>
+        </div>
+      </section>
+      <footer class="dos-qc-footer">
+        <button type="button" class="dos-action dos-action--primary dos-qc-full-btn" data-action="open-full-settings">${icon('settings')}<span>全部系统设置</span></button>
+      </footer>
+    </aside>
+  </div>`;
+}
+
+function renderSettingsCategoryBody(cat) {
+  const settings = config();
+  const motion = motionController.snapshot();
+  const alerts = readCourseAlertPreferences();
+  const selectedEffect = DISPLAY_MOTION_EFFECTS.find(item => item.id === motion.effect) || DISPLAY_MOTION_EFFECTS[0];
   const ov = readOverviewPreferences();
   const kn = readKnowledgePreferences();
   const md = readMediaPreferences();
-  const curCourseView = ['today','timeline','focus','week','next'].includes(courseView) ? courseView : (settings.course_default_view || 'today');
-  primarySurface.innerHTML = `<section class="dos-app-view dos-settings-app">${makeHeader('Display OS 设置','仅本终端本系统的运行偏好')}
-  <section class="dos-surface"><div class="dos-row-list">
-    <div class="dos-row"><strong>外观</strong><span>${settings.theme==='dark'?'深色':'浅色'}</span></div>
-    <div class="dos-row"><strong>顶部样式</strong><span>${settings.topbar_style==='pill'?'胶囊':settings.topbar_style==='separated'?'分离信息':'极简'}</span></div>
-    <div class="dos-row"><strong>Dock 位置</strong><span>${settings.dock_position==='left'?'左侧':'底部'}</span></div>
-    <div class="dos-row"><strong>启动应用</strong><span>${escapeHtml(appTitle(settings.startup_app||'home'))}</span></div>
-    <div class="dos-row"><strong>系统配置版本</strong><span>${Number(currentState?.display_os?.revision||0)}</span></div>
-    <div class="dos-row"><strong>运行系统</strong><span>${currentSystem().active_system==='display-os'?'Display OS':'Classic OS'}</span></div>
-  </div></section>
+  const fu = readFrameUploadPreferences();
+  const curCourseView = ['today', 'timeline', 'focus', 'week', 'next'].includes(courseView) ? courseView : (settings.course_default_view || 'today');
+  const activeUpload = Boolean(screenCaptureStream);
 
-  <section class="dos-settings-entry-group" aria-label="总览布局"><h2>总览布局</h2><div class="dos-row-list">
-    <label class="dos-row"><strong>布局模式</strong><select data-ov-pref="preset">${OVERVIEW_LAYOUT_PRESETS.map(p=>`<option value="${p.id}" ${ov.preset===p.id?'selected':''}>${escapeHtml(p.label)}</option>`).join('')}</select></label>
-    <div class="dos-row"><strong>自动隐藏空模块</strong><button class="dos-switch" role="switch" aria-checked="${ov.hide_empty}" data-ov-toggle="hide_empty" aria-label="自动隐藏空模块"><span></span></button></div>
-    <div class="dos-row"><strong>显示秒数</strong><button class="dos-switch" role="switch" aria-checked="${ov.show_seconds}" data-ov-toggle="show_seconds" aria-label="显示秒数"><span></span></button></div>
-    <div class="dos-row"><strong>显示日期与星期</strong><button class="dos-switch" role="switch" aria-checked="${ov.show_date}" data-ov-toggle="show_date" aria-label="显示日期与星期"><span></span></button></div>
-  </div></section>
+  if (cat === 'display') {
+    const currentTheme = document.body.dataset.theme === 'dark' ? 'dark' : 'light';
+    return `<section class="dos-settings-panel-section"><h2>显示与外观</h2>
+      <div class="dos-row-list">
+        <div class="dos-row"><strong>当前外观</strong><button type="button" class="dos-action" data-action="local-theme-toggle">${currentTheme === 'dark' ? '深色（点击切换浅色）' : '浅色（点击切换深色）'}</button></div>
+        <div class="dos-row"><strong>顶部样式</strong><span>${settings.topbar_style === 'pill' ? '胶囊' : settings.topbar_style === 'separated' ? '分离信息' : '极简'}</span></div>
+        <div class="dos-row"><strong>Dock 位置</strong><span>${settings.dock_position === 'left' ? '左侧' : '底部'}</span></div>
+        <div class="dos-row"><strong>启动应用</strong><span>${escapeHtml(appTitle(settings.startup_app || 'home'))}</span></div>
+        <div class="dos-row"><strong>运行系统</strong><span>${currentSystem().active_system === 'display-os' ? 'Display OS' : 'Classic OS'}</span></div>
+        <div class="dos-row"><strong>系统配置版本</strong><span>v${Number(currentState?.display_os?.revision || 0)}</span></div>
+      </div></section>`;
+  }
+  if (cat === 'overview') {
+    return `<section class="dos-settings-panel-section"><h2>总览与桌面</h2>
+      <div class="dos-row-list">
+        <label class="dos-row"><strong>布局模式</strong><select data-ov-pref="preset">${OVERVIEW_LAYOUT_PRESETS.map(p => `<option value="${p.id}" ${ov.preset === p.id ? 'selected' : ''}>${escapeHtml(p.label)}</option>`).join('')}</select></label>
+        <div class="dos-row"><strong>自动隐藏空模块</strong><button class="dos-switch" role="switch" aria-checked="${ov.hide_empty}" data-ov-toggle="hide_empty" aria-label="自动隐藏空模块"><span></span></button></div>
+        <div class="dos-row"><strong>显示秒数</strong><button class="dos-switch" role="switch" aria-checked="${ov.show_seconds}" data-ov-toggle="show_seconds" aria-label="显示秒数"><span></span></button></div>
+        <div class="dos-row"><strong>显示日期与星期</strong><button class="dos-switch" role="switch" aria-checked="${ov.show_date}" data-ov-toggle="show_date" aria-label="显示日期与星期"><span></span></button></div>
+        <button type="button" class="dos-row dos-settings-entry" data-action="settings-clock-open"><strong>桌面时钟与壁纸</strong><span>时钟样式、日期与字号 ${icon('chevron-right')}</span></button>
+      </div></section>`;
+  }
+  if (cat === 'knowledge') {
+    return `<section class="dos-settings-panel-section"><h2>知识与课程</h2>
+      <div class="dos-row-list">
+        <label class="dos-row"><strong>知识展示模式</strong><select data-kn-pref="mode">${KNOWLEDGE_MODES.map(m => `<option value="${m.id}" ${kn.mode === m.id ? 'selected' : ''}>${escapeHtml(m.label)}</option>`).join('')}</select></label>
+        <label class="dos-row"><strong>大屏字号</strong><select data-kn-pref="fontScale">${[['compact', '紧凑'], ['standard', '标准（推荐）'], ['large', '超大远距']].map(([id, label]) => `<option value="${id}" ${kn.fontScale === id ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+        <div class="dos-row"><strong>自动轮播知识</strong><button class="dos-switch" role="switch" aria-checked="${kn.carouselEnabled}" data-kn-toggle="carouselEnabled" aria-label="自动轮播知识"><span></span></button></div>
+        <label class="dos-row"><strong>课程展示模式</strong><select data-course-view-select>${[['today', '今日课程'], ['timeline', '时间轴'], ['focus', '专注计时'], ['week', '完整周课表'], ['next', '下一教学日']].map(([id, label]) => `<option value="${id}" ${curCourseView === id ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+        <label class="dos-course-alert-row"><span><strong>上课前提醒</strong><small>提前 ${alerts.startLeadSeconds} 秒提示下一节课程</small></span><input type="range" min="0" max="900" step="30" value="${alerts.startLeadSeconds}" data-course-alert-setting="startLeadSeconds" aria-label="上课前提醒秒数"><output>${alerts.startLeadSeconds} 秒</output></label>
+        <label class="dos-course-alert-row"><span><strong>下课前提醒</strong><small>提前 ${alerts.endLeadSeconds} 秒提示当前课程结束</small></span><input type="range" min="0" max="600" step="30" value="${alerts.endLeadSeconds}" data-course-alert-setting="endLeadSeconds" aria-label="下课前提醒秒数"><output>${alerts.endLeadSeconds} 秒</output></label>
+        <div class="dos-row dos-course-sound-row"><strong>课程提醒声音</strong><button class="dos-switch" role="switch" aria-checked="${alerts.sound}" data-action="course-alert-toggle" aria-label="课程提醒声音"><span></span></button></div>
+      </div></section>`;
+  }
+  if (cat === 'media') {
+    return `<section class="dos-settings-panel-section"><h2>媒体与播放</h2>
+      <div class="dos-row-list">
+        <label class="dos-row"><strong>默认视图</strong><select data-md-pref="default_view">${[['single', '单媒体'], ['grid', '网格'], ['honeycomb', '蜂窝'], ['filmstrip', '胶片']].map(([id, label]) => `<option value="${id}" ${md.default_view === id ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+        <label class="dos-row"><strong>图片默认填充</strong><select data-md-pref="default_fit">${[['contain', '完整包含（推荐）'], ['cover', '铺满裁切']].map(([id, label]) => `<option value="${id}" ${md.default_fit === id ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+        <div class="dos-row"><strong>控制栏自动隐藏</strong><button class="dos-switch" role="switch" aria-checked="${md.capsule_auto_hide}" data-md-toggle="capsule_auto_hide" aria-label="控制栏自动隐藏"><span></span></button></div>
+        <div class="dos-row"><strong>媒体自动轮播</strong><button class="dos-switch" role="switch" aria-checked="${md.slideshow_enabled}" data-md-toggle="slideshow_enabled" aria-label="媒体自动轮播"><span></span></button></div>
+      </div></section>`;
+  }
+  if (cat === 'upload') {
+    return `<section class="dos-settings-panel-section" data-settings-section="upload"><h2>连接与回传 · 最近画面回传</h2>
+      <p class="dos-setting-note">开启后，本终端将按设定间隔向管理端回传一张静态画面快照（用于管理端“最近画面”核对），不会开启持续实时视频流；您可随时停止并撤销屏幕共享授权。</p>
+      <div class="dos-row-list">
+        <div class="dos-row"><strong>启用最近画面回传</strong><button class="dos-switch" role="switch" aria-checked="${activeUpload}" data-action="frame-upload-toggle" aria-label="启用最近画面回传"><span></span></button></div>
+        <div class="dos-row"><strong>本机权限状态</strong><span>${escapeHtml(framePermissionSummary())}</span></div>
+        <label class="dos-row"><strong>回传间隔</strong><select data-frame-pref="intervalSec">${[[10, '每 10 秒'], [30, '每 30 秒（推荐）'], [60, '每 60 秒'], [300, '每 5 分钟'], [0, '仅手动回传']].map(([val, label]) => `<option value="${val}" ${fu.intervalSec === val ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+        <div class="dos-row"><strong>切换应用时自动回传</strong><button class="dos-switch" role="switch" aria-checked="${fu.uploadOnSwitch}" data-action="frame-upload-on-switch" aria-label="切换应用时自动回传"><span></span></button></div>
+        <label class="dos-row"><strong>画面压缩质量</strong><select data-frame-pref="quality">${[['standard', '标准清晰'], ['compact', '省流压缩']].map(([val, label]) => `<option value="${val}" ${fu.quality === val ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+        <div class="dos-row"><strong>最近回传成功时间</strong><span>${escapeHtml(formatFrameTime(fu.lastSuccessAt))}</span></div>
+      </div>
+      <div class="dos-settings-transfer-actions" style="margin-top:14px">
+        <button type="button" class="dos-action dos-action--primary" data-action="frame-upload-now" ${activeUpload ? '' : 'disabled'}>立即回传一次</button>
+        ${activeUpload ? '<button type="button" class="dos-action" data-action="frame-upload-revoke">撤销授权并停止</button>' : ''}
+      </div>
+      ${fu.lastError ? `<p class="dos-setting-note" style="color:#ff3b30">最近异常：${escapeHtml(fu.lastError)}</p>` : ''}
+    </section>`;
+  }
+  if (cat === 'motion') {
+    return `<section class="dos-motion-studio" aria-labelledby="dos-motion-title"><header class="dos-motion-heading"><div><h2 id="dos-motion-title">动态效果</h2><p>仅保存在此终端的 Display OS 偏好中</p></div><button class="dos-switch" role="switch" aria-checked="${motion.enabled}" data-action="motion-toggle" aria-label="启用动态效果"><span></span></button></header><div class="dos-motion-preview-stage" data-motion-preview-stage data-preview-frame="0" aria-live="polite"><span>${escapeHtml(selectedEffect.label)}预览</span><strong data-motion-preview-copy>知识展示 → 综合信息</strong><button class="dos-action" data-action="motion-preview" aria-label="预览当前动态效果" ${motion.enabled ? '' : 'disabled'}>预览当前效果</button></div><p class="dos-motion-current">当前：${escapeHtml(selectedEffect.label)} · ${DISPLAY_MOTION_PROFILES.find(item => item.id === motion.profile)?.label || '均衡'}${motion.effectiveProfile !== motion.profile ? `（实际采用${motion.effectiveProfile === 'performance' ? '性能' : '均衡'}级别）` : ''}</p><div class="dos-motion-effects" aria-label="场景切换效果">${DISPLAY_MOTION_EFFECTS.map(item => `<button class="dos-motion-effect" data-action="motion-effect" data-value="${item.id}" aria-pressed="${motion.effect === item.id}"><strong>${escapeHtml(item.label)}</strong><span>${escapeHtml(item.description)}</span><small>用于真实工作区切换</small></button>`).join('')}</div><div class="dos-motion-profiles" role="group" aria-label="动效性能级别">${DISPLAY_MOTION_PROFILES.map(item => `<button class="dos-motion-profile" data-action="motion-profile" data-value="${item.id}" aria-pressed="${motion.profile === item.id}">${item.label}</button>`).join('')}</div><label class="dos-motion-range"><span>切换时长</span><input type="range" min="600" max="1200" step="50" value="${motion.duration}" data-motion-setting="duration"><output>${motion.duration} ms</output></label><label class="dos-motion-range"><span>动效强度</span><input type="range" min="10" max="100" step="5" value="${motion.intensity}" data-motion-setting="intensity"><output>${motion.intensity}%</output></label><div class="dos-row dos-motion-reduced"><strong>遵循系统减少动态效果</strong><button class="dos-switch" role="switch" aria-checked="${motion.respectReducedMotion}" data-action="motion-reduced" aria-label="遵循系统减少动态效果"><span></span></button></div><p class="dos-setting-note">设备开启减少动态效果或选择“性能”时，工作区切换会自动降为轻量反馈。</p></section>`;
+  }
+  return `<section class="dos-settings-panel-section"><h2>系统与配置快照</h2>
+    <div class="dos-row-list">
+      <button type="button" class="dos-row dos-settings-entry" data-open-app="scenes"><strong>工作区与教学场景</strong><span>打开场景管理 ${icon('chevron-right')}</span></button>
+      <button type="button" class="dos-row dos-settings-entry" data-open-app="diagnostics"><strong>运行诊断</strong><span>查看系统状态 ${icon('chevron-right')}</span></button>
+    </div>
+    <section class="dos-settings-transfer" aria-labelledby="dos-snapshot-title" style="margin-top:16px"><header><div><h3 id="dos-snapshot-title">配置快照</h3><p>可迁移 Display OS 本地偏好和场景；保存到服务器后可由管理员复制到其他终端，不包含账号凭据或知识内容。</p></div></header><div class="dos-settings-transfer-actions"><button class="dos-action" data-action="snapshot-export">${icon('download')}导出快照</button><button class="dos-action" data-action="snapshot-import">${icon('upload')}导入到本终端</button><button class="dos-action" data-action="snapshot-upload">保存到服务器</button></div><input type="file" accept="application/json,.json" data-settings-snapshot-file hidden></section>
+  </section>`;
+}
 
-  <section class="dos-settings-entry-group" aria-label="知识展示"><h2>知识展示</h2><div class="dos-row-list">
-    <label class="dos-row"><strong>展示模式</strong><select data-kn-pref="mode">${KNOWLEDGE_MODES.map(m=>`<option value="${m.id}" ${kn.mode===m.id?'selected':''}>${escapeHtml(m.label)}</option>`).join('')}</select></label>
-    <label class="dos-row"><strong>大屏字号</strong><select data-kn-pref="fontScale">${[['compact','紧凑'],['standard','标准（推荐）'],['large','超大远距']].map(([id,label])=>`<option value="${id}" ${kn.fontScale===id?'selected':''}>${label}</option>`).join('')}</select></label>
-    <div class="dos-row"><strong>自动轮播知识</strong><button class="dos-switch" role="switch" aria-checked="${kn.carouselEnabled}" data-kn-toggle="carouselEnabled" aria-label="自动轮播知识"><span></span></button></div>
-  </div></section>
-
-  <section class="dos-settings-entry-group" aria-label="事件与课程"><h2>事件与课程</h2><div class="dos-row-list">
-    <label class="dos-row"><strong>课程展示模式</strong><select data-course-view-select>${[['today','今日课程'],['timeline','时间轴'],['focus','专注计时'],['week','完整周课表'],['next','下一教学日']].map(([id,label])=>`<option value="${id}" ${curCourseView===id?'selected':''}>${label}</option>`).join('')}</select></label>
-    <button type="button" class="dos-row dos-settings-entry" data-action="settings-clock-open"><strong>桌面时钟与壁纸</strong><span>时钟样式、日期、字号与动效　${icon('chevron-right')}</span></button>
-    <label class="dos-course-alert-row"><span><strong>上课前提醒</strong><small>提前 ${alerts.startLeadSeconds} 秒提示下一节课程</small></span><input type="range" min="0" max="900" step="30" value="${alerts.startLeadSeconds}" data-course-alert-setting="startLeadSeconds" aria-label="上课前提醒秒数"><output>${alerts.startLeadSeconds} 秒</output></label>
-    <label class="dos-course-alert-row"><span><strong>下课前提醒</strong><small>提前 ${alerts.endLeadSeconds} 秒提示当前课程结束</small></span><input type="range" min="0" max="600" step="30" value="${alerts.endLeadSeconds}" data-course-alert-setting="endLeadSeconds" aria-label="下课前提醒秒数"><output>${alerts.endLeadSeconds} 秒</output></label>
-    <div class="dos-row dos-course-sound-row"><strong>课程提醒声音</strong><button class="dos-switch" role="switch" aria-checked="${alerts.sound}" data-action="course-alert-toggle" aria-label="课程提醒声音"><span></span></button></div>
-  </div></section>
-
-  <section class="dos-settings-entry-group" aria-label="媒体展示"><h2>媒体展示</h2><div class="dos-row-list">
-    <label class="dos-row"><strong>默认视图</strong><select data-md-pref="default_view">${[['single','单媒体'],['grid','网格'],['honeycomb','蜂窝'],['filmstrip','胶片']].map(([id,label])=>`<option value="${id}" ${md.default_view===id?'selected':''}>${label}</option>`).join('')}</select></label>
-    <label class="dos-row"><strong>图片默认填充</strong><select data-md-pref="default_fit">${[['contain','完整包含（推荐）'],['cover','铺满裁切']].map(([id,label])=>`<option value="${id}" ${md.default_fit===id?'selected':''}>${label}</option>`).join('')}</select></label>
-    <div class="dos-row"><strong>控制栏自动隐藏</strong><button class="dos-switch" role="switch" aria-checked="${md.capsule_auto_hide}" data-md-toggle="capsule_auto_hide" aria-label="控制栏自动隐藏"><span></span></button></div>
-    <div class="dos-row"><strong>媒体自动轮播</strong><button class="dos-switch" role="switch" aria-checked="${md.slideshow_enabled}" data-md-toggle="slideshow_enabled" aria-label="媒体自动轮播"><span></span></button></div>
-  </div></section>
-
-  <section class="dos-settings-entry-group" aria-label="系统管理工具"><h2>系统管理</h2><div class="dos-row-list"><button type="button" class="dos-row dos-settings-entry" data-open-app="scenes"><strong>工作区与教学场景</strong><span>打开场景管理</span></button><button type="button" class="dos-row dos-settings-entry" data-open-app="diagnostics"><strong>运行诊断</strong><span>查看系统状态</span></button></div></section>
-  <section class="dos-motion-studio" aria-labelledby="dos-motion-title"><header class="dos-motion-heading"><div><h2 id="dos-motion-title">动态效果</h2><p>仅保存在此终端的 Display OS 偏好中</p></div><button class="dos-switch" role="switch" aria-checked="${motion.enabled}" data-action="motion-toggle" aria-label="启用动态效果"><span></span></button></header><div class="dos-motion-preview-stage" data-motion-preview-stage data-preview-frame="0" aria-live="polite"><span>${escapeHtml(selectedEffect.label)}预览</span><strong data-motion-preview-copy>知识展示 → 综合信息</strong><button class="dos-action" data-action="motion-preview" aria-label="预览当前动态效果" ${motion.enabled?'':'disabled'}>预览当前效果</button></div><p class="dos-motion-current">当前：${escapeHtml(selectedEffect.label)} · ${DISPLAY_MOTION_PROFILES.find(item=>item.id===motion.profile)?.label||'均衡'}${motion.effectiveProfile!==motion.profile?`（实际采用${motion.effectiveProfile==='performance'?'性能':'均衡'}级别）`:''}</p><div class="dos-motion-effects" aria-label="场景切换效果">${DISPLAY_MOTION_EFFECTS.map(item=>`<button class="dos-motion-effect" data-action="motion-effect" data-value="${item.id}" aria-pressed="${motion.effect===item.id}"><strong>${escapeHtml(item.label)}</strong><span>${escapeHtml(item.description)}</span><small>用于真实工作区切换</small></button>`).join('')}</div><div class="dos-motion-profiles" role="group" aria-label="动效性能级别">${DISPLAY_MOTION_PROFILES.map(item=>`<button class="dos-motion-profile" data-action="motion-profile" data-value="${item.id}" aria-pressed="${motion.profile===item.id}">${item.label}</button>`).join('')}</div><label class="dos-motion-range"><span>切换时长</span><input type="range" min="600" max="1200" step="50" value="${motion.duration}" data-motion-setting="duration"><output>${motion.duration} ms</output></label><label class="dos-motion-range"><span>动效强度</span><input type="range" min="10" max="100" step="5" value="${motion.intensity}" data-motion-setting="intensity"><output>${motion.intensity}%</output></label><div class="dos-row dos-motion-reduced"><strong>遵循系统减少动态效果</strong><button class="dos-switch" role="switch" aria-checked="${motion.respectReducedMotion}" data-action="motion-reduced" aria-label="遵循系统减少动态效果"><span></span></button></div><p class="dos-setting-note">设备开启减少动态效果或选择“性能”时，工作区切换会自动降为轻量反馈。</p></section>
-  <section class="dos-settings-transfer" aria-labelledby="dos-snapshot-title"><header><div><h2 id="dos-snapshot-title">配置快照</h2><p>可迁移 Display OS 本地偏好和场景；保存到服务器后可由管理员复制到其他终端，不包含账号凭据或知识内容。</p></div></header><div class="dos-settings-transfer-actions"><button class="dos-action" data-action="snapshot-export">${icon('download')}导出快照</button><button class="dos-action" data-action="snapshot-import">${icon('upload')}导入到本终端</button><button class="dos-action" data-action="snapshot-upload">保存到服务器</button></div><input type="file" accept="application/json,.json" data-settings-snapshot-file hidden></section></section>`;
+function renderSettings() {
+  if (settingsSubpage === 'clock') {
+    if (clockStudioRuntime) renderClockSettingsPage();
+    else void ensureAppRuntime('clock').then(renderClockSettingsPage).catch(error => setStatus(`时钟设置暂时无法打开：${error.message}`, 'error', 4500));
+    return;
+  }
+  ensureSceneSystem();
+  if (!SETTINGS_CATEGORIES.some(c => c.id === settingsCategory)) settingsCategory = 'display';
+  primarySurface.innerHTML = `<section class="dos-app-view dos-settings-app dos-settings-2col-shell">${makeHeader('Display OS 系统设置', '左右分栏本地偏好与连接回传')}
+    <div class="dos-settings-2col">
+      <nav class="dos-settings-sidebar" aria-label="设置分类">
+        ${SETTINGS_CATEGORIES.map(c => `<button type="button" class="dos-settings-cat-btn" data-settings-cat="${c.id}" aria-current="${settingsCategory === c.id ? 'page' : 'false'}">${icon(c.icon)}<span>${escapeHtml(c.label)}</span></button>`).join('')}
+      </nav>
+      <div class="dos-settings-content" id="dos-settings-content">${renderSettingsCategoryBody(settingsCategory)}</div>
+    </div>
+  </section>`;
   finishPrimaryRender();
 }
 
@@ -1904,11 +2066,14 @@ function syncRemoteBoardDocument(documentValue,revision){
   return true;
 }
 function currentBoardPage() { ensureBoardPages(); return boardPages[boardPageIndex]; }
-function closeBoardPanels() {
+function closeBoardPanels({force=false}={}) {
   const settings=$('#dos-board-settings-panel'), pages=$('#dos-board-pages-panel');
-  if(settings)settings.hidden=true;
+  if(settings && (force || !boardPanelPinned))settings.hidden=true;
   if(pages)pages.hidden=true;
-  $('#dos-board-toolbar')?.querySelectorAll('[aria-expanded]').forEach(button=>button.setAttribute('aria-expanded','false'));
+  $('#dos-board-toolbar')?.querySelectorAll('[aria-expanded]').forEach(button=>{
+    if(!force && boardPanelPinned && !settings?.hidden && button.getAttribute('aria-expanded')==='true')return;
+    button.setAttribute('aria-expanded','false');
+  });
   $('#dos-board-toolbar [data-action="board-pages"]')?.setAttribute('aria-expanded','false');
 }
 function setBoardSettingsPanel(tool,open) {
@@ -1917,7 +2082,7 @@ function setBoardSettingsPanel(tool,open) {
   if(open)syncBoardSettingsControls(tool);
   panel.hidden=!open;
   panel.querySelectorAll('[data-board-settings]').forEach(section=>{section.hidden=section.dataset.boardSettings!==tool;});
-  $('#dos-board-toolbar')?.querySelectorAll('[data-action="board-pen"],[data-action="board-eraser"],[data-action="board-shape"]').forEach(button=>button.setAttribute('aria-expanded',String(open&&button.dataset.action===`board-${tool}`)));
+  $('#dos-board-toolbar')?.querySelectorAll('[data-action="board-pen"],[data-action="board-eraser"],[data-action="board-shape"],[data-action="board-rulers"],[data-action="board-math"]').forEach(button=>button.setAttribute('aria-expanded',String(open&&button.dataset.action===`board-${tool}`)));
 }
 function syncBoardSettingsControls(tool){
   const panel=$('#dos-board-settings-panel'),prefs=readBoardPreferences();if(!panel)return;
@@ -1940,7 +2105,21 @@ function syncBoardSettingsControls(tool){
 }
 function renderBoardPagePanel() {
   const panel=$('#dos-board-pages-panel');if(!panel)return;
-  panel.innerHTML=`<div class="dos-board-pages-heading"><strong>白板页面</strong><span>${boardPages.length} 页</span></div><div class="dos-board-page-list">${boardPages.map((page,index)=>`<div class="dos-board-page-item" data-current="${index===boardPageIndex}"><button data-action="board-page-select" data-page-index="${index}">${escapeHtml(page.title)}</button><span><button data-action="board-page-up" data-page-index="${index}" aria-label="上移" ${index===0?'disabled':''}>${icon('chevron-up')}</button><button data-action="board-page-down" data-page-index="${index}" aria-label="下移" ${index===boardPages.length-1?'disabled':''}>${icon('chevron-down')}</button><button data-action="board-page-duplicate" data-page-index="${index}" aria-label="复制页面">${icon('copy')}</button>${boardPages.length>1?`<button data-action="board-page-delete" data-page-index="${index}" aria-label="删除页面">${icon('trash-2')}</button>`:''}</span></div>`).join('')}</div>`;
+  panel.innerHTML=`<div class="dos-board-pages-heading"><strong>白板页面管理</strong><span>${boardPages.length} 页</span></div>
+    <div class="dos-board-page-list">${boardPages.map((page,index)=>{
+      const strokeCount = Array.isArray(page.history) ? page.history.filter(s => s && !['clear-page','erase-strokes'].includes(s.tool)).length : 0;
+      return `<div class="dos-board-page-item" data-current="${index===boardPageIndex}">
+        <button class="dos-board-page-thumb-btn" data-action="board-page-select" data-page-index="${index}">
+          <span class="dos-board-page-thumb" data-bg="${page.background||'white'}">${index+1}</span>
+          <span class="dos-board-page-meta"><strong>${escapeHtml(page.title)}</strong><small>${strokeCount} 项笔迹</small></span>
+        </button>
+        <span class="dos-board-page-ops"><button data-action="board-page-up" data-page-index="${index}" aria-label="上移" ${index===0?'disabled':''}>${icon('chevron-up')}</button><button data-action="board-page-down" data-page-index="${index}" aria-label="下移" ${index===boardPages.length-1?'disabled':''}>${icon('chevron-down')}</button><button data-action="board-page-duplicate" data-page-index="${index}" aria-label="复制页面">${icon('copy')}</button>${boardPages.length>1?`<button data-action="board-page-delete" data-page-index="${index}" aria-label="删除页面">${icon('trash-2')}</button>`:''}</span>
+      </div>`;
+    }).join('')}</div>
+    <div class="dos-board-export-row">
+      <button type="button" class="dos-action" data-action="board-export-png">${icon('download')}<span>导出本页 PNG</span></button>
+      <button type="button" class="dos-action dos-action--primary" data-action="board-export-pdf">${icon('file-text')}<span>导出全部 PDF</span></button>
+    </div>`;
 }
 function renderWhiteboard() {
   boardResizeObserver?.disconnect();
@@ -1956,8 +2135,9 @@ function renderWhiteboard() {
   const colors=BOARD_COLORS.map(color=>`<button class="dos-board-swatch" data-board-color="${color}" aria-label="画笔颜色 ${color}" aria-pressed="${activePrefs.color.toLowerCase()===color.toLowerCase()}" style="--swatch:${color}"></button>`).join('');
   const recentColors=prefs.recentColors.filter(color=>!BOARD_COLORS.includes(color)).map(color=>`<button class="dos-board-swatch" data-board-color="${color}" aria-label="最近使用的画笔颜色 ${color}" aria-pressed="${activePrefs.color.toLowerCase()===color.toLowerCase()}" style="--swatch:${color}"></button>`).join('');
   const shapeButtons=[['line','直线','minus'],['rectangle','矩形','square'],['ellipse','椭圆','circle'],['triangle','三角形','triangle'],['arrow','箭头','arrow-up-right'],['ruler','直尺','ruler'],['protractor','量角器','circle'],['compass','圆规','circle'],['axes','坐标轴','axis-3d']].map(([id,label,glyph])=>`<button data-board-shape="${id}" aria-pressed="${prefs.shapeType===id}">${icon(glyph)}<span>${label}</span></button>`).join('');
-  primarySurface.innerHTML=`<section class="dos-app-view dos-board-app"><div class="dos-board" id="dos-board" data-background="${page.background}" data-remote-controlled="${boardRemoteControlled}" style="--board-custom-background:${/^#[0-9a-f]{6}$/i.test(page.backgroundColor||'')?page.backgroundColor:'#ffffff'}">${boardRemoteControlled?`<div id="dos-board-remote-banner" class="dos-board-remote-banner" data-remote-active="${Boolean(currentState?.whiteboard?.remote_active)}" role="status">${currentState?.whiteboard?.remote_active?'管理端正在远程控制白板':'远程白板会话已结束 · 画布只读'}</div>`:''}<canvas id="dos-board-canvas" aria-label="白板绘图区域"></canvas><canvas id="dos-board-preview-canvas" aria-hidden="true"></canvas>
+  primarySurface.innerHTML=`<section class="dos-app-view dos-board-app" data-immersive-collapsed="${boardImmersiveCollapsed}"><div class="dos-board" id="dos-board" data-background="${page.background}" data-remote-controlled="${boardRemoteControlled}" style="--board-custom-background:${/^#[0-9a-f]{6}$/i.test(page.backgroundColor||'')?page.backgroundColor:'#ffffff'}">${boardRemoteControlled?`<div id="dos-board-remote-banner" class="dos-board-remote-banner" data-remote-active="${Boolean(currentState?.whiteboard?.remote_active)}" role="status">${currentState?.whiteboard?.remote_active?'管理端正在远程控制白板':'远程白板会话已结束 · 画布只读'}</div>`:''}<canvas id="dos-board-canvas" aria-label="白板绘图区域"></canvas><canvas id="dos-board-preview-canvas" aria-hidden="true"></canvas><div id="dos-board-tools-overlay" class="dos-board-tools-overlay"></div><div id="dos-board-text-layer" class="dos-board-text-layer" hidden></div><input type="file" id="dos-board-image-input" accept="image/*" hidden>
     <div id="dos-board-settings-panel" class="dos-board-settings-panel" hidden>
+      <div class="dos-board-panel-bar"><span>工具属性</span><button type="button" class="dos-board-pin-btn" data-action="board-panel-pin" aria-pressed="${boardPanelPinned}">${boardPanelPinned?'已固定':'固定面板'}</button></div>
       <section data-board-settings="pen" ${tool==='pen'?'':'hidden'}><div class="dos-board-tool-types" role="group" aria-label="画笔类型">${[['pen','圆珠笔','pen-tool'],['pencil','铅笔','pencil'],['marker','马克笔','highlighter'],['highlighter','荧光笔','highlighter'],['brush','毛笔','paintbrush'],['laser','激光笔','pointer']].map(([id,label,glyph])=>`<button data-board-pen-type="${id}" aria-pressed="${active===id}">${icon(glyph)}<span>${label}</span></button>`).join('')}</div>
         <div class="dos-board-colors" role="group" aria-label="常用颜色">${colors}</div><div class="dos-board-recent-colors" data-board-recent-colors role="group" aria-label="最近使用的颜色" ${recentColors?'':'hidden'}>${recentColors}</div>
         <label class="dos-board-custom-color"><span>自定义 HEX</span><input type="text" inputmode="text" maxlength="7" pattern="#[0-9a-fA-F]{6}" placeholder="#202124" value="${activePrefs.color}" data-board-custom-color aria-label="自定义画笔颜色"></label>
@@ -1965,11 +2145,47 @@ function renderWhiteboard() {
         <label class="dos-board-size"><span>透明度</span><input type="range" min="10" max="100" step="5" value="${Math.round(activePrefs.opacity*100)}" data-board-opacity><output>${Math.round(activePrefs.opacity*100)}%</output></label></section>
       <section data-board-settings="eraser" ${tool==='eraser'?'':'hidden'}><div class="dos-board-eraser-modes" role="group" aria-label="擦除方式"><button type="button" data-board-eraser-mode="area" aria-pressed="${prefs.eraserMode==='area'}">区域擦除</button><button type="button" data-board-eraser-mode="stroke" aria-pressed="${prefs.eraserMode==='stroke'}">整笔擦除</button></div><label class="dos-board-size"><span>橡皮大小</span><input type="range" min="8" max="72" step="2" value="${prefs.eraserWidth}" data-board-eraser-width><output>${prefs.eraserWidth}px</output></label><p class="dos-board-setting-note">区域擦除按接触范围擦除；整笔擦除删除命中的完整笔迹或图形。</p></section>
       <section data-board-settings="shape" ${tool==='shape'?'':'hidden'}><div class="dos-board-shapes" role="group" aria-label="几何图形">${shapeButtons}</div><div class="dos-board-backgrounds" role="group" aria-label="画布背景">${[['white','白色'],['cream','米色'],['gray','浅灰'],['green','黑板绿'],['blue','深蓝'],['black','纯黑'],['grid','网格'],['lines','横线'],['dots','点阵'],['graph','方格'],['custom','自定义色']].map(([id,label])=>`<button data-board-background="${id}" aria-pressed="${page.background===id}">${label}</button>`).join('')}</div><label class="dos-board-custom-color dos-board-custom-background"><span>背景 HEX</span><input type="text" inputmode="text" maxlength="7" pattern="#[0-9a-fA-F]{6}" placeholder="#ffffff" value="${/^#[0-9a-f]{6}$/i.test(page.backgroundColor||'')?page.backgroundColor:'#ffffff'}" data-board-custom-background aria-label="自定义画布背景颜色"></label><button class="dos-board-setting-action" data-action="board-clear">${icon('trash-2')}<span>清空本页</span></button></section>
+      <section data-board-settings="rulers" hidden>
+        <div class="dos-board-shapes" role="group" aria-label="互动教学尺规">
+          ${TEACHING_TOOLS.map(t=>`<button type="button" data-board-teaching-tool="${t.id}" aria-pressed="${boardActiveTeachingTool?.type===t.id}"><span>${t.label}</span></button>`).join('')}
+        </div>
+        <p class="dos-board-setting-note">打开直尺或三角板后，可拖拽平移、旋转角度，沿边缘落笔自动吸附画直线；圆规支持调节半径并一键画圆。</p>
+      </section>
+      <section data-board-settings="math" hidden>
+        <div class="dos-board-math-box">
+          <div class="dos-board-math-row"><label><span>函数 f(x) =</span><input type="text" id="dos-board-fn-input" value="${escapeHtml(boardFunctionExpr)}" placeholder="例如 sin(x) 或 x^2 - 2x - 3"></label></div>
+          <div class="dos-board-math-presets">${['sin(x)','cos(x)','x^2 - 2x - 3','2x + 1','1/x'].map(expr=>`<button type="button" data-board-fn-preset="${expr}">${expr}</button>`).join('')}</div>
+          <div class="dos-board-math-actions">
+            <button type="button" class="dos-action" data-action="board-insert-axes">插入坐标系</button>
+            <button type="button" class="dos-action dos-action--primary" data-action="board-plot-fn">绘制函数图像</button>
+          </div>
+          <p class="dos-board-setting-note" id="dos-board-fn-error" hidden style="color:#ff3b30"></p>
+        </div>
+      </section>
     </div><div id="dos-board-pages-panel" class="dos-board-pages-panel" hidden></div>
     <div id="dos-board-selection-toolbar" class="dos-board-selection-toolbar" hidden role="toolbar" aria-label="所选对象操作"><span>已选择对象</span><button data-action="board-object-copy" aria-label="复制所选对象">${icon('copy')}</button><button data-action="board-object-delete" aria-label="删除所选对象">${icon('trash-2')}</button><button data-action="board-selection-clear" aria-label="取消选择">${icon('x')}</button></div>
     <div id="dos-board-toolbar" class="dos-board-toolbar"><div class="dos-board-tools-left"><button class="dos-board-home" type="button" data-action="home" aria-label="返回大屏桌面" title="返回大屏桌面">${icon('arrow-left')}</button><button data-action="board-undo" aria-label="撤销" ${page.history.length?'':'disabled'}>${icon('undo-2')}</button><button data-action="board-redo" aria-label="重做" ${page.redo.length?'':'disabled'}>${icon('redo-2')}</button></div>
-      <div class="dos-board-tools-main"><button data-action="board-select" aria-label="选择对象" title="选择并移动笔迹或图形" aria-pressed="${tool==='select'}">${icon('pointer')}</button><button data-action="board-pen" aria-label="画笔" title="点击切换画笔，再次点击设置" aria-pressed="${tool==='pen'}" aria-expanded="false">${icon(active==='pencil'?'pencil':active==='highlighter'?'highlighter':active==='brush'?'paintbrush':active==='marker'?'highlighter':'pen-tool')}<i style="--swatch:${activePrefs.color}"></i></button><button data-action="board-eraser" aria-label="橡皮擦" aria-pressed="${tool==='eraser'}" aria-expanded="false">${icon('eraser')}</button><button data-action="board-shape" aria-label="几何图形" aria-pressed="${tool==='shape'}" aria-expanded="false">${icon(prefs.shapeType==='ellipse'?'circle':prefs.shapeType==='line'?'minus':prefs.shapeType==='arrow'?'arrow-up-right':prefs.shapeType==='triangle'?'triangle':'square')}</button></div>
-      <div class="dos-board-page-controls"><button data-action="board-page-prev" aria-label="上一页" ${boardPageIndex===0?'disabled':''}>${icon('chevron-left')}</button><button data-action="board-pages" aria-label="管理白板页面" aria-expanded="false">${boardPageIndex+1} / ${boardPages.length}</button><button data-action="board-page-next" aria-label="下一页" ${boardPageIndex===boardPages.length-1?'disabled':''}>${icon('chevron-right')}</button><button data-action="board-page-new" aria-label="新建白板页面">${icon('plus')}</button></div></div></div></section>`;
+      <div class="dos-board-tools-main">
+        <button data-action="board-select" aria-label="选择对象" title="选择并移动对象" aria-pressed="${tool==='select'}">${icon('pointer')}</button>
+        <button data-action="board-pen" aria-label="画笔" title="画笔（再次点击调参数）" aria-pressed="${tool==='pen'}" aria-expanded="false">${icon(active==='pencil'?'pencil':active==='highlighter'?'highlighter':active==='brush'?'paintbrush':active==='marker'?'highlighter':'pen-tool')}<i style="--swatch:${activePrefs.color}"></i></button>
+        <button data-action="board-eraser" aria-label="橡皮擦" title="橡皮擦" aria-pressed="${tool==='eraser'}" aria-expanded="false">${icon('eraser')}</button>
+        <button data-action="board-shape" aria-label="几何图形与背景" title="图形与背景" aria-pressed="${tool==='shape'}" aria-expanded="false">${icon(prefs.shapeType==='ellipse'?'circle':prefs.shapeType==='line'?'minus':prefs.shapeType==='arrow'?'arrow-up-right':prefs.shapeType==='triangle'?'triangle':'square')}</button>
+        <button data-action="board-text" aria-label="文本输入" title="点击画布输入文本" aria-pressed="${tool==='text'}">${icon('type')}</button>
+        <button data-action="board-sticky" aria-label="便签" title="点击画布添加便签" aria-pressed="${tool==='sticky'}">${icon('sticky-note')}</button>
+        <button data-action="board-rulers" aria-label="教学尺规" title="直尺、三角板、量角器、圆规" aria-pressed="${Boolean(boardActiveTeachingTool)}" aria-expanded="false">${icon('ruler')}</button>
+        <button data-action="board-math" aria-label="数学坐标系与函数" title="坐标系与函数绘图" aria-expanded="false">${icon('axis-3d')}</button>
+        <button data-action="board-laser" aria-label="激光笔" title="临时激光指示（不保存笔迹）" aria-pressed="${tool==='laser'}">${icon('sparkles')}</button>
+        <button data-action="board-image" aria-label="插入图片" title="插入本地图片">${icon('image')}</button>
+      </div>
+      <div class="dos-board-page-controls">
+        <button data-action="board-page-prev" aria-label="上一页" ${boardPageIndex===0?'disabled':''}>${icon('chevron-left')}</button>
+        <button data-action="board-pages" aria-label="管理白板页面与导出" aria-expanded="false">${boardPageIndex+1} / ${boardPages.length}</button>
+        <button data-action="board-page-next" aria-label="下一页" ${boardPageIndex===boardPages.length-1?'disabled':''}>${icon('chevron-right')}</button>
+        <button data-action="board-page-new" aria-label="新建白板页面">${icon('plus')}</button>
+        <button data-action="board-immersive-toggle" aria-label="收起工具栏" title="沉浸收起工具栏">${icon('minimize-2')}</button>
+      </div></div>
+      <button type="button" class="dos-board-restore-fab" data-action="board-immersive-toggle" aria-label="展开白板工具栏" ${boardImmersiveCollapsed?'':'hidden'}>${icon('pen-tool')}<span>展开工具栏</span></button>
+    </div></section>`;
   finishPrimaryRender();
   const canvas=$('#dos-board-canvas'),previewCanvas=$('#dos-board-preview-canvas'),bounds=canvas.getBoundingClientRect(),dpr=Math.min(2,window.devicePixelRatio||1);
   canvas.width=Math.max(1,Math.floor(bounds.width*dpr));canvas.height=Math.max(1,Math.floor(bounds.height*dpr));
@@ -1977,13 +2193,25 @@ function renderWhiteboard() {
   previewCanvas.width=canvas.width;previewCanvas.height=canvas.height;const previewCtx=previewCanvas.getContext('2d');previewCtx.scale(dpr,dpr);previewCtx.lineCap='round';previewCtx.lineJoin='round';
   boardContext={canvas,ctx,previewCanvas,previewCtx,dpr,width:bounds.width,height:bounds.height,tool,penType:active,shapeType:prefs.shapeType,color:activePrefs.color,opacity:activePrefs.opacity,brushWidth:activePrefs.width,eraserWidth:prefs.eraserWidth,eraserMode:prefs.eraserMode,drawing:false,currentStroke:null,selectedObjectId:null,selectedObjectIds:[],selectionDrag:null,selectionLasso:null,history:page.history,redo:page.redo,page};
   redrawBoard();
+  renderBoardTeachingToolOverlay();
+  $('#dos-board-image-input')?.addEventListener('change', handleBoardImageFile);
   canvas.addEventListener('pointerdown',event=>{
     if(event.button!==undefined&&event.button!==0)return;
     if(boardRemoteControlled){event.preventDefault();setStatus(currentState?.whiteboard?.remote_active?'白板由管理端远程控制。':'远程白板会话已结束，请由管理端重新开始。','info',2500);return;}
     boardInitialToolTapPending=false;
     event.preventDefault();closeBoardPanels();
     try{canvas.setPointerCapture(event.pointerId);}catch{}
-    const point=boardPoint(event,canvas);
+    let point=boardPoint(event,canvas);
+    if(boardContext.tool==='text'||boardContext.tool==='sticky'){
+      openBoardTextEditor(point, boardContext.tool==='sticky');
+      return;
+    }
+    if(boardContext.tool==='pen' && boardActiveTeachingTool){
+      const snapped = snapPointToRulerEdge(point, boardActiveTeachingTool);
+      if(snapped.snapped){
+        point = { x: snapped.x, y: snapped.y, nx: snapped.x / Math.max(1, boardContext.width), ny: snapped.y / Math.max(1, boardContext.height) };
+      }
+    }
     if(boardContext.tool==='select'){
       const objects=boardVisibleObjects(boardContext.history),currentIds=boardSelectedObjectIds(),current=currentIds.length===1?objects.find(item=>item.id===currentIds[0]):null,handle=event.shiftKey||event.metaKey||event.ctrlKey?null:current?boardSelectionHandleAt(current,point):null;
       const selected=handle?current:objects.slice().reverse().find(item=>boardStrokeHitTest(item,point,10)),additive=event.shiftKey||event.metaKey||event.ctrlKey;
@@ -1998,7 +2226,7 @@ function renderWhiteboard() {
       drawBoardSelection();updateBoardSelectionUI();return;
     }
     setBoardSelection([]);updateBoardSelectionUI();
-    const kind=boardContext.tool==='eraser'?'eraser':boardContext.tool==='shape'?'shape':boardContext.penType;
+    const kind=boardContext.tool==='eraser'?'eraser':boardContext.tool==='shape'?'shape':boardContext.tool==='laser'?'laser':boardContext.penType;
     const pressure=event.pointerType==='pen'&&event.pressure>0?event.pressure:1;
     const stroke={id:crypto.randomUUID?.()||`stroke_${Date.now()}_${Math.random().toString(36).slice(2)}`,tool:kind==='eraser'&&boardContext.eraserMode==='stroke'?'erase-strokes':kind,shape:boardContext.shapeType,color:boardContext.color,width:kind==='eraser'?boardContext.eraserWidth:boardContext.brushWidth,opacity:boardContext.opacity,points:[{...point,pressure}]};
     if(stroke.tool==='erase-strokes'){
@@ -2011,7 +2239,13 @@ function renderWhiteboard() {
     if(boardContext?.tool==='select'&&boardContext.selectionLasso){event.preventDefault();boardContext.selectionLasso.current=boardXY(boardPoint(event,canvas));drawBoardLasso();return;}
     if(boardContext?.tool==='select'&&boardContext.selectionDrag){event.preventDefault();const drag=boardContext.selectionDrag;drag.dx=event.clientX-drag.startX;drag.dy=event.clientY-drag.startY;if(drag.kind==='move')drawBoardSelection(drag.dx,drag.dy);else{drag.transform=boardSelectionTransform(drag,boardPoint(event,canvas));drawBoardSelection(0,0,boardApplyObjectTransform(drag.baseObject,drag.transform));}return;}
     if(!boardContext?.drawing||!boardContext.currentStroke){if(boardContext?.tool==='eraser'&&event.pointerType!=='touch')drawBoardEraserCursor(boardPoint(event,canvas));return;}
-    event.preventDefault();const point=boardPoint(event,canvas),stroke=boardContext.currentStroke;
+    event.preventDefault();let point=boardPoint(event,canvas),stroke=boardContext.currentStroke;
+    if(boardContext.tool==='pen' && boardActiveTeachingTool){
+      const snapped = snapPointToRulerEdge(point, boardActiveTeachingTool);
+      if(snapped.snapped){
+        point = { x: snapped.x, y: snapped.y, nx: snapped.x / Math.max(1, boardContext.width), ny: snapped.y / Math.max(1, boardContext.height) };
+      }
+    }
     const pressure=event.pointerType==='pen'&&event.pressure>0?event.pressure:1;
     if(stroke.tool==='erase-strokes'){stroke.points.push({...point,pressure});collectBoardEraserTargets(point);drawBoardEraserCursor(point);return;}
     if(stroke.tool==='shape'){stroke.points[1]={...point,pressure};drawBoardShapePreview();return;}
@@ -2071,7 +2305,15 @@ function drawBoardStroke(stroke,target=boardContext?.ctx){
   if(!target||!stroke?.points?.length||['clear-page','erase-strokes','move-object','transform-object'].includes(stroke.tool))return;
   if(stroke.tool==='shape'||['line','arrow','rect','ellipse','ruler','triangle','protractor','compass','axes'].includes(stroke.tool)){drawBoardShape(target,stroke);return;}
   if(stroke.tool==='text'){const point=boardXY(stroke.points[0]),fontSize=Math.max(10,Math.min(128,Number(stroke.font_size)||32))*Math.max(.35,boardContext.width/1920);target.save();target.globalAlpha=boardStrokeAlpha(stroke);target.fillStyle=stroke.color||'#202124';target.font=`${fontSize}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;target.textBaseline='top';String(stroke.text||'').split(String.fromCharCode(10)).slice(0,8).forEach((line,index)=>target.fillText(line.slice(0,200),point.x,point.y+index*fontSize*1.25,Math.max(fontSize,boardContext.width*.6)));target.restore();return;}
-  if(stroke.tool==='image'){const id=String(stroke.media_id||'');if(!id)return;let image=boardImageCache.get(id);if(!image){image=new Image();boardImageCache.set(id,image);image.onload=()=>{if(activeApp==='whiteboard')redrawBoard();};image.onerror=()=>{boardImageCache.delete(id);setStatus('白板图片资源无法读取。','error',4000);};image.src=`/api/media/image/${encodeURIComponent(id)}`;}if(image.complete&&image.naturalWidth&&stroke.points.length>1){const a=boardXY(stroke.points[0]),b=boardXY(stroke.points[1]);target.drawImage(image,Math.min(a.x,b.x),Math.min(a.y,b.y),Math.max(1,Math.abs(b.x-a.x)),Math.max(1,Math.abs(b.y-a.y)));}return;}
+  if(stroke.tool==='sticky'){
+    const point=boardXY(stroke.points[0]), w=Math.max(140, Math.min(280, (boardContext?.width||1280)*0.19)), h=Math.max(110, w*0.72);
+    target.save(); target.fillStyle=stroke.bg||'#fef08a'; target.strokeStyle='rgba(23,23,26,0.18)'; target.lineWidth=1.5;
+    target.beginPath(); target.roundRect ? target.roundRect(point.x, point.y, w, h, 10) : target.rect(point.x, point.y, w, h); target.fill(); target.stroke();
+    target.fillStyle='#1f2328'; target.font='600 15px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif'; target.textBaseline='top';
+    String(stroke.text||'便签').split('\n').slice(0,5).forEach((line,idx)=>target.fillText(line.slice(0,28), point.x+12, point.y+12+idx*21, w-24));
+    target.restore(); return;
+  }
+  if(stroke.tool==='image'){const srcUrl=stroke.data_url|| (stroke.media_id ? `/api/media/image/${encodeURIComponent(String(stroke.media_id))}` : '');if(!srcUrl)return;const cacheKey=stroke.data_url?stroke.id:String(stroke.media_id);let image=boardImageCache.get(cacheKey);if(!image){image=new Image();boardImageCache.set(cacheKey,image);image.onload=()=>{if(activeApp==='whiteboard')redrawBoard();};image.onerror=()=>{boardImageCache.delete(cacheKey);setStatus('白板图片资源无法读取。','error',4000);};image.src=srcUrl;}if(image.complete&&image.naturalWidth&&stroke.points.length>1){const a=boardXY(stroke.points[0]),b=boardXY(stroke.points[1]);target.drawImage(image,Math.min(a.x,b.x),Math.min(a.y,b.y),Math.max(1,Math.abs(b.x-a.x)),Math.max(1,Math.abs(b.y-a.y)));}return;}
   drawBoardDot(stroke,stroke.points[0],target);for(let index=1;index<stroke.points.length;index++)drawBoardSegment(target,stroke,stroke.points[index-1],stroke.points[index]);
 }
 function boardVisibleHistory(history=boardContext?.history||[]){const lastClear=history.map(item=>item?.tool).lastIndexOf('clear-page');return lastClear<0?history:history.slice(lastClear+1);}
@@ -2125,7 +2367,7 @@ function boardStrokeHitTest(stroke,point,radius){
 }
 function collectBoardEraserTargets(point){if(!boardContext?.currentEraseTargets)return;let changed=false;for(const stroke of boardVisibleObjects()){if(boardContext.currentEraseTargets.has(stroke.id))continue;if(boardStrokeHitTest(stroke,point,boardContext.eraserWidth/2)){boardContext.currentEraseTargets.add(stroke.id);changed=true;}}if(changed)redrawBoard();}
 function drawBoardEraserCursor(point){if(!boardContext?.previewCtx)return;clearBoardPreview();const target=boardXY(point),ctx=boardContext.previewCtx,radius=boardContext.eraserWidth/2;ctx.save();ctx.globalAlpha=.8;ctx.strokeStyle='#007aff';ctx.lineWidth=1.5;ctx.setLineDash([4,3]);ctx.beginPath();ctx.arc(target.x,target.y,radius,0,Math.PI*2);ctx.stroke();ctx.restore();}
-function syncBoardToolbar(){if(!boardContext)return;const toolbar=$('#dos-board-toolbar');toolbar?.querySelectorAll('[data-action="board-select"],[data-action="board-pen"],[data-action="board-eraser"],[data-action="board-shape"]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.action===`board-${boardContext.tool}`)));const pen=toolbar?.querySelector('[data-action="board-pen"] img'),shape=toolbar?.querySelector('[data-action="board-shape"] img');if(pen)pen.src=`/assets/icons/${boardContext.penType==='pencil'?'pencil':boardContext.penType==='highlighter'?'highlighter':boardContext.penType==='brush'||boardContext.penType==='marker'?'paintbrush':'pen-tool'}.svg`;if(shape)shape.src=`/assets/icons/${boardContext.shapeType==='ellipse'?'circle':boardContext.shapeType==='line'?'minus':boardContext.shapeType==='arrow'?'arrow-up-right':boardContext.shapeType==='triangle'?'triangle':'square'}.svg`;toolbar?.querySelector('[data-action="board-pen"] i')?.style.setProperty('--swatch',boardContext.color);updateBoardSelectionUI();}
+function syncBoardToolbar(){if(!boardContext)return;const toolbar=$('#dos-board-toolbar');toolbar?.querySelectorAll('[data-action="board-select"],[data-action="board-pen"],[data-action="board-eraser"],[data-action="board-shape"],[data-action="board-text"],[data-action="board-sticky"],[data-action="board-laser"]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.action===`board-${boardContext.tool}`)));toolbar?.querySelector('[data-action="board-rulers"]')?.setAttribute('aria-pressed',String(Boolean(boardActiveTeachingTool)));const pen=toolbar?.querySelector('[data-action="board-pen"] img'),shape=toolbar?.querySelector('[data-action="board-shape"] img');if(pen)pen.src=`/assets/icons/${boardContext.penType==='pencil'?'pencil':boardContext.penType==='highlighter'?'highlighter':boardContext.penType==='brush'||boardContext.penType==='marker'?'paintbrush':'pen-tool'}.svg`;if(shape)shape.src=`/assets/icons/${boardContext.shapeType==='ellipse'?'circle':boardContext.shapeType==='line'?'minus':boardContext.shapeType==='arrow'?'arrow-up-right':boardContext.shapeType==='triangle'?'triangle':'square'}.svg`;toolbar?.querySelector('[data-action="board-pen"] i')?.style.setProperty('--swatch',boardContext.color);updateBoardSelectionUI();}
 function resizeBoard(){
   if(activeApp!=='whiteboard'||boardContext?.drawing||boardResizeFrame)return;
   const canvas=$('#dos-board-canvas'),rect=canvas?.getBoundingClientRect(),dpr=Math.min(2,window.devicePixelRatio||1);
@@ -2150,6 +2392,237 @@ function openBoardExitDialog(destination='home'){
   overlayRoot.innerHTML='<div class="dos-dialog-backdrop" data-board-exit-backdrop><section class="dos-dialog" role="alertdialog" aria-modal="true" aria-labelledby="dos-board-exit-title"><h2 id="dos-board-exit-title">结束白板会话？</h2><p>离开后会按白板规则清除本次会话笔迹，并保留画布背景与画笔偏好。可先下载当前页图片。</p><div class="dos-dialog-actions"><button class="dos-action" data-action="board-exit-stay">继续绘制</button><button class="dos-action" data-action="board-exit-export">下载当前页 PNG</button><button class="dos-action dos-action--primary" data-action="board-exit-confirm">退出并清空</button></div></section></div>';
   overlayRoot.querySelector('[data-action="board-exit-stay"]')?.focus();
 }
+function openBoardTextEditor(point, isSticky = false) {
+  const layer = $('#dos-board-text-layer');
+  if (!layer || !boardContext) return;
+  layer.hidden = false;
+  const x = Math.max(16, Math.min(boardContext.width - 260, point.x));
+  const y = Math.max(16, Math.min(boardContext.height - 140, point.y));
+  layer.innerHTML = `<div class="dos-board-text-editor" style="left:${x}px;top:${y}px;background:${isSticky ? boardStickyColor : 'rgba(255,255,255,0.96)'}">
+    <textarea rows="3" placeholder="${isSticky ? '输入便签内容…' : '输入文本（支持中文输入法）…'}" autofocus></textarea>
+    <div class="dos-board-text-editor-actions">
+      <button type="button" class="dos-action" data-board-text-cancel>取消</button>
+      <button type="button" class="dos-action dos-action--primary" data-board-text-commit>确认放置</button>
+    </div>
+  </div>`;
+  const ta = layer.querySelector('textarea');
+  ta?.focus();
+  const commit = () => {
+    const val = (ta?.value || '').trim();
+    layer.hidden = true;
+    layer.innerHTML = '';
+    if (!val || !boardContext) return;
+    const item = {
+      id: crypto.randomUUID?.() || `txt_${Date.now()}`,
+      tool: isSticky ? 'sticky' : 'text',
+      text: val,
+      color: boardContext.color || '#202124',
+      bg: boardStickyColor,
+      font_size: 32,
+      opacity: 1,
+      points: [{ x, y, nx: x / Math.max(1, boardContext.width), ny: y / Math.max(1, boardContext.height) }]
+    };
+    boardContext.history.push(item);
+    boardContext.redo.length = 0;
+    redrawBoard();
+    updateBoardHistoryButtons();
+  };
+  layer.querySelector('[data-board-text-cancel]')?.addEventListener('click', () => { layer.hidden = true; layer.innerHTML = ''; });
+  layer.querySelector('[data-board-text-commit]')?.addEventListener('click', commit);
+  ta?.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); commit(); }
+    if (e.key === 'Escape') { e.preventDefault(); layer.hidden = true; layer.innerHTML = ''; }
+  });
+}
+
+function renderBoardTeachingToolOverlay() {
+  const host = $('#dos-board-tools-overlay');
+  if (!host) return;
+  if (!boardActiveTeachingTool) { host.innerHTML = ''; return; }
+  const t = boardActiveTeachingTool;
+  host.innerHTML = `<div class="dos-teaching-tool-widget" data-tool-type="${t.type}" style="left:${t.x}px;top:${t.y}px;transform:translate(-50%,-50%) rotate(${t.angle}deg)">
+    <div class="dos-teaching-tool-body">${renderTeachingToolSvg(t)}</div>
+    <div class="dos-teaching-tool-controls" style="transform:rotate(${-t.angle}deg)">
+      <button type="button" data-tool-rotate="-15" title="逆时针 15°">-15°</button>
+      <button type="button" data-tool-rotate="15" title="顺时针 15°">+15°</button>
+      ${t.type === 'compass' ? `<button type="button" data-tool-radius="-20">半径-</button><button type="button" data-tool-radius="20">半径+</button><button type="button" class="dos-tool-primary" data-tool-draw-circle>画圆</button>` : ''}
+      <button type="button" data-tool-close title="收起教具">×</button>
+    </div>
+  </div>`;
+  const widget = host.querySelector('.dos-teaching-tool-widget');
+  if (!widget) return;
+  let dragging = false, sx = 0, sy = 0, ox = t.x, oy = t.y;
+  widget.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('.dos-teaching-tool-controls')) return;
+    e.stopPropagation();
+    dragging = true; sx = e.clientX; sy = e.clientY; ox = t.x; oy = t.y;
+    try { widget.setPointerCapture(e.pointerId); } catch {}
+  });
+  widget.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    e.stopPropagation();
+    t.x = ox + (e.clientX - sx);
+    t.y = oy + (e.clientY - sy);
+    widget.style.left = `${t.x}px`;
+    widget.style.top = `${t.y}px`;
+  });
+  widget.addEventListener('pointerup', () => { dragging = false; });
+  widget.addEventListener('click', (e) => {
+    const rot = e.target.closest('[data-tool-rotate]');
+    if (rot) { t.angle = (t.angle + Number(rot.dataset.toolRotate) + 360) % 360; renderBoardTeachingToolOverlay(); return; }
+    const rad = e.target.closest('[data-tool-radius]');
+    if (rad) { t.radius = Math.max(40, Math.min(260, (t.radius || 110) + Number(rad.dataset.toolRadius))); renderBoardTeachingToolOverlay(); return; }
+    if (e.target.closest('[data-tool-draw-circle]') && boardContext) {
+      const r = t.radius || 110;
+      const w = Math.max(1, boardContext.width), h = Math.max(1, boardContext.height);
+      boardContext.history.push({
+        id: crypto.randomUUID?.() || `compass_${Date.now()}`,
+        tool: 'shape',
+        shape: 'compass',
+        color: boardContext.color || '#0a84ff',
+        width: Math.max(2, boardContext.brushWidth || 3),
+        opacity: 1,
+        points: [
+          { x: t.x - r, y: t.y - r, nx: (t.x - r) / w, ny: (t.y - r) / h },
+          { x: t.x + r, y: t.y + r, nx: (t.x + r) / w, ny: (t.y + r) / h }
+        ]
+      });
+      boardContext.redo.length = 0;
+      redrawBoard();
+      updateBoardHistoryButtons();
+      setStatus(`已使用圆规绘制圆（r=${Math.round(r)}px）。`, 'info', 2000);
+      return;
+    }
+    if (e.target.closest('[data-tool-close]')) { boardActiveTeachingTool = null; renderBoardTeachingToolOverlay(); syncBoardToolbar(); }
+  });
+}
+
+function insertBoardCoordinateAxes() {
+  if (!boardContext) return;
+  const w = boardContext.width, h = boardContext.height;
+  const x1 = w * 0.16, y1 = h * 0.16, x2 = w * 0.84, y2 = h * 0.84;
+  boardContext.history.push({
+    id: crypto.randomUUID?.() || `axes_${Date.now()}`,
+    tool: 'shape',
+    shape: 'axes',
+    color: '#202124',
+    width: 2.5,
+    opacity: 0.9,
+    points: [
+      { x: x1, y: y1, nx: x1 / w, ny: y1 / h },
+      { x: x2, y: y2, nx: x2 / w, ny: y2 / h }
+    ]
+  });
+  boardContext.redo.length = 0;
+  redrawBoard();
+  updateBoardHistoryButtons();
+}
+
+function plotBoardMathFunction(exprRaw) {
+  if (!boardContext) return;
+  const errEl = $('#dos-board-fn-error');
+  try {
+    const expr = String(exprRaw || '').trim();
+    boardFunctionExpr = expr;
+    const xMin = -10, xMax = 10, yMin = -6, yMax = 6;
+    const segments = sampleFunctionSegments(expr, { xMin, xMax, yMin, yMax, steps: 260 });
+    if (!segments.length) throw new Error('在区间 [-10, 10] 内无可绘制点');
+    const w = boardContext.width, h = boardContext.height;
+    const left = w * 0.16, right = w * 0.84, top = h * 0.16, bottom = h * 0.84;
+    const mapX = (x) => left + ((x - xMin) / (xMax - xMin)) * (right - left);
+    const mapY = (y) => bottom - ((y - yMin) / (yMax - yMin)) * (bottom - top);
+    const objects = [
+      {
+        id: crypto.randomUUID?.() || `axes_${Date.now()}`,
+        tool: 'shape', shape: 'axes', color: '#475569', width: 2, opacity: 0.85,
+        points: [{ x: left, y: top, nx: left / w, ny: top / h }, { x: right, y: bottom, nx: right / w, ny: bottom / h }]
+      },
+      ...segments.map((seg, idx) => ({
+        id: crypto.randomUUID?.() || `fn_${Date.now()}_${idx}`,
+        tool: 'pen',
+        color: boardContext.color === '#ffffff' ? '#0a84ff' : (boardContext.color || '#0a84ff'),
+        width: Math.max(3, boardContext.brushWidth || 3),
+        opacity: 1,
+        points: seg.map((pt) => {
+          const px = mapX(pt.x), py = mapY(pt.y);
+          return { x: px, y: py, nx: px / w, ny: py / h, pressure: 1 };
+        })
+      })),
+      {
+        id: crypto.randomUUID?.() || `fnlbl_${Date.now()}`,
+        tool: 'text',
+        text: `f(x) = ${expr}`,
+        color: boardContext.color === '#ffffff' ? '#0a84ff' : (boardContext.color || '#0a84ff'),
+        font_size: 26,
+        opacity: 1,
+        points: [{ x: left + 12, y: top + 8, nx: (left + 12) / w, ny: (top + 8) / h }]
+      }
+    ];
+    boardContext.history.push({ tool: 'add-objects', id: crypto.randomUUID?.() || `plot_${Date.now()}`, objects, points: [] });
+    boardContext.redo.length = 0;
+    if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
+    closeBoardPanels({ force: true });
+    redrawBoard();
+    updateBoardHistoryButtons();
+    setStatus(`已绘制函数 f(x) = ${expr}`, 'info', 2500);
+  } catch (error) {
+    if (errEl) { errEl.hidden = false; errEl.textContent = error.message || '函数表达式有误'; }
+  }
+}
+
+function handleBoardImageFile(event) {
+  const file = event.target.files?.[0];
+  event.target.value = '';
+  if (!file || !boardContext) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const dataUrl = String(reader.result || '');
+    if (!dataUrl.startsWith('data:image/')) return;
+    const w = boardContext.width, h = boardContext.height;
+    const x1 = w * 0.28, y1 = h * 0.22, x2 = w * 0.72, y2 = h * 0.72;
+    boardContext.history.push({
+      id: crypto.randomUUID?.() || `img_${Date.now()}`,
+      tool: 'image',
+      data_url: dataUrl,
+      points: [{ x: x1, y: y1, nx: x1 / w, ny: y1 / h }, { x: x2, y: y2, nx: x2 / w, ny: y2 / h }]
+    });
+    boardContext.redo.length = 0;
+    redrawBoard();
+    updateBoardHistoryButtons();
+    setStatus('已插入本地图片到白板。', 'info', 2200);
+  };
+  reader.readAsDataURL(file);
+}
+
+async function exportAllBoardPagesPdf() {
+  if (!boardPages.length) return;
+  const savedIdx = boardPageIndex;
+  const urls = [];
+  for (let i = 0; i < boardPages.length; i += 1) {
+    boardPageIndex = i;
+    boardContext = null;
+    renderWhiteboard();
+    const srcCanvas = boardContext?.canvas;
+    if (srcCanvas) {
+      const out = document.createElement('canvas');
+      out.width = srcCanvas.width; out.height = srcCanvas.height;
+      const ctx = out.getContext('2d');
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, out.width, out.height);
+      ctx.drawImage(srcCanvas, 0, 0);
+      urls.push(out.toDataURL('image/png'));
+    }
+  }
+  boardPageIndex = savedIdx;
+  boardContext = null;
+  renderWhiteboard();
+  const win = window.open('', '_blank');
+  if (!win) { setStatus('浏览器阻止了导出窗口，请允许弹窗或改用单页 PNG 导出。', 'error', 4000); return; }
+  win.document.open();
+  win.document.write(buildMultiPagePrintHtml(urls, `ClassNote 白板讲义 (${urls.length} 页)`));
+  win.document.close();
+}
+
 async function exportCurrentBoardPage(){
   const source=boardContext?.canvas;if(!source)return false;
   const output=document.createElement('canvas');output.width=source.width;output.height=source.height;
@@ -2196,43 +2669,64 @@ function diagnosticSnapshot(){
 }
 async function makeScreenFrameBlob(){
   if(!screenCaptureVideo||screenCaptureVideo.readyState<2)throw new Error('屏幕画面尚未准备好。');
-  let scale=Math.min(1,1280/screenCaptureVideo.videoWidth,720/screenCaptureVideo.videoHeight);
+  const fu=readFrameUploadPreferences();
+  const maxW=fu.quality==='compact'?960:1280, maxH=fu.quality==='compact'?540:720;
+  let scale=Math.min(1,maxW/screenCaptureVideo.videoWidth,maxH/screenCaptureVideo.videoHeight);
+  const baseQuality=fu.quality==='compact'?.56:.72;
   for(let attempt=0;attempt<4;attempt++){
     const width=Math.max(1,Math.round(screenCaptureVideo.videoWidth*scale)),height=Math.max(1,Math.round(screenCaptureVideo.videoHeight*scale));
     const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
     canvas.getContext('2d',{alpha:false}).drawImage(screenCaptureVideo,0,0,width,height);
-    const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',Math.max(.45,.68-attempt*.08)));
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',Math.max(.42,baseQuality-attempt*.08)));
     if(blob&&blob.size<=400_000)return {blob,width,height};
     scale*=.78;
   }
   throw new Error('画面压缩后仍超过服务器限制。');
 }
-async function uploadScreenFrame(){
-  if(!screenCaptureStream||screenCaptureBusy||document.hidden)return;
+function rescheduleScreenFrameTimer(){
+  window.clearInterval(screenCaptureTimer);screenCaptureTimer=0;
+  if(!screenCaptureStream)return;
+  const {intervalSec}=readFrameUploadPreferences();
+  if(intervalSec>0)screenCaptureTimer=window.setInterval(()=>void uploadScreenFrame(),intervalSec*1000);
+}
+async function uploadScreenFrame({manual=false}={}){
+  if(!screenCaptureStream||screenCaptureBusy||(document.hidden&&!manual))return false;
   screenCaptureBusy=true;
   try{
     const frame=await makeScreenFrameBlob();
-    const response=await fetch('/api/display/screen-frame',{method:'POST',headers:requestHeaders({'Content-Type':'image/jpeg','X-ClassNote-Frame-Width':String(frame.width),'X-ClassNote-Frame-Height':String(frame.height),'X-ClassNote-Session-Id':screenSessionId,'X-ClassNote-Frame-Id':String(++screenFrameSeq),'X-ClassNote-Route-Id':activeApp,'X-ClassNote-Config-Version':String(appliedConfigRevision),'X-ClassNote-Capture-Type':'screen-capture','X-ClassNote-Protocol-Version':'2'}),body:frame.blob,credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(9000)});
+    const response=await fetch('/api/display/screen-frame',{method:'POST',headers:requestHeaders({'Content-Type':'image/jpeg','X-ClassNote-Frame-Width':String(frame.width),'X-ClassNote-Frame-Height':String(frame.height),'X-ClassNote-Session-Id':screenSessionId,'X-ClassNote-Frame-Id':String(++screenFrameSeq),'X-ClassNote-Route-Id':activeApp,'X-ClassNote-Config-Version':String(appliedConfigRevision),'X-ClassNote-Capture-Type':'last-frame','X-ClassNote-Protocol-Version':'2'}),body:frame.blob,credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(9000)});
     const result=await response.json().catch(()=>null);
     if(!response.ok||result?.success===false)throw new Error(result?.message||`上传失败 (${response.status})`);
-  }catch(error){if(screenCaptureStream&&Date.now()-lastScreenCaptureErrorAt>12000){lastScreenCaptureErrorAt=Date.now();setStatus(`实时画面上传暂停：${error.message}`,'error',4500);}}
+    saveFrameUploadPreferences({lastSuccessAt:Date.now(),lastError:''});
+    if(manual)setStatus('最近画面已回传至管理端。','info',2600);
+    if(activeApp==='settings'&&settingsCategory==='upload')renderSettings();
+    if(quickControlOpen)renderQuickControlCenter();
+    return true;
+  }catch(error){
+    saveFrameUploadPreferences({lastError:error.message||'回传失败'});
+    if(manual||(screenCaptureStream&&Date.now()-lastScreenCaptureErrorAt>12000)){lastScreenCaptureErrorAt=Date.now();setStatus(`最近画面回传异常：${error.message}`,'error',4500);}
+    if(activeApp==='settings'&&settingsCategory==='upload')renderSettings();
+    return false;
+  }
   finally{screenCaptureBusy=false;}
 }
 let lastScreenCaptureErrorAt=0;
 async function startScreenCapture(){
-  if(preview||embeddedApp||safeMode)throw new Error('只允许在正式 Display OS 主终端开启画面预览。');
+  if(preview||embeddedApp||safeMode)throw new Error('只允许在正式 Display OS 主终端开启最近画面回传。');
   if(globalThis.isSecureContext!==true)throw new Error('浏览器仅允许在 HTTPS 安全页面共享真实屏幕；请先为大屏站点配置有效证书。');
   if(!navigator.mediaDevices?.getDisplayMedia)throw new Error('当前浏览器不支持屏幕共享，请在新版 Chromium 浏览器的大屏终端上操作。');
   if(screenCaptureStream)return;
-  const stream=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:{ideal:4,max:6}},audio:false});
+  const stream=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:{ideal:2,max:4}},audio:false});
   const video=document.createElement('video');video.muted=true;video.playsInline=true;video.srcObject=stream;video.style.cssText='position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;left:-10px;top:-10px';
   document.body.append(video);screenCaptureStream=stream;screenCaptureVideo=video;
   try{await video.play();}catch(error){stopScreenCapture();throw new Error(`无法读取共享画面：${error.message}`);}
   for(const track of stream.getVideoTracks())track.addEventListener('ended',()=>stopScreenCapture(),{once:true});
-  await sendHeartbeat();await uploadScreenFrame();
-  screenCaptureTimer=window.setInterval(()=>void uploadScreenFrame(),2500);
-  setStatus('已授权屏幕预览；管理员可查看真实终端画面。','info',4000);
-  renderDiagnostics();
+  await sendHeartbeat();await uploadScreenFrame({manual:true});
+  rescheduleScreenFrameTimer();
+  setStatus('已授权最近画面回传；管理端可按需查看最近静态画面。','info',4000);
+  if(activeApp==='diagnostics')renderDiagnostics();
+  if(activeApp==='settings')renderSettings();
+  if(quickControlOpen)renderQuickControlCenter();
 }
 function stopScreenCapture(){
   window.clearInterval(screenCaptureTimer);screenCaptureTimer=0;
@@ -2241,6 +2735,8 @@ function stopScreenCapture(){
   if(screenCaptureVideo){screenCaptureVideo.pause();screenCaptureVideo.srcObject=null;screenCaptureVideo.remove();screenCaptureVideo=null;}
   if(currentState&&!preview&&!embeddedApp)void sendHeartbeat();
   if(activeApp==='diagnostics')renderDiagnostics();
+  if(activeApp==='settings')renderSettings();
+  if(quickControlOpen)renderQuickControlCenter();
 }
 window.addEventListener('pagehide',()=>{window.clearInterval(screenCaptureTimer);screenCaptureStream?.getTracks().forEach(track=>{try{track.stop();}catch{}});});
 function serverDiagnosticRows(){
@@ -2741,6 +3237,10 @@ async function openApp(id,{remoteControl=false}={}) {
   if(['information','courses','announcements','timer','media'].includes(id)) await refreshState({quiet:true});
   if(revision!==appOpenRevision)return;
   setActiveApp(id);
+  if (screenCaptureStream && readFrameUploadPreferences().uploadOnSwitch) {
+    window.clearTimeout(boardSwitchUploadTimer);
+    boardSwitchUploadTimer = window.setTimeout(() => void uploadScreenFrame(), 650);
+  }
 }
 async function closeToHome() { if(embeddedApp)return;if(activeApp==='whiteboard'&&boardHasContent()){openBoardExitDialog('home');return;}if(activeApp==='whiteboard'){await finalizeBoardExit('home');return;}settingsSubpage='';selectedEntryId=null;windowManager.openMain('home');setActiveApp('home'); }
 async function loadKnowledge({force=false}={}){
@@ -2753,6 +3253,10 @@ let systemLeaving = false;
 async function leaveForClassicOS(){
   if(systemLeaving)return;
   systemLeaving=true;
+  if(inPersistentShell){
+    window.parent.postMessage({type:'classnote:switch-system',target:'classic'},location.origin);
+    return;
+  }
   // A whiteboard session must never be delayed by an exit animation; the server
   // already refuses system changes while the board is active.
   if(preview||safeMode||embeddedApp||activeApp==='whiteboard'||params.get('recover')||!window.ClassNoteSystemTransition){location.replace('/display.html');return;}
@@ -2862,6 +3366,8 @@ workspace.addEventListener('click',event=>{
   if(ovToggle&&activeApp==='settings'){const key=ovToggle.dataset.ovToggle,cur=readOverviewPreferences();writeLocalPref(`classnote.display-os.overview.${terminalId}`,{...readLocalPref(`classnote.display-os.overview.${terminalId}`,{}),[key]:!cur[key]});renderSettings();return;}
   const knToggle=event.target.closest('[data-kn-toggle]');
   if(knToggle&&activeApp==='settings'){const key=knToggle.dataset.knToggle,cur=readKnowledgePreferences();writeLocalPref(`classnote.display-os.knowledge.${terminalId}`,{...readLocalPref(`classnote.display-os.knowledge.${terminalId}`,{}),[key]:!cur[key]});renderSettings();return;}
+  const settingsCatBtn=event.target.closest('[data-settings-cat]');
+  if(settingsCatBtn&&activeApp==='settings'){settingsCategory=settingsCatBtn.dataset.settingsCat||'display';renderSettings();return;}
   const mdToggle=event.target.closest('[data-md-toggle]');
   if(mdToggle&&activeApp==='settings'){const key=mdToggle.dataset.mdToggle,cur=readMediaPreferences();writeLocalPref(`classnote.display-os.media.${terminalId}`,{...readLocalPref(`classnote.display-os.media.${terminalId}`,{}),[key]:!cur[key]});renderSettings();return;}
   const entry=event.target.closest('button[data-entry-id]');if(entry){selectedEntryId=entry.dataset.entryId;knowledgeHistoryOpen=false;knowledgeToolsOpen=false;saveKnowledgeSelection(selectedEntryId);renderKnowledge();return;}
@@ -2875,6 +3381,23 @@ workspace.addEventListener('click',event=>{
   if(swatch&&boardContext){const prefs=readBoardPreferences();updateBoardPenPreference(prefs,'color',swatch);rememberBoardColor(prefs,swatch);boardContext.color=swatch;saveBoardPreferences();const customColor=$('[data-board-custom-color]');if(customColor)customColor.value=swatch;$('#dos-board-settings-panel').querySelectorAll('[data-board-color]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.boardColor.toLowerCase()===swatch.toLowerCase())));updateBoardRecentColorControl();syncBoardToolbar();return;}
   const background=event.target.closest('button[data-board-background]')?.dataset.boardBackground;
   if(background&&BOARD_BACKGROUNDS.includes(background)&&boardContext){const prefs=readBoardPreferences();boardContext.page.background=background;if(background==='custom'){boardContext.page.backgroundColor=boardContext.page.backgroundColor||prefs.backgroundColor;prefs.backgroundColor=boardContext.page.backgroundColor;}prefs.background=background;saveBoardPreferences();$('#dos-board').dataset.background=background;$('#dos-board').style.setProperty('--board-custom-background',boardContext.page.backgroundColor||prefs.backgroundColor);$('#dos-board-settings-panel').querySelectorAll('[data-board-background]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.boardBackground===background)));const color=$('[data-board-custom-background]');if(color)color.value=boardContext.page.backgroundColor||prefs.backgroundColor;return;}
+  const teachingToolBtn = event.target.closest('[data-board-teaching-tool]');
+  if(teachingToolBtn && boardContext){
+    const type = teachingToolBtn.dataset.boardTeachingTool;
+    if(boardActiveTeachingTool?.type === type) boardActiveTeachingTool = null;
+    else boardActiveTeachingTool = createTeachingToolState(type, boardContext.width, boardContext.height);
+    renderBoardTeachingToolOverlay();
+    closeBoardPanels();
+    syncBoardToolbar();
+    return;
+  }
+  const fnPresetBtn = event.target.closest('[data-board-fn-preset]');
+  if(fnPresetBtn && boardContext){
+    const inp = $('#dos-board-fn-input');
+    if(inp) inp.value = fnPresetBtn.dataset.boardFnPreset;
+    boardFunctionExpr = fnPresetBtn.dataset.boardFnPreset;
+    return;
+  }
   const actionControl=event.target.closest('[data-action]');const action=actionControl?.dataset.action;if(!action)return;
   if(action==='home'){void closeToHome();return;}if(action==='launcher'){if(!embeddedApp)openWindowManager();return;}
   if(action==='knowledge-tools'){knowledgeToolsOpen=!knowledgeToolsOpen;renderKnowledge();return;}
@@ -2885,8 +3408,19 @@ workspace.addEventListener('click',event=>{
   if(action==='entry-prev'||action==='entry-next'){stepKnowledgeEntry(action==='entry-next'?1:-1);return;}
   if(action==='media-prev'||action==='media-next'){const items=currentState?.media_queue||[];if(!items.length)return;const nextIndex=Math.max(0,Math.min(items.length-1,selectedMediaIndex+(action==='media-next'?1:-1)));if(nextIndex===selectedMediaIndex)return;selectedMediaIndex=nextIndex;mediaActivityEndedId='';mediaPlayback={mediaId:'',error:'',endedAt:0,lastUpdateAt:0};renderMedia();return;}
   if(action==='media-retry'){const video=$('video[data-dos-media]',primarySurface);mediaPlayback.error='';selectorMediaRetry(video);return;}
-  if(action==='fullscreen'){if(document.fullscreenElement)void document.exitFullscreen?.();else void document.documentElement.requestFullscreen?.().catch(()=>setStatus('浏览器未允许全屏；请在终端本地确认。','error',4000));return;}
+  if(action==='fullscreen'){requestShellFullscreenToggle();return;}
   if(boardRemoteControlled&&action.startsWith('board-')){setStatus('白板由管理端远程控制，当前终端仅显示同步内容。','info',2500);return;}
+  if(action==='board-panel-pin'){boardPanelPinned=!boardPanelPinned;const btn=$('[data-action="board-panel-pin"]');if(btn){btn.setAttribute('aria-pressed',String(boardPanelPinned));btn.textContent=boardPanelPinned?'已固定':'固定面板';}return;}
+  if(action==='board-immersive-toggle'){boardImmersiveCollapsed=!boardImmersiveCollapsed;const root=$('.dos-board-app');if(root)root.dataset.immersiveCollapsed=String(boardImmersiveCollapsed);const fab=$('.dos-board-restore-fab');if(fab)fab.hidden=!boardImmersiveCollapsed;return;}
+  if(action==='board-text'&&boardContext){boardContext.tool='text';setBoardSelection([]);closeBoardPanels();syncBoardToolbar();return;}
+  if(action==='board-sticky'&&boardContext){boardContext.tool='sticky';setBoardSelection([]);closeBoardPanels();syncBoardToolbar();return;}
+  if(action==='board-laser'&&boardContext){boardContext.tool='laser';setBoardSelection([]);closeBoardPanels();syncBoardToolbar();return;}
+  if(action==='board-image'&&boardContext){$('#dos-board-image-input')?.click();return;}
+  if((action==='board-rulers'||action==='board-math')&&boardContext){const target=action==='board-rulers'?'rulers':'math';const opening=$('#dos-board-settings-panel').hidden || $('#dos-board-settings-panel').querySelector(`[data-board-settings="${target}"]`)?.hidden;setBoardSettingsPanel(target,Boolean(opening));$('#dos-board-pages-panel').hidden=true;return;}
+  if(action==='board-insert-axes'&&boardContext){insertBoardCoordinateAxes();closeBoardPanels({force:true});return;}
+  if(action==='board-plot-fn'&&boardContext){plotBoardMathFunction($('#dos-board-fn-input')?.value||boardFunctionExpr);return;}
+  if(action==='board-export-png'&&boardContext){void exportCurrentBoardPage();return;}
+  if(action==='board-export-pdf'&&boardContext){void exportAllBoardPagesPdf();return;}
   if(action==='board-select'&&boardContext){boardContext.tool='select';setBoardSelection([]);closeBoardPanels();syncBoardToolbar();redrawBoard();return;}
   if(action==='board-object-copy'&&boardContext?.selectedObjectId){const ids=boardSelectedObjectIds(),items=boardVisibleObjects().filter(stroke=>ids.includes(stroke.id)),copies=items.map(item=>{const copy=boardTranslateObject(structuredClone(item),{x:18/Math.max(1,boardContext.width),y:18/Math.max(1,boardContext.height)});copy.id=crypto.randomUUID?.()||`stroke_${Date.now()}_${Math.random().toString(36).slice(2)}`;return copy;});if(copies.length===1)boardContext.history.push(copies[0]);else if(copies.length>1)boardContext.history.push({tool:'add-objects',id:crypto.randomUUID?.()||`copy_${Date.now()}`,objects:copies,points:[]});if(copies.length){boardContext.redo.length=0;setBoardSelection(copies.map(item=>item.id));redrawBoard();updateBoardHistoryButtons();}return;}
   if(action==='board-object-delete'&&boardContext?.selectedObjectId){boardContext.history.push({tool:'erase-strokes',id:crypto.randomUUID?.()||`delete_${Date.now()}`,targetIds:boardSelectedObjectIds(),points:[]});boardContext.redo.length=0;setBoardSelection([]);redrawBoard();updateBoardHistoryButtons();return;}
@@ -2907,6 +3441,11 @@ workspace.addEventListener('click',event=>{
   if(action==='board-page-delete'){const index=Number(actionControl.dataset.pageIndex);overlayRoot.innerHTML=`<div class="dos-dialog-backdrop" data-board-dialog-backdrop><section class="dos-dialog" role="alertdialog" aria-modal="true"><h2>删除白板页面？</h2><p>“${escapeHtml(boardPages[index]?.title||'白板页面')}”中的笔迹会被删除。</p><div class="dos-dialog-actions"><button class="dos-action" data-action="cancel-board-clear">取消</button><button class="dos-action dos-action--primary" data-action="confirm-delete-board-page" data-page-index="${index}">删除页面</button></div></section></div>`;return;}
   if((action==='board-pen'||action==='board-eraser'||action==='board-shape')&&boardContext){return;}
   if(action==='board-clear'){openClearBoardDialog();return;}if(action==='board-undo'){undoBoard();return;}if(action==='board-redo'){redoBoard();return;}
+  if(action==='local-theme-toggle'){const next=document.body.dataset.theme==='dark'?'light':'dark';document.body.dataset.theme=next;if(activeApp==='settings')renderSettings();return;}
+  if(action==='frame-upload-toggle'){if(screenCaptureStream)stopScreenCapture();else void startScreenCapture().catch(error=>setStatus(`无法开启最近画面回传：${error.message}`,'error',5000));return;}
+  if(action==='frame-upload-on-switch'){const cur=readFrameUploadPreferences();saveFrameUploadPreferences({uploadOnSwitch:!cur.uploadOnSwitch});renderSettings();return;}
+  if(action==='frame-upload-now'){void uploadScreenFrame({manual:true});return;}
+  if(action==='frame-upload-revoke'){stopScreenCapture();setStatus('已撤销屏幕共享授权并停止回传。','info',3000);return;}
   if(action.startsWith('timer-')){void timerAction(action.slice(6));return;}
 });
 workspace.addEventListener('change',event=>{
@@ -2915,6 +3454,7 @@ workspace.addEventListener('change',event=>{
   if(activeApp==='settings'&&event.target.matches('[data-kn-pref]')){writeLocalPref(`classnote.display-os.knowledge.${terminalId}`,{...readLocalPref(`classnote.display-os.knowledge.${terminalId}`,{}),[event.target.dataset.knPref]:event.target.value});return;}
   if(activeApp==='settings'&&event.target.matches('[data-md-pref]')){writeLocalPref(`classnote.display-os.media.${terminalId}`,{...readLocalPref(`classnote.display-os.media.${terminalId}`,{}),[event.target.dataset.mdPref]:event.target.value});return;}
   if(activeApp==='settings'&&event.target.matches('[data-course-view-select]')){storeCourseView(event.target.value);return;}
+  if(activeApp==='settings'&&event.target.matches('[data-frame-pref]')){const key=event.target.dataset.framePref;const val=key==='intervalSec'?Number(event.target.value):event.target.value;saveFrameUploadPreferences({[key]:val});if(key==='intervalSec')rescheduleScreenFrameTimer();renderSettings();return;}
   if(activeApp==='scenes'&&event.target.matches('[data-rule-field="trigger"]')){const row=primarySurface.querySelector('[data-rule-time-row]');if(row)row.hidden=event.target.value!=='time';}
 });
 overlayRoot.addEventListener('click',event=>{
@@ -2926,6 +3466,15 @@ overlayRoot.addEventListener('click',event=>{
     catch(error){setStatus(`配置导入失败：${error.message}`,'error',6000);}
     return;
   }
+  if(control?.dataset.action==='qc-close'||event.target.matches('[data-quick-control-backdrop]')){closeQuickControlCenter();return;}
+  if(control?.dataset.action==='qc-theme-toggle'){document.body.dataset.theme=document.body.dataset.theme==='dark'?'light':'dark';renderQuickControlCenter();return;}
+  if(control?.dataset.action==='qc-focus-toggle'){applyFocusPreference(!focusMode);renderQuickControlCenter();return;}
+  if(control?.dataset.action==='qc-fullscreen'){closeQuickControlCenter();requestShellFullscreenToggle();return;}
+  if(control?.dataset.action==='qc-open-whiteboard'){closeQuickControlCenter();void openApp('whiteboard');return;}
+  if(control?.dataset.action==='qc-open-upload-settings'){closeQuickControlCenter();settingsCategory='upload';void openApp('settings');return;}
+  if(control?.dataset.action==='open-full-settings'){closeQuickControlCenter();void openApp('settings');return;}
+  if(control?.dataset.action==='frame-upload-toggle'){if(screenCaptureStream)stopScreenCapture();else void startScreenCapture().catch(error=>setStatus(`无法开启最近画面回传：${error.message}`,'error',5000));return;}
+  if(control?.dataset.action==='frame-upload-now'){void uploadScreenFrame({manual:true});return;}
   if(control?.dataset.action==='focus-close'||event.target.matches('[data-focus-backdrop]')){closeFocusCenter();return;}
   if(control?.dataset.action==='focus-setting'){updateFocusPreference(control.dataset.setting,control.getAttribute('aria-checked')!=='true');renderFocusCenter();return;}
   if(control?.dataset.action==='focus-mode-toggle'){applyFocusPreference(!focusMode);renderFocusCenter();return;}
@@ -3060,13 +3609,13 @@ $('#dos-dock').addEventListener('pointerenter',()=>{if(config().dock_auto_hide==
 $('#dos-dock').addEventListener('pointerleave',()=>{if(config().dock_auto_hide===true)window.setTimeout(()=>{if(!dock.matches(':hover')){dockAutoHideRevealed=false;renderSystemChrome();}},180);});
 window.addEventListener('pointermove',revealNavigationAtEdge,{passive:true});
 window.addEventListener('pointerdown',revealNavigationAtEdge,{capture:true});
-$('.dos-topbar').addEventListener('click',event=>{const open=event.target.closest('[data-open-app]');if(open){void openApp(open.dataset.openApp);return;}if(event.target.closest('[data-action="notifications"]'))openNotificationCenter();else if(event.target.closest('[data-action="live-activity-restore"]')){liveActivityPreferences=readLiveActivityPreferences();liveActivityPreferences.visible=true;saveLiveActivityPreferences();renderLiveActivities();}else if(event.target.closest('[data-action="focus-open"]'))renderFocusCenter();else if(event.target.closest('[data-action="home"]'))void closeToHome();else if(event.target.closest('[data-action="launcher"]'))openWindowManager();else if(event.target.closest('[data-action="topbar-toggle"]'))temporarilyHideNavigation('topbar');else if(event.target.closest('[data-action="fullscreen"]')){if(document.fullscreenElement)void document.exitFullscreen?.();else void document.documentElement.requestFullscreen?.().catch(()=>setStatus('浏览器未允许全屏；请在终端本地确认。','error',4000));}});
+$('.dos-topbar').addEventListener('click',event=>{const open=event.target.closest('[data-open-app]');if(open){if(open.dataset.openApp==='settings'){if(quickControlOpen)closeQuickControlCenter();else openQuickControlCenter();return;}void openApp(open.dataset.openApp);return;}if(event.target.closest('[data-action="notifications"]'))openNotificationCenter();else if(event.target.closest('[data-action="live-activity-restore"]')){liveActivityPreferences=readLiveActivityPreferences();liveActivityPreferences.visible=true;saveLiveActivityPreferences();renderLiveActivities();}else if(event.target.closest('[data-action="focus-open"]'))renderFocusCenter();else if(event.target.closest('[data-action="home"]'))void closeToHome();else if(event.target.closest('[data-action="launcher"]'))openWindowManager();else if(event.target.closest('[data-action="topbar-toggle"]'))temporarilyHideNavigation('topbar');else if(event.target.closest('[data-action="fullscreen"]')){requestShellFullscreenToggle();}});
 document.addEventListener('click',event=>{
   const dismiss=event.target.closest('[data-action="announcement-dismiss"]');
   if(dismiss){announcementCenter.dismiss(Number(dismiss.dataset.id),announcementContext());renderAnnouncementLayer();return;}
   if(event.target.closest('[data-open-app],[data-action="home"],[data-action="announcement-open-app"]'))announcementManualAt=Date.now();
 },true);
-document.addEventListener('keydown',event=>{if(event.key==='F2'||event.key==='F3'){event.preventDefault();if(activeApp==='whiteboard')return;const c=config(),target=event.key==='F3'?'dock':'topbar',hidden=target==='topbar'?c.show_topbar===false:c.show_dock===false,visible=target==='topbar'?topbarTemporarilyVisible:dockTemporarilyVisible;if(hidden){if(visible)temporarilyHideNavigation(target);else temporarilyRevealNavigation(target);}return;}if(event.key==='Escape'){if(knowledgeHistoryOpen){event.preventDefault();closeKnowledgeHistoryDrawer();return;}if(activeApp==='settings'&&settingsSubpage==='clock'){event.preventDefault();settingsSubpage='';renderSettings();return;}if(windowManagerOpen){dismissWindowManager();return;}if(liveActivityOpen){liveActivityOpen=false;renderLiveActivities();return;}if(overlayRoot.querySelector('.dos-notification-backdrop')){closeNotificationCenter();return;}if(overlayRoot.querySelector('.dos-focus-backdrop')){closeFocusCenter();return;}if(overlayRoot.firstElementChild){closeBoardDialog();return;}if(activeApp!=='home')void closeToHome();}else if(event.key==='Home'&&event.altKey){event.preventDefault();void closeToHome();}
+document.addEventListener('keydown',event=>{if(event.key==='F2'||event.key==='F3'){event.preventDefault();if(activeApp==='whiteboard')return;const c=config(),target=event.key==='F3'?'dock':'topbar',hidden=target==='topbar'?c.show_topbar===false:c.show_dock===false,visible=target==='topbar'?topbarTemporarilyVisible:dockTemporarilyVisible;if(hidden){if(visible)temporarilyHideNavigation(target);else temporarilyRevealNavigation(target);}return;}if(event.key==='Escape'){if(knowledgeHistoryOpen){event.preventDefault();closeKnowledgeHistoryDrawer();return;}if(activeApp==='settings'&&settingsSubpage==='clock'){event.preventDefault();settingsSubpage='';renderSettings();return;}if(windowManagerOpen){dismissWindowManager();return;}if(liveActivityOpen){liveActivityOpen=false;renderLiveActivities();return;}if(overlayRoot.querySelector('.dos-notification-backdrop')){closeNotificationCenter();return;}if(quickControlOpen){closeQuickControlCenter();return;}if(overlayRoot.querySelector('.dos-focus-backdrop')){closeFocusCenter();return;}if(overlayRoot.firstElementChild){closeBoardDialog();return;}if(activeApp!=='home')void closeToHome();}else if(event.key==='Home'&&event.altKey){event.preventDefault();void closeToHome();}
 else if(!event.target.closest('input,textarea,select,video')&&!overlayRoot.firstElementChild){
   if(activeApp==='knowledge'){
     if(event.key==='ArrowLeft'){event.preventDefault();stepKnowledgeEntry(-1);}

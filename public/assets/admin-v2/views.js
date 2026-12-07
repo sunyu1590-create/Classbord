@@ -1,4 +1,4 @@
-import { displayHomeView, displaySettingsHubView, displaySettingsGroupView, displayModuleSettingsView, displayDesktopEditorView, displaySystemSwitchView } from './display-views.js';
+import { displayHomeView, displayAppPanelView, displaySettingsHubView, displaySettingsGroupView, displayModuleSettingsView, displayDesktopEditorView, displaySystemSwitchView } from './display-views.js';
 import { api } from './api.js';
 import { routes, featureGroups, primaryTabs } from './routes.js';
 import { state, readStored } from './state.js';
@@ -93,7 +93,7 @@ async function knowledge(params = {}) {
     const tags = [...(entry.subject_name ? [chip(entry.subject_name,'blue')] : []), ...(entry.tags||[]).slice(0,3).map(tag=>chip(tag.name || tag))].join('');
     return listRow({ id:entry.id, title:entry.title || '未命名知识点', detail:shortText(entry.content,140), meta:`${formatDate(entry.date)}${tags ? ` · ${tags}` : ''}${entry.pinned ? ` ${chip('置顶','orange')}` : ''}${entry.favorite ? ` ${chip('收藏','blue')}` : ''}`, actions:`<button class="row-icon" data-action="entry-menu" data-id="${attr(entry.id)}" aria-label="${attr(entry.title||'知识点')}更多操作" title="更多操作">${icon('moreVertical')}</button>` });
   });
-  return `${pageHeading('正式记录', `${moneyless(data.total)} 条`, `${button('新建知识点','new-entry','primary','plus')} ${iconButton('更多知识库功能','knowledge-tools','more')}`)}${filters}<div class="knowledge-subnav"><div class="segmented" role="tablist" aria-label="知识内容状态"><button type="button" data-go="knowledge?view=published" aria-current="page">正式记录</button><button type="button" data-go="drafts">草稿</button><button type="button" data-go="scheduled">待发布</button></div><span class="knowledge-result-count">${entries.length}${data.has_more?' 条 · 更多结果':''}</span></div>${entries.length?list(rows):emptyState(q?'没有匹配的知识记录':'还没有知识记录',q?'调整关键词或筛选条件后重试。':'正式知识点、草稿和待发布内容会分别管理。')}${data.has_more?`<div class="pagination"><button class="button" data-action="knowledge-more" data-offset="${Number(params.offset||0)+entries.length}">加载更多</button></div>`:''}`;
+  return `${pageHeading('正式记录', `${moneyless(data.total)} 条`, `${button('新建知识点','new-entry','primary','plus')} ${iconButton('更多知识库功能','knowledge-tools','more')}`)}${filters}<div class="knowledge-subnav"><span class="knowledge-result-count">共 ${moneyless(data.total)} 条正式记录${data.has_more?' · 可加载更多':''}</span></div>${entries.length?list(rows):emptyState(q?'没有匹配的知识记录':'还没有知识记录',q?'调整关键词或筛选条件后重试。':'正式知识点、草稿和待发布内容会分别管理。')}${data.has_more?`<div class="pagination"><button class="button" data-action="knowledge-more" data-offset="${Number(params.offset||0)+entries.length}">加载更多</button></div>`:''}`;
 }
 
 async function editor(params={}) {
@@ -110,7 +110,7 @@ async function contentBucket(route) {
   const map={drafts:['草稿箱','/api/admin/drafts'],scheduled:['待发布','/api/admin/scheduled'],trash:['知识点回收站','/api/admin/trash']};
   const [title,endpoint]=map[route]; const rows=await api(endpoint);
   const items=rows.map(item=>listRow({id:item.id,title:item.title||'未命名知识点',detail:shortText(item.content,120),meta:`${formatDate(item.date)} · ${route==='scheduled'?`计划 ${new Date(item.publish_at).toLocaleString('zh-CN')}`:formatDate(item.updated_at||item.deleted_at)}`,actions:route==='trash'?`${rowAction('恢复','restore-entry',item.id)}${rowAction('永久删除','purge-entry',item.id,'danger')}`:route==='scheduled'?`${rowAction('编辑','edit-scheduled',item.id)}${rowAction('取消定时','cancel-scheduled',item.id,'danger')}`:`${rowAction('编辑','edit-draft',item.date)}${rowAction('删除','delete-draft',item.date,'danger')}`}));
-  return `${pageHeading(title, `${rows.length} 条`, button('新建知识点','new-entry','primary','plus'))}${routeTabs([['knowledge','知识库'],['drafts','草稿箱'],['scheduled','待发布'],['trash','回收站']],route)}${items.length?list(items):emptyState(`${title}为空`,route==='trash'?'移入回收站的记录可以在这里恢复。':'该分类当前没有内容。')}`;
+  return `${pageHeading(title, `${rows.length} 条`, button('新建知识点','new-entry','primary','plus'))}${items.length?list(items):emptyState(`${title}为空`,route==='trash'?'移入回收站的记录可以在这里恢复。':'该分类当前没有内容。')}`;
 }
 
 async function classes() {
@@ -577,6 +577,7 @@ export async function renderRoute(route, params={}) {
     case 'classes': return classes();
     case 'devices': return devices();
     case 'display': return displayHomeView();
+    case 'display-app-panel': return displayAppPanelView(params);
     case 'display-settings': return displaySettingsHubView(params);
     case 'display-settings-group': return displaySettingsGroupView(params);
     case 'display-module-settings': return displayModuleSettingsView(params);

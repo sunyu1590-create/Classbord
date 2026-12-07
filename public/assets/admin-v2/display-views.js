@@ -1,9 +1,7 @@
 import { api } from './api.js';
 import { state } from './state.js';
 import { icon } from './icons.js';
-import { button, esc, attr, listRow, emptyState, pageHeading, chip } from './components.js';
-const option = (value, label, current = '') => `<option value="${attr(value)}" ${String(value) === String(current) ? 'selected' : ''}>${esc(label)}</option>`;
-const list = rows => `<div class="list">${rows.join('')}</div>`;
+import { button, esc, attr, listRow, emptyState, pageHeading } from './components.js';
 import {
   DISPLAY_MODULES,
   DISPLAY_OS_APP_IDS,
@@ -12,6 +10,10 @@ import {
   formatCommandLifecycle,
   searchSettingsFeatures
 } from '../shared/display-feature-registry.js';
+
+const option = (value, label, current = '') =>
+  `<option value="${attr(value)}" ${String(value) === String(current) ? 'selected' : ''}>${esc(label)}</option>`;
+const list = rows => `<div class="list">${rows.join('')}</div>`;
 
 function statusLabel(value) {
   return ({
@@ -51,6 +53,7 @@ async function loadDisplayContext() {
   state.data.set('display-os-system', osSystem);
   state.data.set('display-os-config', osConfig);
   state.data.set('display-settings', saved);
+  state.data.set('display-os-apps', osApps);
   const selected = devices.find(d => d.terminal_id === state.targetId) || null;
   const online = Boolean(selected && (selected.online_state === 'online' || osSystem.online === true));
   return { saved, devices, selected, status, osSystem, osConfig, osApps, wallpapers, displayOsActive, online };
@@ -58,8 +61,10 @@ async function loadDisplayContext() {
 
 /**
  * 1. Refactored Display Control Homepage (展示控制首页)
- * Strictly focused on: Terminal Status -> Real Screen Viewer -> Quick Controls -> Business Entries.
- * Zero giant inline settings forms; Zero system-switch panel on homepage.
+ * - Compact terminal connection summary
+ * - Dual-mode Screen Viewer: 配置渲染 (default) | 最近画面 (NO Live Stream)
+ * - App Task Center (2-col mobile, 3-4 col desktop) for all 8 real apps
+ * - Terminal Management & Business Entries (no duplicate whiteboard/timer cards)
  */
 export async function displayHomeView() {
   const ctx = await loadDisplayContext();
@@ -74,11 +79,9 @@ export async function displayHomeView() {
   const screenH = rh > 0 ? rh : 1080;
   const screenRatio = `${screenW} / ${screenH}`;
 
-  // Default to real frame ('live' if online, 'last' if offline); never silently substitute 'config'
+  // Dual-mode only: 'config' (default) or 'last' (Last Frame)
   const storedSource = state.data.get('display-preview-mode');
-  const activeSource = ['live', 'last', 'config'].includes(storedSource)
-    ? storedSource
-    : (online ? 'live' : 'last');
+  const activeSource = storedSource === 'last' ? 'last' : 'config';
   state.data.set('display-preview-mode', activeSource);
 
   const currentAppId = displayOsActive ? (osApps.current_app || osSystem.current_app || 'home') : (settings.mode || 'standard');
@@ -94,78 +97,90 @@ export async function displayHomeView() {
   const previewRoute = osSystem.active_system === 'display-os' ? '/display-os.html' : '/display.html';
 
   const viewerBody = activeSource === 'config'
-    ? `<div class="display-preview-frame-wrap"><iframe class="display-preview-frame" data-screen-width="${screenW}" data-screen-height="${screenH}" src="${previewRoute}?${attr(previewQuery)}" title="配置模拟预览" loading="lazy"></iframe></div>
-       <div class="cn-screen-meta-bar"><span>来源：配置模拟预览（独立沙箱渲染，非终端实机截图）</span><span>逻辑分辨率 ${screenW}×${screenH}</span></div>`
+    ? `<div class="display-preview-frame-wrap" style="--screen-ratio:${attr(screenRatio)}"><iframe class="display-preview-frame" data-screen-width="${screenW}" data-screen-height="${screenH}" src="${previewRoute}?${attr(previewQuery)}" title="配置渲染预览" loading="lazy"></iframe></div>
+       <div class="cn-screen-meta-bar"><span>配置渲染 · ${esc(systemName(osSystem.active_system))} · 独立隔离预览（无副作用）</span><span>${screenW}×${screenH}</span></div>`
     : `<div class="cn-screen-stage" style="--screen-ratio:${attr(screenRatio)}" data-live-frame data-empty="true">
-         <img data-live-frame-image alt="终端实际画面" hidden>
-         <div class="cn-screen-stage-empty" data-display-frame-status>${!selected ? '请先选择一个目标终端。' : online ? '正在读取终端实际画面…' : '终端当前离线，正在检查最近一次成功回传画面…'}</div>
+         <img data-live-frame-image alt="终端最近回传画面" hidden>
+         <div class="cn-screen-stage-empty" data-display-frame-status>${!selected ? '请先选择一个目标终端。' : '正在读取最近一次成功回传画面…'}</div>
        </div>
        <div class="cn-screen-meta-bar">
-         <span data-frame-source-meta>来源：${activeSource === 'live' ? '实际终端实时画面' : '最近成功回传画面'} · ${esc(systemName(osSystem.active_system))}</span>
-         <span data-frame-freshness-meta>${online ? '等待回传确认' : '离线模式（不自动伪装实时画面）'}</span>
+         <span data-frame-source-meta>最近画面 · 仅显示终端本地授权采集的最后一张有效帧</span>
+         <span data-frame-freshness-meta>${online ? '非实时流' : `离线 · 最后心跳 ${esc(lastSeenText)}`}</span>
        </div>`;
 
-  const quickApps = displayOsActive
-    ? ['information', 'knowledge', 'courses', 'media', 'whiteboard', 'clock']
-    : ['standard', 'information', 'media', 'whiteboard', 'desktop_clock'];
+  const taskApps = [
+    { id: 'knowledge', classicMode: 'standard', label: '知识展示', icon: 'book', summary: '切换记录与翻页' },
+    { id: 'information', classicMode: 'information', label: '综合信息', icon: 'layers', summary: '多模块教学总览' },
+    { id: 'courses', classicMode: 'information', label: '课程与事件', icon: 'calendar', summary: '课表视图与计时' },
+    { id: 'clock', classicMode: 'desktop_clock', label: '桌面时钟', icon: 'clock', summary: '样式与壁纸表盘' },
+    { id: 'whiteboard', classicMode: 'whiteboard', label: '电子白板', icon: 'board', summary: '独立沉浸教学画板' },
+    { id: 'media', classicMode: 'media', label: '媒体库', icon: 'image', summary: '四视图展示与轮播' },
+    { id: 'timer', classicMode: 'countdown', label: '课堂计时', icon: 'clock', summary: '开始、暂停与重置' },
+    { id: 'announcements', classicMode: 'information', label: '班级公告', icon: 'bell', summary: '横幅与全屏通知' }
+  ];
+
+  const taskCardsHtml = taskApps.map(app => {
+    const isActive = displayOsActive ? currentAppId === app.id : settings.mode === app.classicMode && (app.id !== 'courses' && app.id !== 'announcements');
+    return `<button type="button" class="cn-app-task-card" data-go="display-app-panel?app=${attr(app.id)}" data-active="${isActive}">
+      <div class="cn-app-task-head">
+        <span class="cn-app-task-icon">${icon(app.icon)}</span>
+        <span class="cn-app-task-state">${isActive ? (online ? '大屏展示中' : '上次确认') : '进入控制'}</span>
+      </div>
+      <strong class="cn-app-task-title">${esc(app.label)}</strong>
+      <small class="cn-app-task-summary">${esc(app.summary)}</small>
+    </button>`;
+  }).join('');
 
   return `<section class="cn-dc-stack">
-    ${pageHeading('展示控制', selected ? `${selected.terminal_name} · ${online ? '终端在线' : '终端离线'}` : '请选择目标教室终端', button('选择终端', 'choose-target', '', 'device'))}
+    ${pageHeading('展示控制', selected ? `${selected.terminal_name} · ${systemName(osSystem.active_system)}` : '请选择目标教室终端', button('选择终端', 'choose-target', '', 'device'))}
 
-    <section class="cn-terminal-strip" aria-label="终端运行状态">
-      <div class="cn-terminal-metric"><small>目标终端</small><strong>${esc(selected?.terminal_name || '班级默认')}</strong></div>
-      <div class="cn-terminal-metric"><small>连接状态</small>${onlineBadge}</div>
-      <div class="cn-terminal-metric"><small>运行系统</small><strong>${esc(systemName(osSystem.active_system))}</strong></div>
-      <div class="cn-terminal-metric"><small>当前应用</small><strong>${esc(displayOsActive ? appName(currentAppId) : statusLabel(currentAppId))}</strong></div>
-      <div class="cn-terminal-metric"><small>最近心跳</small><strong>${esc(lastSeenText)}</strong></div>
+    <section class="cn-terminal-compact" aria-label="终端状态摘要">
+      <div class="cn-terminal-compact__row">
+        <strong>${esc(selected?.terminal_name || '班级默认')}</strong>
+        ${onlineBadge}
+      </div>
+      <div class="cn-terminal-compact__meta">
+        <span>${esc(systemName(osSystem.active_system))}</span>
+        <span>当前：${esc(displayOsActive ? appName(currentAppId) : statusLabel(currentAppId))}</span>
+        <span>心跳：${esc(lastSeenText)}</span>
+      </div>
     </section>
 
-    <section class="cn-screen-viewer" aria-label="终端画面查看器">
+    <section class="cn-screen-viewer" aria-label="双模式画面查看器">
       <div class="cn-screen-viewer-head">
-        <div class="display-preview-modes" role="tablist" aria-label="画面来源">
-          <button type="button" class="route-tab" role="tab" data-action="display-preview-source" data-source="live" aria-selected="${activeSource === 'live'}">实时画面</button>
+        <div class="display-preview-modes" role="tablist" aria-label="画面模式">
+          <button type="button" class="route-tab" role="tab" data-action="display-preview-source" data-source="config" aria-selected="${activeSource === 'config'}">配置渲染</button>
           <button type="button" class="route-tab" role="tab" data-action="display-preview-source" data-source="last" aria-selected="${activeSource === 'last'}">最近画面</button>
-          <button type="button" class="route-tab" role="tab" data-action="display-preview-source" data-source="config" aria-selected="${activeSource === 'config'}">配置预览</button>
         </div>
         <div class="cn-screen-viewer-tools">
-          <button type="button" class="icon-button" data-action="frame-zoom-in" aria-label="放大画面" title="放大">${icon('plus')}</button>
-          <button type="button" class="icon-button" data-action="frame-zoom-reset" aria-label="重置缩放" title="重置缩放">${icon('refresh')}</button>
-          <button type="button" class="icon-button" data-action="frame-fullscreen" aria-label="全屏查看" title="全屏查看">${icon('fullscreen')}</button>
-          <button type="button" class="icon-button" data-action="refresh-display" aria-label="刷新画面" title="刷新">${icon('refresh')}</button>
+          <button type="button" class="icon-button" data-action="refresh-display" aria-label="刷新画面" title="刷新画面">${icon('refresh')}</button>
+          <button type="button" class="icon-button" data-action="frame-fullscreen" aria-label="全屏查看画面" title="全屏查看">${icon('fullscreen')}</button>
         </div>
       </div>
       ${viewerBody}
     </section>
 
-    <section aria-label="快捷控制">
-      <div class="cn-quick-grid">
-        <button type="button" class="cn-quick-card" data-go="display-settings">${icon('settings')}<strong>终端设置</strong><small>外观、启动器、Dock 与模块</small></button>
-        <button type="button" class="cn-quick-card" data-go="display-desktop-editor" ${displayOsActive ? '' : 'disabled'}>${icon('grid')}<strong>桌面与 Dock 编排</strong><small>可视化排序与壁纸</small></button>
-        <button type="button" class="cn-quick-card" data-go="whiteboard">${icon('board')}<strong>远程白板</strong><small>画笔与页面控制</small></button>
-        <button type="button" class="cn-quick-card" data-go="timers">${icon('clock')}<strong>课堂计时</strong><small>开始、暂停与重置</small></button>
-      </div>
+    <section aria-label="应用任务中心">
+      <div class="cn-section-label"><h2>应用任务中心</h2><span>点击进入对应应用控制面板</span></div>
+      <div class="cn-app-task-grid">${taskCardsHtml}</div>
     </section>
 
-    <section aria-label="快速切换大屏应用">
+    <section aria-label="终端管理入口">
       <div class="cn-settings-group-list">
-        <div class="cn-settings-row" style="cursor:default">
-          <div class="cn-settings-row-main"><strong>切换当前应用</strong></div>
-          <div class="filter-chips">${quickApps.map(id => displayOsActive
-            ? `<button type="button" class="route-tab" data-action="open-display-os-app" data-app-id="${attr(id)}" ${online ? '' : 'disabled'} aria-pressed="${currentAppId === id}">${esc(appName(id))}</button>`
-            : `<button type="button" class="route-tab" data-action="set-mode" data-value="${attr(id)}" aria-pressed="${settings.mode === id}">${esc(statusLabel(id))}</button>`
-          ).join('')}</div>
-        </div>
-      </div>
-    </section>
-
-    <section aria-label="业务与运维入口">
-      <div class="cn-settings-group-list">
+        <button type="button" class="cn-settings-row" data-go="display-settings">
+          <div class="cn-settings-row-main">${icon('settings')}<div class="cn-settings-row-copy"><strong>终端设置</strong><small>外观、导航、展示模块与回传配置</small></div></div>
+          <span class="cn-settings-row-value">${icon('chevron')}</span>
+        </button>
+        ${displayOsActive ? `<button type="button" class="cn-settings-row" data-go="display-desktop-editor">
+          <div class="cn-settings-row-main">${icon('grid')}<div class="cn-settings-row-copy"><strong>桌面与 Dock 编排</strong><small>可视化排序与壁纸设置</small></div></div>
+          <span class="cn-settings-row-value">${icon('chevron')}</span>
+        </button>` : ''}
         <button type="button" class="cn-settings-row" data-go="queue">
           <div class="cn-settings-row-main">${icon('play')}<div class="cn-settings-row-copy"><strong>展示队列</strong><small>管理知识点与媒体播放队列</small></div></div>
           <span class="cn-settings-row-value">${icon('chevron')}</span>
         </button>
         <button type="button" class="cn-settings-row" data-go="display-settings-group?group=advanced">
-          <div class="cn-settings-row-main">${icon('layers')}<div class="cn-settings-row-copy"><strong>自动化规则与配置快照</strong><small>跨终端规则摘要与快照迁移</small></div></div>
+          <div class="cn-settings-row-main">${icon('layers')}<div class="cn-settings-row-copy"><strong>自动化与配置快照</strong><small>跨终端规则摘要与快照迁移</small></div></div>
           <span class="cn-settings-row-value">${icon('chevron')}</span>
         </button>
         <button type="button" class="cn-settings-row" data-go="display-settings-group?group=sync">
@@ -178,24 +193,87 @@ export async function displayHomeView() {
 }
 
 /**
+ * 1b. App Task Control Panel (应用任务控制面板)
+ */
+export async function displayAppPanelView(params = {}) {
+  const appId = String(params.app || 'knowledge');
+  const ctx = await loadDisplayContext();
+  const { selected, osSystem, displayOsActive, online } = ctx;
+  const label = appName(appId);
+  const classicModeMap = { knowledge: 'standard', information: 'information', courses: 'information', clock: 'desktop_clock', whiteboard: 'whiteboard', media: 'media', timer: 'countdown', announcements: 'information' };
+  const moduleSettingsRoute = ['clock', 'whiteboard', 'timers', 'announcements'].includes(appId)
+    ? (appId === 'timer' ? 'timers' : appId)
+    : `display-module-settings?module=${appId === 'information' ? 'overview' : appId}`;
+
+  let controlsHtml = '';
+  if (appId === 'knowledge') {
+    controlsHtml = `<div class="form-actions">
+      <button type="button" class="button" data-action="display-os-app-control" data-app-id="knowledge" data-operation="previous" ${online && displayOsActive ? '' : 'disabled'}>上一条知识点</button>
+      <button type="button" class="button" data-action="display-os-app-control" data-app-id="knowledge" data-operation="next" ${online && displayOsActive ? '' : 'disabled'}>下一条知识点</button>
+      <button type="button" class="button button--quiet" data-go="knowledge">前往知识库</button>
+    </div>`;
+  } else if (appId === 'media') {
+    controlsHtml = `<div class="form-actions">
+      <button type="button" class="button" data-action="display-os-app-control" data-app-id="media" data-operation="previous" ${online && displayOsActive ? '' : 'disabled'}>上一项媒体</button>
+      <button type="button" class="button" data-action="display-os-app-control" data-app-id="media" data-operation="next" ${online && displayOsActive ? '' : 'disabled'}>下一项媒体</button>
+      <button type="button" class="button button--quiet" data-go="media">管理媒体库</button>
+    </div>`;
+  } else if (appId === 'timer') {
+    controlsHtml = `<div class="form-actions">
+      <button type="button" class="button" data-action="display-os-app-control" data-app-id="timer" data-operation="start" ${online && displayOsActive ? '' : 'disabled'}>开始</button>
+      <button type="button" class="button" data-action="display-os-app-control" data-app-id="timer" data-operation="pause" ${online && displayOsActive ? '' : 'disabled'}>暂停</button>
+      <button type="button" class="button" data-action="display-os-app-control" data-app-id="timer" data-operation="reset" ${online && displayOsActive ? '' : 'disabled'}>重置</button>
+      <button type="button" class="button button--quiet" data-go="timers">计时设置</button>
+    </div>`;
+  } else if (appId === 'whiteboard') {
+    controlsHtml = `<div class="form-actions"><button type="button" class="button button--primary" data-go="whiteboard">打开远程协同白板</button></div>`;
+  } else if (appId === 'courses') {
+    controlsHtml = `<div class="form-actions">
+      <button type="button" class="button" data-action="display-os-app-control" data-app-id="courses" data-operation="set-view" data-value="today" ${online && displayOsActive ? '' : 'disabled'}>今日视图</button>
+      <button type="button" class="button" data-action="display-os-app-control" data-app-id="courses" data-operation="set-view" data-value="week" ${online && displayOsActive ? '' : 'disabled'}>完整周</button>
+      <button type="button" class="button button--quiet" data-go="courses">编辑课程表</button>
+    </div>`;
+  } else {
+    controlsHtml = `<div class="form-actions"><button type="button" class="button button--quiet" data-go="${attr(moduleSettingsRoute)}">打开模块管理</button></div>`;
+  }
+
+  return `<section class="cn-dc-stack">
+    ${pageHeading(label, `${selected?.terminal_name || '未选择终端'} · ${online ? '在线' : '离线（无法即时执行）'}`)}
+    <section class="surface" style="padding:16px;border-radius:14px;display:grid;gap:14px">
+      <div class="cn-terminal-compact__row">
+        <strong>切换大屏至「${esc(label)}」</strong>
+        ${online ? '<span class="cn-status-pill cn-status-pill--online">可立即下发</span>' : '<span class="cn-status-pill cn-status-pill--offline">终端离线</span>'}
+      </div>
+      <div class="form-actions">
+        ${displayOsActive
+          ? `<button type="button" class="button button--primary" data-action="open-display-os-app" data-app-id="${attr(appId)}" ${online ? '' : 'disabled'}>切换到大屏显示</button>`
+          : `<button type="button" class="button button--primary" data-action="set-mode" data-value="${attr(classicModeMap[appId] || 'standard')}" ${selected ? '' : 'disabled'}>切换至该展示模式</button>`}
+        <button type="button" class="button" data-go="${attr(moduleSettingsRoute)}">进入模块设置</button>
+      </div>
+      ${controlsHtml}
+    </section>
+  </section>`;
+}
+
+/**
  * 2. Level-1 Terminal Settings Category Hub (一级：终端设置分类中心)
  */
 export async function displaySettingsHubView(params = {}) {
   const ctx = await loadDisplayContext();
-  const { selected, osSystem, osConfig, displayOsActive, saved } = ctx;
+  const { selected, osConfig, displayOsActive, saved } = ctx;
   const activeSys = displayOsActive ? 'display-os' : 'classic';
   const s = displayOsActive ? (osConfig.settings || {}) : (saved.settings || {});
   const query = String(params.q || '');
   const hits = query ? searchSettingsFeatures(query, activeSys) : [];
 
   const summaryFor = catId => {
-    if (catId === 'appearance') return `${s.theme === 'dark' ? '深色' : '浅色'}${displayOsActive ? ` · ${s.topbar_style === 'pill' ? '胶囊顶栏' : s.topbar_style === 'separated' ? '分离顶栏' : '极简顶栏'}` : ''}`;
-    if (catId === 'desktop') return `启动：${appName(s.startup_app || 'home')} · ${(s.desktop_app_ids || DISPLAY_OS_APP_IDS).length} 个入口`;
-    if (catId === 'dock') return `${s.show_dock === false ? '已隐藏' : s.dock_position === 'left' ? '左侧悬浮' : '底部悬浮'} · ${s.dock_auto_hide ? '自动隐藏' : '常显'}`;
-    if (catId === 'modules') return '8 个展示模块配置';
-    if (catId === 'motion') return displayOsActive ? '空间聚焦与减动效适配' : statusLabel(s.display_motion_profile || 'adaptive');
-    if (catId === 'sync') return selected ? (ctx.online ? '在线 · 已同步' : '离线 · 排队策略') : '班级默认配置';
-    if (catId === 'advanced') return `配置版本 v${Number(osConfig.revision || 0)}`;
+    if (catId === 'appearance') return `${s.theme === 'dark' ? '深色' : '浅色'}${displayOsActive ? ` · ${s.topbar_style === 'pill' ? '胶囊' : s.topbar_style === 'separated' ? '分离' : '极简'}` : ''}`;
+    if (catId === 'desktop') return `启动：${appName(s.startup_app || 'home')}`;
+    if (catId === 'dock') return `${s.show_dock === false ? '已隐藏' : s.dock_position === 'left' ? '左侧' : '底部'}`;
+    if (catId === 'modules') return '8 个展示模块';
+    if (catId === 'motion') return displayOsActive ? '动效与减动效' : statusLabel(s.display_motion_profile || 'adaptive');
+    if (catId === 'sync') return selected ? (ctx.online ? '在线' : '离线') : '默认配置';
+    if (catId === 'advanced') return `v${Number(osConfig.revision || 0)}`;
     return '';
   };
 
@@ -232,7 +310,7 @@ export async function displaySettingsHubView(params = {}) {
 }
 
 /**
- * 3. Level-2 Settings Group View (二级：具体领域设置或展示模块列表)
+ * 3. Level-2 Settings Group View (二级：无重复父级菜单、无正文多余返回按钮、真实分类标题)
  */
 export async function displaySettingsGroupView(params = {}) {
   const group = String(params.group || 'appearance');
@@ -261,7 +339,7 @@ export async function displaySettingsGroupView(params = {}) {
       <label class="settings-row"><span class="settings-row__label"><strong>显示顶部系统栏</strong></span><input class="switch" role="switch" name="show_topbar" type="checkbox" ${s.show_topbar !== false ? 'checked' : ''}></label>
       <label class="settings-row"><span class="settings-row__label"><strong>顶栏显示时钟</strong></span><input class="switch" role="switch" name="show_clock" type="checkbox" ${s.show_clock !== false ? 'checked' : ''}></label>
       <label class="settings-row"><span class="settings-row__label"><strong>顶栏显示班级名称</strong></span><input class="switch" role="switch" name="show_class" type="checkbox" ${s.show_class !== false ? 'checked' : ''}></label>
-      <div class="cn-sticky-save-bar field--full"><span class="helper-text">仅更新 Display OS 外观配置，不影响 Classic OS</span><button class="button button--primary" type="submit">保存外观设置</button></div>
+      <div class="cn-sticky-save-bar field--full"><span class="helper-text">仅作用于目标终端的 Display OS</span><button class="button button--primary" type="submit">保存外观设置</button></div>
     </form>`;
   } else if (group === 'dock' && displayOsActive) {
     contentHtml = `<form id="display-os-partial-form" data-partial-group="dock" class="form-grid surface" style="padding:16px;border-radius:14px">
@@ -273,7 +351,7 @@ export async function displaySettingsGroupView(params = {}) {
       <label class="field"><span>玻璃背景强度（%）</span><input name="dock_background_strength" type="number" min="78" max="98" step="1" value="${Number(s.dock_background_strength ?? 90)}" required></label>
       <label class="settings-row"><span class="settings-row__label"><strong>显示全局 Dock</strong></span><input class="switch" role="switch" name="show_dock" type="checkbox" ${s.show_dock !== false ? 'checked' : ''}></label>
       <label class="settings-row"><span class="settings-row__label"><strong>自动隐藏 Dock</strong></span><input class="switch" role="switch" name="dock_auto_hide" type="checkbox" ${s.dock_auto_hide === true ? 'checked' : ''}></label>
-      <div class="cn-sticky-save-bar field--full"><button class="button" type="button" data-go="display-desktop-editor">编排 Dock 固定应用</button><button class="button button--primary" type="submit">保存 Dock 设置</button></div>
+      <div class="cn-sticky-save-bar field--full"><button class="button" type="button" data-go="display-desktop-editor">编排 Dock 应用</button><button class="button button--primary" type="submit">保存 Dock 设置</button></div>
     </form>`;
   } else if (group === 'motion') {
     contentHtml = `<div class="cn-settings-group-list">
@@ -287,8 +365,9 @@ export async function displaySettingsGroupView(params = {}) {
     const lc = formatCommandLifecycle(cmd);
     contentHtml = `<div class="cn-settings-group-list">
       <div class="cn-settings-row" style="cursor:default"><div class="cn-settings-row-copy"><strong>当前终端</strong><small>${esc(selected?.terminal_name || '未选择')}</small></div><span class="cn-settings-row-value">${ctx.online ? '在线' : '离线'}</span></div>
-      <div class="cn-settings-row" style="cursor:default"><div class="cn-settings-row-copy"><strong>最近命令状态</strong><small>${esc(cmd?.command_type || '无')}</small></div><span class="cn-settings-row-value">${esc(lc.label)}</span></div>
-      <button type="button" class="cn-settings-row" data-go="devices"><div class="cn-settings-row-copy"><strong>终端管理与系统切换</strong><small>前往“更多 → 终端管理”切换系统或解绑设备</small></div><span class="cn-settings-row-value">${icon('chevron')}</span></button>
+      <div class="cn-settings-row" style="cursor:default"><div class="cn-settings-row-copy"><strong>最近命令回执</strong><small>${esc(cmd?.command_type || '无')}</small></div><span class="cn-settings-row-value">${esc(lc.label)}</span></div>
+      <div class="cn-settings-row" style="cursor:default"><div class="cn-settings-row-copy"><strong>最近画面回传</strong><small>在大屏“快捷控制中心 → 连接与回传”中本地授权开启</small></div><span class="cn-settings-row-value">按需单帧</span></div>
+      <button type="button" class="cn-settings-row" data-go="devices"><div class="cn-settings-row-copy"><strong>终端管理与系统切换</strong><small>前往“更多 → 终端管理”切换运行系统</small></div><span class="cn-settings-row-value">${icon('chevron')}</span></button>
     </div>`;
   } else if (group === 'advanced') {
     const [snapRes, autoRes] = displayOsActive
@@ -310,7 +389,6 @@ export async function displaySettingsGroupView(params = {}) {
       </section>
     </div>`;
   } else {
-    // Classic OS Appearance fallback
     contentHtml = `<form id="display-settings-form" class="form-grid surface" style="padding:16px;border-radius:14px">
       <label class="field"><span>Classic OS 主题</span><select name="theme">${[['dark', '深色'], ['light', '浅色'], ['system', '跟随系统']].map(([v, l]) => option(v, l, s.theme || 'dark')).join('')}</select></label>
       <label class="field"><span>知识标题字号（px）</span><input name="title_size" type="number" min="40" max="88" value="${Number(s.title_size || 58)}" required></label>
@@ -321,7 +399,6 @@ export async function displaySettingsGroupView(params = {}) {
   }
 
   return `<section class="cn-dc-stack">
-    ${pageHeading(cat.label, `${selected?.terminal_name || '班级默认'} · ${systemName(activeSys)}`, button('返回设置中心', 'go-display-settings', 'quiet', 'back'))}
     <div class="cn-settings-shell cn-settings-shell--split">
       <div class="desktop-only">${sidebarHtml}</div>
       <div>${contentHtml}</div>
@@ -330,7 +407,7 @@ export async function displaySettingsGroupView(params = {}) {
 }
 
 /**
- * 4. Level-2/3 Display Module Settings View (展示模块详细设置)
+ * 4. Level-2/3 Display Module Settings View
  */
 export async function displayModuleSettingsView(params = {}) {
   const modId = String(params.module || 'overview');
@@ -368,19 +445,18 @@ export async function displayModuleSettingsView(params = {}) {
   }
 
   return `<section class="cn-dc-stack">
-    ${pageHeading(mod.label, `${ctx.selected?.terminal_name || '班级默认'} · 模块展示配置`, button('返回模块列表', 'go-display-modules', 'quiet', 'back'))}
     <form id="display-os-partial-form" data-partial-group="module:${attr(modId)}" class="form-grid surface" style="padding:16px;border-radius:14px">
       ${fieldsHtml}
       <div class="cn-sticky-save-bar field--full">
-        <span class="helper-text">保存后合并写入当前目标终端配置</span>
-        <button class="button button--primary" type="submit">保存模块配置</button>
+        <span class="helper-text">保存后同步至目标终端配置</span>
+        <button class="button button--primary" type="submit">保存${esc(mod.label)}配置</button>
       </div>
     </form>
   </section>`;
 }
 
 /**
- * 5. Level-3 Visual Desktop & Dock Editor (可视化桌面与 Dock 编辑器)
+ * 5. Level-3 Visual Desktop & Dock Editor
  */
 export async function displayDesktopEditorView() {
   const ctx = await loadDisplayContext();
@@ -401,10 +477,9 @@ export async function displayDesktopEditorView() {
   };
 
   return `<section class="cn-dc-stack">
-    ${pageHeading('桌面与 Dock 编排', `${ctx.selected?.terminal_name || '班级默认'} · 可视化排序与壁纸`, button('返回设置中心', 'go-display-settings', 'quiet', 'back'))}
     <form id="display-os-partial-form" data-partial-group="desktop-editor" class="cn-visual-editor-grid">
       <div class="surface" style="padding:16px;border-radius:14px">
-        <div class="display-os-desktop-preview-heading" style="margin-bottom:10px"><strong>实时比例预览（16:9）</strong><span>编辑时本地即时更新，保存后同步大屏</span></div>
+        <div class="display-os-desktop-preview-heading" style="margin-bottom:10px"><strong>实时比例预览（16:9）</strong><span>编辑时本地即时更新</span></div>
         <div class="display-os-desktop-preview-screen" data-display-os-desktop-preview data-theme="${s.theme === 'dark' ? 'dark' : 'light'}" style="--preview-columns:${Number(s.desktop_grid_columns) || 6};--preview-icon-size:${Number(s.desktop_icon_size) || 64}px;--preview-gap:${Number(s.desktop_tile_gap) || 16}px;--preview-dock-size:${Number(s.dock_item_size) || 52}px;--preview-dock-icon:${Number(s.dock_icon_size) || 24}px;--preview-dock-gap:${Number(s.dock_gap) || 6}px;--preview-dock-strength:${Number(s.dock_background_strength) || 90}%;--preview-wallpaper:${s.desktop_wallpaper_id ? `url('/api/media/image/${attr(s.desktop_wallpaper_id)}')` : 'none'}" data-dock-position="${attr(s.dock_position || 'bottom')}" data-dock-alignment="${attr(s.dock_alignment || 'center')}" data-labels-visible="${s.desktop_labels_visible !== false}" data-dock-visible="${s.show_dock !== false}">
           <div class="display-os-desktop-preview-apps">${DISPLAY_OS_APP_IDS.map(id => `<div class="display-os-desktop-preview-app" data-preview-app-id="${id}" ${desktopIds.includes(id) ? '' : 'hidden'}><span>${icon(DISPLAY_OS_APP_META[id]?.icon || 'grid')}</span><small>${esc(appName(id))}</small></div>`).join('')}</div>
           <div class="display-os-desktop-preview-dock" data-preview-dock data-dock-position="${attr(s.dock_position || 'bottom')}" data-dock-alignment="${attr(s.dock_alignment || 'center')}">${DISPLAY_OS_APP_IDS.map(id => `<span class="display-os-desktop-preview-dock-item" data-preview-dock-id="${id}" ${dockIds.includes(id) ? '' : 'hidden'}>${icon(DISPLAY_OS_APP_META[id]?.icon || 'grid')}</span>`).join('')}</div>
@@ -428,7 +503,7 @@ export async function displayDesktopEditorView() {
 }
 
 /**
- * 6. System Switch Page under More -> 终端管理 -> 系统切换 (系统切换独立页)
+ * 6. System Switch Page under More -> 终端管理 -> 系统切换
  */
 export async function displaySystemSwitchView() {
   const ctx = await loadDisplayContext();
@@ -439,15 +514,19 @@ export async function displaySystemSwitchView() {
   return `<section class="cn-dc-stack">
     ${pageHeading('终端系统切换', selected ? `${selected.terminal_name} · ${online ? '在线' : '离线'}` : '请先选择目标终端', button('选择终端', 'choose-target', '', 'device'))}
 
-    <section class="cn-terminal-strip">
-      <div class="cn-terminal-metric"><small>目标终端</small><strong>${esc(selected?.terminal_name || '未选择终端')}</strong></div>
-      <div class="cn-terminal-metric"><small>连接状态</small>${online ? '<span class="cn-status-pill cn-status-pill--online">在线</span>' : '<span class="cn-status-pill cn-status-pill--offline">离线</span>'}</div>
-      <div class="cn-terminal-metric"><small>当前运行系统</small><strong>${esc(systemName(active))}</strong></div>
-      <div class="cn-terminal-metric"><small>目标系统</small><strong>${esc(systemName(desired))}</strong></div>
+    <section class="cn-terminal-compact">
+      <div class="cn-terminal-compact__row">
+        <strong>${esc(selected?.terminal_name || '未选择终端')}</strong>
+        ${online ? '<span class="cn-status-pill cn-status-pill--online">在线</span>' : '<span class="cn-status-pill cn-status-pill--offline">离线</span>'}
+      </div>
+      <div class="cn-terminal-compact__meta">
+        <span>当前：${esc(systemName(active))}</span>
+        <span>目标：${esc(systemName(desired))}</span>
+      </div>
     </section>
 
     <section class="surface" style="padding:16px;border-radius:14px">
-      <p class="helper-text" style="margin-top:0">Classic OS 与 Display OS 的外观、字号与布局配置相互独立，切换系统不会覆盖另一套系统的已保存设置。切换过程将在终端确认渲染完成后结束，离线时仅排队不会误报成功。</p>
+      <p class="helper-text" style="margin-top:0">Classic OS 与 Display OS 的外观、字号与布局配置相互独立，切换系统不会覆盖另一套系统的已保存设置。双向切换完整保留大屏当前全屏状态与原有切换动画。</p>
       ${osSystem.last_error ? `<p class="receipt-error">上次切换异常：${esc(osSystem.last_error)}</p>` : ''}
       <div class="screen-style-options">
         <button type="button" class="style-option" data-action="set-display-system" data-value="classic" aria-pressed="${active === 'classic' && desired === 'classic'}" ${!selected ? 'disabled' : ''}>
@@ -458,7 +537,7 @@ export async function displaySystemSwitchView() {
         <button type="button" class="style-option" data-action="set-display-system" data-value="display-os" aria-pressed="${active === 'display-os' && desired === 'display-os'}" ${!selected ? 'disabled' : ''}>
           <span class="style-swatch style-swatch--apple">ClassNote<br>Display OS</span>
           <strong>Display OS（现代系统）</strong>
-          <small>Bento 启动器、融合上下文 Dock 与四视图媒体中心。</small>
+          <small>Bento 启动器、融合上下文 Dock 与独立沉浸白板。</small>
         </button>
       </div>
     </section>

@@ -1,22 +1,46 @@
 :root {
   color-scheme: light;
-  --cn-bg: #f2f2f7;
-  --cn-surface: #fff;
-  --cn-surface-2: #e5e5ea;
+  --cn-bg: #f2f2f5;
+  --cn-surface: #ffffff;
+  --cn-surface-2: #eaeaee;
   --cn-surface-3: #f7f7fa;
-  --cn-text: #1c1c1e;
-  --cn-muted: #636366;
+  --cn-text: #17171a;
+  --cn-muted: #74747d;
   --cn-subtle: #8e8e93;
-  --cn-line: rgba(60, 60, 67, .16);
-  --cn-blue: #007aff;
-  --cn-blue-soft: rgba(0, 122, 255, .11);
+  --cn-disabled: #aeaeb2;
+  --cn-line: #dedee3;
+  --cn-divider: rgba(60, 60, 67, .12);
+  --cn-blue: #0878db;
+  --cn-blue-soft: rgba(8, 120, 219, .12);
   --cn-green: #248a3d;
   --cn-orange: #c93400;
   --cn-red: #d70015;
-  --cn-glass: rgba(255, 255, 255, .94);
-  --cn-glass-border: rgba(255, 255, 255, .72);
-  --cn-shadow: 0 12px 36px rgba(22, 24, 32, .12);
-  --cn-shadow-soft: 0 2px 12px rgba(22, 24, 32, .06);
+  --cn-focus-ring: rgba(8, 120, 219, .45);
+  --cn-overlay: rgba(16, 16, 20, .38);
+  --cn-glass: rgba(255, 255, 255, .92);
+  --cn-glass-border: rgba(60, 60, 67, .14);
+  --cn-shadow: 0 12px 36px rgba(22, 24, 32, .10);
+  --cn-shadow-soft: 0 2px 12px rgba(22, 24, 32, .05);
+
+  /* Semantic aliases so every module/view inherits the active theme cleanly */
+  --page: var(--cn-bg);
+  --surface: var(--cn-surface);
+  --surface-raised: var(--cn-surface);
+  --surface-muted: var(--cn-surface-2);
+  --text-primary: var(--cn-text);
+  --text-secondary: var(--cn-muted);
+  --text-muted: var(--cn-muted);
+  --text-disabled: var(--cn-disabled);
+  --border: var(--cn-line);
+  --divider: var(--cn-divider);
+  --accent: var(--cn-blue);
+  --accent-surface: var(--cn-blue-soft);
+  --danger: var(--cn-red);
+  --success: var(--cn-green);
+  --focus-ring: var(--cn-focus-ring);
+  --overlay: var(--cn-overlay);
+  --glass: var(--cn-glass);
+
   --cn-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --cn-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
   --cn-space-1: 4px;
@@ -28,8 +52,8 @@
   --cn-space-8: 32px;
   --cn-radius-sm: 10px;
   --cn-radius-md: 14px;
-  --cn-radius-lg: 20px;
-  --cn-radius-xl: 26px;
+  --cn-radius-lg: 18px;
+  --cn-radius-xl: 24px;
   --cn-glass-blur: 24px;
   --cn-motion-fast: 140ms;
   --cn-motion-normal: 240ms;
@@ -50,23 +74,27 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --cn-bg: #000;
+  --cn-bg: #101012;
   --cn-surface: #1c1c1e;
-  --cn-surface-2: #2c2c2e;
-  --cn-surface-3: #242426;
-  --cn-text: #f5f5f7;
-  --cn-muted: #98989f;
-  --cn-subtle: #76767c;
-  --cn-line: rgba(235, 235, 245, .14);
-  --cn-blue: #0a84ff;
-  --cn-blue-soft: rgba(10, 132, 255, .18);
+  --cn-surface-2: #28282c;
+  --cn-surface-3: #242428;
+  --cn-text: #f5f5f5;
+  --cn-muted: #a1a1aa;
+  --cn-subtle: #76767f;
+  --cn-disabled: #63636a;
+  --cn-line: #343438;
+  --cn-divider: rgba(235, 235, 245, .14);
+  --cn-blue: #479fff;
+  --cn-blue-soft: rgba(71, 159, 255, .18);
   --cn-green: #30d158;
   --cn-orange: #ff9f0a;
   --cn-red: #ff453a;
-  --cn-glass: rgba(34, 34, 36, .93);
-  --cn-glass-border: rgba(255, 255, 255, .11);
-  --cn-shadow: 0 16px 44px rgba(0, 0, 0, .4);
-  --cn-shadow-soft: 0 2px 16px rgba(0, 0, 0, .24);
+  --cn-focus-ring: rgba(71, 159, 255, .52);
+  --cn-overlay: rgba(0, 0, 0, .58);
+  --cn-glass: rgba(28, 28, 30, .92);
+  --cn-glass-border: rgba(255, 255, 255, .12);
+  --cn-shadow: 0 16px 44px rgba(0, 0, 0, .45);
+  --cn-shadow-soft: 0 2px 16px rgba(0, 0, 0, .26);
 }
 
 @media (prefers-reduced-motion: reduce) {
