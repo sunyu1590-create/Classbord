@@ -791,7 +791,54 @@ function finishPrimaryRender() {
   return primary;
 }
 function renderHome() {
-  primarySurface.innerHTML = `<section class="dos-home"><div class="dos-desktop-wallpaper" aria-hidden="true"></div><div class="dos-app-grid">${orderedDisplayApps(config().desktop_app_ids).map(tile).join('')}<button class="dos-app-tile dos-launcher-tile" data-action="launcher"><span class="dos-app-icon">${icon('layout-grid')}</span><span>多任务</span></button></div></section>`;
+  const configuredApps = orderedDisplayApps(config().desktop_app_ids);
+  const now = new Date();
+  const timeZone = currentState?.settings?.time_zone || 'Asia/Shanghai';
+  const timeStr = (() => {
+    try { return new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone }).format(now); }
+    catch { return now.toTimeString().slice(0, 5); }
+  })();
+  const dateStr = (() => {
+    try { return new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long', timeZone }).format(now); }
+    catch { return ''; }
+  })();
+  const lifecycle = deriveCourseLifecycle(currentState || {}, now);
+  const courseSub = lifecycle.current?.course
+    ? `正在上课 · ${lifecycle.current.course.title}`
+    : lifecycle.next?.course
+      ? `下一节 · ${lifecycle.next.course.title} (${lifecycle.next.course.start_time})`
+      : lifecycle.totalCount ? '今日课程已结束' : '今日无课程安排';
+  const latestEntry = entries[0] || null;
+  const knowledgeSub = latestEntry
+    ? String(latestEntry.title || '未命名知识点')
+    : '当前班级暂无正式知识记录';
+  const knowledgeExcerpt = latestEntry
+    ? stripMarkdownPreview(latestEntry.content).slice(0, 88)
+    : '在管理端发布知识后，这里会实时展示最新内容摘要。';
+
+  const bentoCards = configuredApps.map(item => {
+    if (item.id === 'information') {
+      return `<button type="button" class="dos-bento-card dos-bento-card--large dos-bento-card--info" data-open-app="information">
+        <div class="dos-bento-head"><span class="dos-bento-icon">${icon(item.icon)}</span><span class="dos-bento-kicker">${escapeHtml(item.name)}</span></div>
+        <time class="dos-bento-clock" data-bento-clock>${escapeHtml(timeStr)}</time>
+        <div class="dos-bento-meta">${escapeHtml(dateStr)}</div>
+        <p class="dos-bento-foot">${escapeHtml(courseSub)}</p>
+      </button>`;
+    }
+    if (item.id === 'knowledge') {
+      return `<button type="button" class="dos-bento-card dos-bento-card--large dos-bento-card--knowledge" data-open-app="knowledge">
+        <div class="dos-bento-head"><span class="dos-bento-icon">${icon(item.icon)}</span><span class="dos-bento-kicker">${escapeHtml(item.name)}</span></div>
+        <strong class="dos-bento-title">${escapeHtml(knowledgeSub)}</strong>
+        <p class="dos-bento-excerpt">${escapeHtml(knowledgeExcerpt)}</p>
+      </button>`;
+    }
+    return `<button type="button" class="dos-bento-card dos-bento-card--compact" data-open-app="${item.id}">
+      <span class="dos-bento-icon">${icon(item.icon)}</span>
+      <span class="dos-bento-label">${escapeHtml(item.name)}</span>
+    </button>`;
+  }).join('');
+
+  primarySurface.innerHTML = `<section class="dos-home dos-bento-launcher"><div class="dos-desktop-wallpaper" aria-hidden="true"></div><div class="dos-bento-grid">${bentoCards}<button type="button" class="dos-bento-card dos-bento-card--compact dos-launcher-tile" data-action="launcher"><span class="dos-bento-icon">${icon('layout-grid')}</span><span class="dos-bento-label">多任务</span></button></div></section>`;
   syncDesktopWallpaper();
   finishPrimaryRender();
 }
@@ -973,9 +1020,9 @@ function renderKnowledge() {
     <button type="button" data-action="entry-next" ${entries.length<2 && knowledgePageIndex>=knowledgePages.length-1?'disabled':''}>下一条</button>
   </nav>`;
 
-  primarySurface.innerHTML = `<section class="dos-app-view dos-knowledge-shell" data-mode="${prefs.mode}" data-font-scale="${prefs.fontScale}">${prefs.mode === 'immersive' ? '' : toolsHtml}<div class="dos-knowledge-stage"><article class="dos-knowledge-article" data-entry-id="${escapeHtml(selected.id)}" data-short="${isShort}"><header class="dos-knowledge-meta">${subject ? `<span class="dos-knowledge-tag">${escapeHtml(subject)}</span>` : ''}${prefs.showDate ? `<time>${escapeHtml(dateString(selected.date))}</time>` : ''}<span>${Math.max(index, 0) + 1} / ${entries.length}</span></header><h1>${escapeHtml(selected.title || '未命名知识点')}</h1><div class="dos-knowledge-content markdown-body">${html}</div></article></div>${navHtml}</section>`;
+  primarySurface.innerHTML = `<section class="dos-app-view dos-knowledge-shell" data-mode="${prefs.mode}" data-font-scale="${prefs.fontScale}">${prefs.mode === 'immersive' ? '' : toolsHtml}<div class="dos-knowledge-stage"><article class="dos-knowledge-article" data-entry-id="${escapeHtml(selected.id)}" data-short="${isShort}"><header class="dos-knowledge-meta">${subject ? `<span class="dos-knowledge-tag">${escapeHtml(subject)}</span>` : ''}${prefs.showDate ? `<time>${escapeHtml(dateString(selected.date))}</time>` : ''}<span>${Math.max(index, 0) + 1} / ${entries.length}</span></header><h1>${escapeHtml(selected.title || '未命名知识点')}</h1><div class="dos-knowledge-content markdown-body">${html}</div></article></div></section>`;
   finishPrimaryRender();
-
+  setDockContext(`<button type="button" class="dos-dock-ctx-btn" data-action="entry-prev" ${entries.length<2 && knowledgePageIndex<=0?'disabled':''} aria-label="上一条">${icon('chevron-left')}</button><span class="dos-dock-ctx-counter" data-knowledge-dock-counter>${Math.max(index,0)+1} / ${entries.length}</span><button type="button" class="dos-dock-ctx-btn" data-action="entry-next" ${entries.length<2 && knowledgePageIndex>=knowledgePages.length-1?'disabled':''} aria-label="下一条">${icon('chevron-right')}</button><span class="dos-dock-ctx-sep" aria-hidden="true"></span><button type="button" class="dos-dock-ctx-btn" data-action="knowledge-history" aria-label="历史记录" title="历史记录">${icon('history')}</button>`, { activate: true });
   requestAnimationFrame(() => applyKnowledgeSemanticPagination(selected));
   const stage = $('.dos-knowledge-stage', primarySurface);
   if (stage && typeof ResizeObserver === 'function') {
@@ -1346,10 +1393,32 @@ function handleClockEditorClick(event){const control=event.target.closest('butto
 workspace.addEventListener('change',event=>{if(!event.target.matches('[data-clock-wallpaper-file]'))return;const file=event.target.files?.[0];if(!file)return;if(!['image/png','image/jpeg','image/webp'].includes(file.type)||file.size>2*1024*1024){setStatus('壁纸仅支持 PNG、JPEG 或 WebP，且不超过 2 MB。','error',4500);event.target.value='';return;}const reader=new FileReader();reader.onerror=()=>setStatus('读取壁纸失败，请重试。','error',3500);reader.onload=()=>{const prefs=readClockPreferences();prefs.wallpaper=String(reader.result||'');prefs.background='wallpaper';if(!saveClockPreferences()){setStatus('壁纸无法保存在此终端的浏览器存储中。','error',4500);return;}applyClockPreferences();renderClockEditor();setStatus('本地壁纸已应用到时钟预览。','info',2000);};reader.readAsDataURL(file);});
 function bindMediaPlayer(item){}
 function selectorMediaRetry(video){if(!video)return;try{video.load();void video.play().catch(()=>setStatus('已重新加载媒体；浏览器阻止自动播放，请点按播放。','info',3500));}catch{setStatus('媒体重新加载失败。','error',3500);}renderLiveActivities();}
+let dockMode = 'system'; // 'system' | 'context'
+let dockContextHtml = '';
+let dockIndicatorTimer = 0;
+let dockIndicatorInitialized = false;
+const screenSessionId = safeRandomId();
+let screenFrameSeq = 0;
+
+function setDockContext(html, { activate = true } = {}) {
+  dockContextHtml = html || '';
+  if (activate && dockContextHtml) dockMode = 'context';
+  else if (!dockContextHtml) dockMode = 'system';
+  renderDock();
+}
+
 const mediaController = new DisplayMediaController({
   host: primarySurface,
   icon,
   escapeHtml,
+  useUnifiedDock: true,
+  onContextDockUpdate: html => {
+    dockContextHtml = html;
+    if (activeApp === 'media' && dockMode !== 'system-manual') {
+      dockMode = 'context';
+    }
+    renderDock();
+  },
   getQueue: () => currentState?.media_queue || [],
   getClassId: () => currentState?.class_info?.id || 'default',
   getPreferences: readMediaPreferences,
@@ -2143,7 +2212,7 @@ async function uploadScreenFrame(){
   screenCaptureBusy=true;
   try{
     const frame=await makeScreenFrameBlob();
-    const response=await fetch('/api/display/screen-frame',{method:'POST',headers:requestHeaders({'Content-Type':'image/jpeg','X-ClassNote-Frame-Width':String(frame.width),'X-ClassNote-Frame-Height':String(frame.height)}),body:frame.blob,credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(9000)});
+    const response=await fetch('/api/display/screen-frame',{method:'POST',headers:requestHeaders({'Content-Type':'image/jpeg','X-ClassNote-Frame-Width':String(frame.width),'X-ClassNote-Frame-Height':String(frame.height),'X-ClassNote-Session-Id':screenSessionId,'X-ClassNote-Frame-Id':String(++screenFrameSeq),'X-ClassNote-Route-Id':activeApp,'X-ClassNote-Config-Version':String(appliedConfigRevision),'X-ClassNote-Capture-Type':'screen-capture','X-ClassNote-Protocol-Version':'2'}),body:frame.blob,credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(9000)});
     const result=await response.json().catch(()=>null);
     if(!response.ok||result?.success===false)throw new Error(result?.message||`上传失败 (${response.status})`);
   }catch(error){if(screenCaptureStream&&Date.now()-lastScreenCaptureErrorAt>12000){lastScreenCaptureErrorAt=Date.now();setStatus(`实时画面上传暂停：${error.message}`,'error',4500);}}
@@ -2463,53 +2532,86 @@ if (!embeddedApp) windowManager.subscribe(() => { applyWindowLayout(); renderDoc
 function renderDock() {
   const active = activeApp;
   const configured = config();
-  const allDockApps=orderedDisplayApps(configured.dock_app_ids);
-  const windowState=windowManager.snapshot;
-  const previousScrollLeft=dock.scrollLeft;
-  dock.dataset.compact='false';
-  dock.setAttribute('aria-label','应用 Dock');
-  dock.innerHTML = `${allDockApps.map(item => `<button class="dos-dock-button" data-open-app="${item.id}" data-running="${active===item.id||windowState.secondaryApp===item.id}" data-window-focused="${windowState.focusedWindow==='secondary'&&windowState.secondaryApp===item.id}" aria-label="${escapeHtml(item.name)}${active===item.id?'，主窗口':windowState.secondaryApp===item.id?'，副窗口':''}" aria-current="${active===item.id?'page':'false'}" aria-haspopup="${windowState.secondaryApp===item.id?'true':'false'}" title="${escapeHtml(item.name)}">${icon(item.icon)}</button>`).join('')}<span class="dos-dock-active-indicator" aria-hidden="true" hidden></span>`;
-  dock.scrollLeft=previousScrollLeft;
+  const allDockApps = orderedDisplayApps(configured.dock_app_ids);
+  const windowState = windowManager.snapshot;
+  const previousScrollLeft = dock.scrollLeft;
+  const inContext = dockMode === 'context' && Boolean(dockContextHtml) && (active === 'media' || active === 'knowledge');
+
+  dock.dataset.compact = 'false';
+  dock.dataset.dockMode = inContext ? 'context' : 'system';
   dock.dataset.position = configured.dock_position === 'left' ? 'left' : 'bottom';
-  syncDockIndicator();
-  if (configured.show_dock === false && dockTemporarilyVisible && !embeddedApp) {
-    dock.insertAdjacentHTML('beforeend', `<button class="dos-dock-button dos-dock-dismiss" data-action="dock-temporary-hide" aria-label="暂时收起 Dock" title="暂时收起 Dock">${icon('chevron-down')}</button>`);
+  dock.setAttribute('aria-label', inContext ? '应用上下文控制栏' : '应用 Dock');
+
+  if (inContext) {
+    dock.innerHTML = `<button type="button" class="dos-dock-ctx-btn dos-dock-mode-toggle" data-action="dock-to-system" aria-label="切换系统导航" title="系统导航">${icon('layout-grid')}</button><span class="dos-dock-ctx-sep" aria-hidden="true"></span>${dockContextHtml}<span class="dos-dock-active-indicator" aria-hidden="true" hidden></span>`;
+  } else {
+    const returnCtxBtn = dockContextHtml && (active === 'media' || active === 'knowledge')
+      ? `<button type="button" class="dos-dock-button dos-dock-return-ctx" data-action="dock-to-context" aria-label="返回当前应用工具栏" title="返回工具栏">${icon('sliders-horizontal')}</button><span class="dos-dock-ctx-sep" aria-hidden="true"></span>`
+      : '';
+    dock.innerHTML = `${returnCtxBtn}${allDockApps.map(item => `<button class="dos-dock-button" data-open-app="${item.id}" data-running="${active===item.id||windowState.secondaryApp===item.id}" data-window-focused="${windowState.focusedWindow==='secondary'&&windowState.secondaryApp===item.id}" aria-label="${escapeHtml(item.name)}${active===item.id?'，主窗口':windowState.secondaryApp===item.id?'，副窗口':''}" aria-current="${active===item.id?'page':'false'}" aria-haspopup="${windowState.secondaryApp===item.id?'true':'false'}" title="${escapeHtml(item.name)}">${icon(item.icon)}</button>`).join('')}<span class="dos-dock-active-indicator" aria-hidden="true" hidden></span>`;
+    if (configured.show_dock === false && dockTemporarilyVisible && !embeddedApp) {
+      dock.insertAdjacentHTML('beforeend', `<button class="dos-dock-button dos-dock-dismiss" data-action="dock-temporary-hide" aria-label="暂时收起 Dock" title="暂时收起 Dock">${icon('chevron-down')}</button>`);
+    }
   }
+  dock.scrollLeft = previousScrollLeft;
+  syncDockIndicator({ immediate: !dockIndicatorInitialized || inContext });
   renderSystemChrome();
 }
-function syncDockIndicator(){
-  const marker=$('.dos-dock-active-indicator',dock),active=$('.dos-dock-button[aria-current="page"]',dock);
-  if(!marker)return;
-  if(!active){marker.hidden=true;return;}
-  const nav=dock.getBoundingClientRect(),item=active.getBoundingClientRect();
-  marker.hidden=false;
-  marker.style.transform=`translate3d(${Math.round(item.left-nav.left+dock.scrollLeft+item.width/2-9.5)}px,${Math.round(item.bottom-nav.top+dock.scrollTop-7)}px,0)`;
+
+function syncDockIndicator({ immediate = false } = {}) {
+  const marker = $('.dos-dock-active-indicator', dock);
+  const active = $('.dos-dock-button[aria-current="page"]', dock);
+  if (!marker) return;
+  if (!active || dock.dataset.dockMode === 'context') {
+    marker.hidden = true;
+    return;
+  }
+  const nav = dock.getBoundingClientRect();
+  const item = active.getBoundingClientRect();
+  if (!nav.width || !item.width) return;
+  const x = Math.round(item.left - nav.left + dock.scrollLeft + item.width / 2 - 10);
+  const y = Math.round(item.bottom - nav.top + dock.scrollTop - 6);
+  const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  window.clearTimeout(dockIndicatorTimer);
+  marker.hidden = false;
+  if (immediate || reduced || !dockIndicatorInitialized) {
+    marker.style.transition = 'none';
+    marker.style.transform = `translate3d(${x}px,${y}px,0) scaleX(1)`;
+    void marker.offsetWidth;
+    marker.style.transition = '';
+    dockIndicatorInitialized = true;
+    return;
+  }
+  marker.style.transform = `translate3d(${x}px,${y}px,0) scaleX(1.22)`;
+  dockIndicatorTimer = window.setTimeout(() => {
+    marker.style.transform = `translate3d(${x}px,${y}px,0) scaleX(1)`;
+  }, 150);
 }
+
 function renderSystemChrome() {
-  const configured=config();
-  const topbar=$('#dos-topbar');
-  // Whiteboard is an exclusive, full-screen workspace with its own return and
-  // tool navigation. This is a transient workspace rule: it never changes the
-  // saved topbar/Dock preferences used by the other Display OS apps.
-  const dedicatedWhiteboard=activeApp==='whiteboard';
-  const topbarHidden=Boolean(embeddedApp)||dedicatedWhiteboard||(configured.show_topbar===false&&!topbarTemporarilyVisible);
-  const dockHidden=Boolean(embeddedApp)||dedicatedWhiteboard||(configured.show_dock===false&&!dockTemporarilyVisible)||(configured.dock_auto_hide===true&&!dockAutoHideRevealed);
-  if(topbar){topbar.inert=topbarHidden;topbar.setAttribute('aria-hidden',String(topbarHidden));topbar.dataset.hidden=String(topbarHidden);}
-  dock.inert=dockHidden;
-  dock.setAttribute('aria-hidden',String(dockHidden));
-  dock.dataset.hidden=String(dockHidden);
-  document.body.dataset.topbarHidden=String(topbarHidden);
-  document.body.dataset.dockHidden=String(dockHidden);
-  document.body.dataset.dockPosition=configured.dock_position==='left'?'left':'bottom';
-  const topbarToggle=$('.dos-topbar-collapse');
+  const configured = config();
+  const topbar = $('#dos-topbar');
+  const dedicatedWhiteboard = activeApp === 'whiteboard';
+  const launcherAutoHideDock = activeApp === 'home' && !dockTemporarilyVisible;
+  const topbarHidden = Boolean(embeddedApp) || dedicatedWhiteboard || (configured.show_topbar === false && !topbarTemporarilyVisible);
+  const dockHidden = Boolean(embeddedApp) || dedicatedWhiteboard || launcherAutoHideDock || (configured.show_dock === false && !dockTemporarilyVisible) || (configured.dock_auto_hide === true && !dockAutoHideRevealed);
+  if (topbar) { topbar.inert = topbarHidden; topbar.setAttribute('aria-hidden', String(topbarHidden)); topbar.dataset.hidden = String(topbarHidden); }
+  dock.inert = dockHidden;
+  dock.setAttribute('aria-hidden', String(dockHidden));
+  dock.dataset.hidden = String(dockHidden);
+  document.body.dataset.topbarHidden = String(topbarHidden);
+  document.body.dataset.dockHidden = String(dockHidden);
+  document.body.dataset.dockPosition = configured.dock_position === 'left' ? 'left' : 'bottom';
+  const topbarToggle = $('.dos-topbar-collapse');
   layoutCoordinator.schedule();
-  if(topbarToggle){
-    topbarToggle.hidden=configured.show_topbar!==false||topbarHidden;
-    topbarToggle.setAttribute('aria-label','暂时收起系统栏');
-    topbarToggle.setAttribute('aria-expanded',String(!topbarHidden));
+  if (topbarToggle) {
+    topbarToggle.hidden = configured.show_topbar !== false || topbarHidden;
+    topbarToggle.setAttribute('aria-label', '暂时收起系统栏');
+    topbarToggle.setAttribute('aria-expanded', String(!topbarHidden));
   }
   syncEdgeRestorePills(topbarHidden, dockHidden, configured);
 }
+
 function syncEdgeRestorePills(topbarHidden, dockHidden, configured) {
   const root = $('#display-os-root');
   if (!root) return;
@@ -2528,12 +2630,16 @@ function syncEdgeRestorePills(topbarHidden, dockHidden, configured) {
     dockBtn = document.createElement('button');
     dockBtn.id = 'dos-restore-dock';
     dockBtn.type = 'button';
-    dockBtn.addEventListener('click', () => temporarilyRevealNavigation('dock'));
+    dockBtn.addEventListener('click', () => {
+      dockTemporarilyVisible = true;
+      dockAutoHideRevealed = true;
+      renderDock();
+    });
     root.append(dockBtn);
   }
   const allowRestore = !embeddedApp && activeApp !== 'whiteboard';
   topBtn.hidden = !(allowRestore && topbarHidden && configured.show_topbar === false);
-  const canRestoreDock = allowRestore && dockHidden && (configured.show_dock === false || configured.dock_auto_hide === true);
+  const canRestoreDock = allowRestore && dockHidden && (activeApp === 'home' || configured.show_dock === false || configured.dock_auto_hide === true);
   dockBtn.className = `dos-edge-restore ${configured.dock_position === 'left' ? 'dos-edge-restore--dock-left' : 'dos-edge-restore--dock'}`;
   dockBtn.textContent = '显示导航栏';
   dockBtn.hidden = !canRestoreDock;
@@ -2567,6 +2673,11 @@ function setActiveApp(id) {
   if(previousApp==='clock'&&id!=='clock')clockEditorOpen=false;
   if(previousApp==='media'&&id!=='media')mediaController.destroy();
   if(previousApp==='knowledge'&&id!=='knowledge')stopKnowledgeTimers();
+  if(previousApp!==id){
+    if(id==='media'||id==='knowledge'){dockMode='context';}
+    else{dockMode='system';dockContextHtml='';}
+    if(id==='home')dockTemporarilyVisible=false;
+  }
   activeApp=id;
   if (id==='whiteboard') { /* ownership is acquired before changing the view */ }
   if (!preview && !embeddedApp && id!=='whiteboard') { try { localStorage.setItem(`classnote.display-os.app.${terminalId}`,id); } catch {} }
@@ -2928,7 +3039,23 @@ workspace.addEventListener('input',event=>{
   if(next&&cursor!=null)next.setSelectionRange(cursor,cursor);
 });
 workspace.addEventListener('scroll',persistKnowledgePosition,true);
-$('#dos-dock').addEventListener('click',event=>{if(event.target.closest('[data-action="dock-temporary-hide"]')){temporarilyHideNavigation('dock');return;}const button=event.target.closest('[data-open-app]');if(button)void openApp(button.dataset.openApp);});
+$('#dos-dock').addEventListener('click',event=>{
+  if(event.target.closest('[data-action="dock-temporary-hide"]')){temporarilyHideNavigation('dock');return;}
+  if(event.target.closest('[data-action="dock-to-system"]')){dockMode='system-manual';renderDock();return;}
+  if(event.target.closest('[data-action="dock-to-context"]')){dockMode='context';renderDock();return;}
+  if(activeApp==='media' && mediaController.handleDockInteraction(event.target))return;
+  if(activeApp==='knowledge'){
+    const act=event.target.closest('[data-action]')?.dataset.action;
+    if(act==='entry-prev'){stepKnowledgeEntry(-1);return;}
+    if(act==='entry-next'){stepKnowledgeEntry(1);return;}
+    if(act==='knowledge-history'){openKnowledgeHistoryDrawer();return;}
+  }
+  const button=event.target.closest('[data-open-app]');
+  if(button){
+    if(button.dataset.openApp===activeApp && dockContextHtml){dockMode='context';renderDock();return;}
+    void openApp(button.dataset.openApp);
+  }
+});
 $('#dos-dock').addEventListener('pointerenter',()=>{if(config().dock_auto_hide===true&&!dockAutoHideRevealed){dockAutoHideRevealed=true;renderSystemChrome();}});
 $('#dos-dock').addEventListener('pointerleave',()=>{if(config().dock_auto_hide===true)window.setTimeout(()=>{if(!dock.matches(':hover')){dockAutoHideRevealed=false;renderSystemChrome();}},180);});
 window.addEventListener('pointermove',revealNavigationAtEdge,{passive:true});

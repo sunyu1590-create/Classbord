@@ -17,6 +17,8 @@ export class DisplayMediaController {
     getQueue = () => [],
     getClassId = () => 'default',
     getPreferences = () => ({}),
+    useUnifiedDock = true,
+    onContextDockUpdate = null,
     onStatus = () => {},
     onMediaChange = () => {}
   }) {
@@ -26,6 +28,8 @@ export class DisplayMediaController {
     this.getQueue = getQueue;
     this.getClassId = getClassId;
     this.getPreferences = getPreferences;
+    this.useUnifiedDock = useUnifiedDock;
+    this.onContextDockUpdate = onContextDockUpdate;
     this.onStatus = onStatus;
     this.onMediaChange = onMediaChange;
 
@@ -264,9 +268,11 @@ export class DisplayMediaController {
       bodyHtml = `<div class="dos-media-stage" data-media-stage data-has-filmstrip="${hasFilmstrip}">${mediaHtml}</div>${filmstripHtml}`;
     }
 
-    const capsuleHtml = this.renderCapsule(items, item, index);
-    this.host.innerHTML = `<section class="dos-app-view dos-media-app" data-media-view="${view}">${bodyHtml}${capsuleHtml}<button type="button" class="dos-media-capsule-wake" data-media-action="wake-capsule" ${this.state.capsuleHidden ? '' : 'hidden'}>显示控制条</button></section>`;
-
+    const capsuleHtml = this.useUnifiedDock ? '' : this.renderCapsule(items, item, index);
+    this.host.innerHTML = `<section class="dos-app-view dos-media-app" data-media-view="${view}">${bodyHtml}${capsuleHtml}${this.useUnifiedDock ? '' : `<button type="button" class="dos-media-capsule-wake" data-media-action="wake-capsule" ${this.state.capsuleHidden ? '' : 'hidden'}>显示控制条</button>`}</section>`;
+    if (this.useUnifiedDock && typeof this.onContextDockUpdate === 'function') {
+      this.onContextDockUpdate(this.renderUnifiedContextControls(items, item, index));
+    }
     this.bindRenderedView(items, item);
   }
 
@@ -309,6 +315,65 @@ export class DisplayMediaController {
       <button type="button" data-media-action="fullscreen" aria-label="全屏">${this.icon('maximize')}</button>
       <button type="button" data-media-action="hide-capsule" aria-label="隐藏控制栏" title="隐藏控制栏">${this.icon('eye-off')}</button>
     </nav>`;
+  }
+
+  renderUnifiedContextControls(items, item, index) {
+    const view = this.state.view;
+    const isSingleLike = view === 'single' || view === 'filmstrip';
+    const isImage = isSingleLike && item.kind === 'image';
+    const zoomPercent = Math.round(this.state.userScale * 100);
+    const viewButtons = MEDIA_VIEWS.map(v => `<button type="button" class="dos-dock-ctx-btn" data-media-view-set="${v.id}" aria-pressed="${view === v.id}" title="${v.label}" aria-label="${v.label}">${this.icon(v.icon)}</button>`).join('');
+    const backFromSingle = this.state.returnView && (this.state.returnView === 'honeycomb' || this.state.returnView === 'grid')
+      ? `<button type="button" class="dos-dock-ctx-btn" data-media-action="return-overview" title="返回${this.state.returnView === 'honeycomb' ? '蜂窝' : '网格'}" aria-label="返回">${this.icon('arrow-left')}</button>`
+      : '';
+    const imageTools = isImage
+      ? `<span class="dos-dock-ctx-sep" aria-hidden="true"></span>
+         <button type="button" class="dos-dock-ctx-btn" data-media-action="zoom-out" aria-label="缩小" title="缩小">${this.icon('zoom-out')}</button>
+         <button type="button" class="dos-dock-ctx-btn dos-dock-ctx-text" data-media-action="zoom-reset" aria-label="适应窗口复位" title="适应窗口（100%）">${this.state.pixelRatioMode ? '1:1' : `${zoomPercent}%`}</button>
+         <button type="button" class="dos-dock-ctx-btn" data-media-action="zoom-in" aria-label="放大" title="放大">${this.icon('zoom-in')}</button>
+         <button type="button" class="dos-dock-ctx-btn dos-dock-ctx-text" data-media-action="pixel-ratio" aria-pressed="${this.state.pixelRatioMode}" aria-label="原始像素 1:1" title="原始像素 1:1">1:1</button>
+         <button type="button" class="dos-dock-ctx-btn" data-media-action="rotate" aria-label="旋转 90 度" title="顺时针旋转 90°">${this.icon('rotate-cw')}</button>
+         <button type="button" class="dos-dock-ctx-btn dos-dock-ctx-text" data-media-action="fit-toggle" aria-pressed="${this.state.fitMode === 'cover'}" aria-label="切换适应或铺满">${this.state.fitMode === 'cover' ? '铺满' : '适应'}</button>`
+      : '';
+    const honeycombTools = view === 'honeycomb'
+      ? `<span class="dos-dock-ctx-sep" aria-hidden="true"></span>
+         <button type="button" class="dos-dock-ctx-btn" data-media-action="hex-zoom-out" aria-label="缩小画布">${this.icon('zoom-out')}</button>
+         <button type="button" class="dos-dock-ctx-btn dos-dock-ctx-text" data-media-action="hex-center" aria-label="回到中心">${Math.round(this.state.honeycomb.scale * 100)}%</button>
+         <button type="button" class="dos-dock-ctx-btn" data-media-action="hex-zoom-in" aria-label="放大画布">${this.icon('zoom-in')}</button>`
+      : '';
+    const filmstripToggle = view === 'filmstrip'
+      ? `<button type="button" class="dos-dock-ctx-btn" data-media-action="filmstrip-toggle" aria-pressed="${!this.state.filmstripCollapsed}" aria-label="收起或展开胶片轨道">${this.icon('chevrons-up-down')}</button>`
+      : '';
+    return `${backFromSingle}
+      <button type="button" class="dos-dock-ctx-btn" data-media-action="prev" aria-label="上一项" ${index <= 0 ? 'disabled' : ''}>${this.icon('chevron-left')}</button>
+      <span class="dos-dock-ctx-counter" aria-live="polite">${index + 1} / ${items.length}</span>
+      <button type="button" class="dos-dock-ctx-btn" data-media-action="next" aria-label="下一项" ${index >= items.length - 1 ? 'disabled' : ''}>${this.icon('chevron-right')}</button>
+      ${imageTools}${honeycombTools}${filmstripToggle}
+      <span class="dos-dock-ctx-sep" aria-hidden="true"></span>
+      ${viewButtons}
+      <button type="button" class="dos-dock-ctx-btn" data-media-action="fullscreen" aria-label="全屏">${this.icon('maximize')}</button>`;
+  }
+
+  handleDockInteraction(target) {
+    const items = this.queue();
+    const { item } = this.activeItem(items);
+    if (!item) return false;
+    const actionBtn = target.closest('[data-media-action]');
+    if (actionBtn) {
+      this.handleAction(actionBtn.dataset.mediaAction, items, item);
+      if (this.useUnifiedDock && typeof this.onContextDockUpdate === 'function') {
+        const latest = this.queue();
+        const cur = this.activeItem(latest);
+        if (cur.item) this.onContextDockUpdate(this.renderUnifiedContextControls(latest, cur.item, cur.index));
+      }
+      return true;
+    }
+    const viewBtn = target.closest('[data-media-view-set]');
+    if (viewBtn) {
+      this.setView(viewBtn.dataset.mediaViewSet);
+      return true;
+    }
+    return false;
   }
 
   bindRenderedView(items, item) {
@@ -412,7 +477,7 @@ export class DisplayMediaController {
     img.style.width = `${nat.width}px`;
     img.style.height = `${nat.height}px`;
     layer.style.transform = `translate3d(${t.translateX}px, ${t.translateY}px, 0) scale(${t.totalScale}) rotate(${t.rotation}deg)`;
-    const counter = this.host.querySelector('[data-media-action="zoom-reset"]');
+    const counter = document.querySelector('[data-media-action="zoom-reset"]');
     if (counter) counter.textContent = this.state.pixelRatioMode ? '1:1' : `${Math.round(this.state.userScale * 100)}%`;
   }
 
@@ -587,7 +652,7 @@ export class DisplayMediaController {
           this.hexNodes.delete(id);
         }
       }
-      const zoomBtn = this.host.querySelector('[data-media-action="hex-center"]');
+      const zoomBtn = document.querySelector('[data-media-action="hex-center"]');
       if (zoomBtn) zoomBtn.textContent = `${Math.round(scale * 100)}%`;
     };
 

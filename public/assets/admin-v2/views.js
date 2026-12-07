@@ -1,3 +1,4 @@
+import { displayHomeView, displaySettingsHubView, displaySettingsGroupView, displayModuleSettingsView, displayDesktopEditorView, displaySystemSwitchView } from './display-views.js';
 import { api } from './api.js';
 import { routes, featureGroups, primaryTabs } from './routes.js';
 import { state, readStored } from './state.js';
@@ -575,7 +576,12 @@ export async function renderRoute(route, params={}) {
     case 'drafts': case 'scheduled': case 'trash': return contentBucket(route);
     case 'classes': return classes();
     case 'devices': return devices();
-    case 'display': return display();
+    case 'display': return displayHomeView();
+    case 'display-settings': return displaySettingsHubView(params);
+    case 'display-settings-group': return displaySettingsGroupView(params);
+    case 'display-module-settings': return displayModuleSettingsView(params);
+    case 'display-desktop-editor': return displayDesktopEditorView();
+    case 'display-system': return displaySystemSwitchView();
     case 'clock': return desktopClock(params);
     case 'courses': return courses();
     case 'specialSchedule': return specialSchedule();

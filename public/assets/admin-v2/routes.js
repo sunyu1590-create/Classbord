@@ -4,6 +4,11 @@ export const routes = {
   overview: { title: '总览', icon: 'home', level: 'primary', tab: 'overview' },
   knowledge: { title: '知识库', icon: 'book', level: 'primary', tab: 'knowledge' },
   display: { title: '展示控制', icon: 'monitor', level: 'primary', tab: 'display' },
+  'display-settings': { title: '终端设置', icon: 'settings', level: 'secondary', parent: 'display' },
+  'display-settings-group': { title: '设置详情', icon: 'settings', level: 'tertiary', parent: 'display-settings' },
+  'display-module-settings': { title: '模块设置', icon: 'monitor', level: 'tertiary', parent: 'display-settings' },
+  'display-desktop-editor': { title: '桌面与 Dock 编排', icon: 'grid', level: 'tertiary', parent: 'display-settings' },
+  'display-system': { title: '终端系统切换', icon: 'monitor', level: 'tertiary', parent: 'devices' },
   features: { title: '功能中心', icon: 'grid', level: 'primary', tab: 'more' },
   editor: { title: '知识点编辑', icon: 'fileEdit', level: 'immersive', parent: 'knowledge' },
   drafts: { title: '草稿箱', icon: 'fileEdit', level: 'secondary', parent: 'features' },
@@ -54,7 +59,7 @@ export const featureGroups = [
     ['courses', '课程表', '课程 周课表'], ['specialSchedule', '临时调课', '调课 代课'], ['tasks', '学习任务', '任务 截止'], ['announcements', '班级公告', '公告 提醒'], ['timers', '课堂计时', '倒计时 正计时']
   ] },
   { title: '设备与展示', items: [
-    ['classes', '班级管理', '班级 切换'], ['devices', '终端管理', '大屏 设备 配对'], ['plans', '展示计划', '定时 自动展示'], ['scenarios', '教学场景', '场景'], ['whiteboard', '电子白板', '白板 绘画'], ['layouts', '信息布局', '综合信息 设计器'], ['clock', '桌面时钟', '时钟 外观 壁纸 字体 自定义布局'], ['queue', '展示队列', '知识点 队列']
+    ['classes', '班级管理', '班级 切换'], ['devices', '终端管理', '大屏 设备 配对'], ['display-system', '系统切换', 'Classic Display OS 切换'], ['plans', '展示计划', '定时 自动展示'], ['scenarios', '教学场景', '场景'], ['whiteboard', '电子白板', '白板 绘画'], ['layouts', '信息布局', '综合信息 设计器'], ['clock', '桌面时钟', '时钟 外观 壁纸 字体 自定义布局'], ['queue', '展示队列', '知识点 队列']
   ] },
   { title: '系统', items: [
     ['settings', '系统设置', '外观 主题 底栏'], ['runtime', '运行环境', '诊断 服务器'], ['help', '帮助中心', '使用说明'], ['about', '关于 ClassNote', '版本']

@@ -3356,7 +3356,13 @@ async function routeApi(request, env, url) {
     const capturedAt = timestamp();
     const objectKey = `display-os/screen-frames/${encodeURIComponent(terminal.binding.class_id)}/${encodeURIComponent(terminal.terminalId)}/${Date.now()}-${randomToken(6)}.jpg`;
     try {
-      await env.BUCKET.put(objectKey,bytes,{httpMetadata:{contentType:'image/jpeg',cacheControl:'no-store'},customMetadata:{class_id:terminal.binding.class_id,terminal_id:terminal.terminalId,captured_at:capturedAt}});
+      const sessionId = String(request.headers.get('X-ClassNote-Session-Id') || '').slice(0, 64);
+      const frameId = Math.max(0, Number.parseInt(request.headers.get('X-ClassNote-Frame-Id') || '0', 10) || 0);
+      const routeId = String(request.headers.get('X-ClassNote-Route-Id') || report.active_app || 'home').slice(0, 64);
+      const configVersion = Math.max(0, Number.parseInt(request.headers.get('X-ClassNote-Config-Version') || String(system.applied_config_revision || 0), 10) || 0);
+      const commandId = String(request.headers.get('X-ClassNote-Command-Id') || '').slice(0, 80);
+      const captureType = String(request.headers.get('X-ClassNote-Capture-Type') || 'screen-capture').slice(0, 32);
+      await env.BUCKET.put(objectKey,bytes,{httpMetadata:{contentType:'image/jpeg',cacheControl:'no-store'},customMetadata:{class_id:terminal.binding.class_id,terminal_id:terminal.terminalId,captured_at:capturedAt,session_id:sessionId,frame_id:String(frameId),os_type:system.active_system,route_id:routeId,config_version:String(configVersion),command_id:commandId,capture_type:captureType,protocol_version:'2'}});
       await run(terminal.db,`INSERT INTO display_os_screen_frames(terminal_id,object_key,width,height,byte_count,captured_at) VALUES(?,?,?,?,?,?)
         ON CONFLICT(class_id,terminal_id) DO UPDATE SET object_key=excluded.object_key,width=excluded.width,height=excluded.height,byte_count=excluded.byte_count,captured_at=excluded.captured_at`,
         terminal.terminalId,objectKey,width,height,bytes.byteLength,capturedAt);
@@ -4102,14 +4108,28 @@ async function routeApi(request, env, url) {
       captured_at:frame?.captured_at||null,age_seconds:Number.isFinite(ageSeconds)?ageSeconds:null };
     if (new URL(request.url).searchParams.get('metadata') === '1') return json(metadata,200,'终端画面状态已读取。',{'Cache-Control':'no-store'});
     if (!frame) error(404,'目标终端尚未上传真实画面；请在大屏本地允许屏幕预览。',metadata);
-    if (system.active_system!=='display-os') error(409,'目标终端当前未运行 Display OS。',metadata);
+    const sourceParam = new URL(request.url).searchParams.get('source') || 'live';
+    if (system.active_system!=='display-os' && sourceParam!=='last') error(409,'目标终端当前未运行 Display OS。',metadata);
     if (!env.BUCKET) error(503,'对象存储未配置，无法读取终端画面。');
     const object = await env.BUCKET.get(frame.object_key);
     if (!object) error(502,'画面记录存在，但对应图片对象暂时不可用。',metadata);
+    const meta = object.customMetadata || {};
+    const effectiveSource = metadata.online && Number.isFinite(ageSeconds) && ageSeconds <= 15 ? 'live' : 'last';
     return new Response(object.body,{status:200,headers:responseHeaders({
       'Content-Type':'image/jpeg','Content-Length':String(object.size||frame.byte_count),
-      'Cache-Control':'private, no-store, max-age=0','X-Frame-Captured-At':frame.captured_at,
-      'X-Frame-Width':String(frame.width),'X-Frame-Height':String(frame.height)
+      'Cache-Control':'private, no-store, max-age=0',
+      'X-Frame-Captured-At':frame.captured_at,
+      'X-Frame-Width':String(frame.width),'X-Frame-Height':String(frame.height),
+      'X-Frame-Terminal-Id':targetTerminalId,
+      'X-Frame-Session-Id':String(meta.session_id || ''),
+      'X-Frame-Id':String(meta.frame_id || '0'),
+      'X-Frame-Os-Type':String(meta.os_type || system.active_system),
+      'X-Frame-Route-Id':String(meta.route_id || ''),
+      'X-Frame-Config-Version':String(meta.config_version || system.applied_config_revision || 0),
+      'X-Frame-Command-Id':String(meta.command_id || ''),
+      'X-Frame-Capture-Type':String(meta.capture_type || 'screen-capture'),
+      'X-Frame-Online':String(metadata.online),
+      'X-Frame-Source':effectiveSource
     })});
   }
 
