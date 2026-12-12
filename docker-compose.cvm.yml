@@ -3,6 +3,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.cvm
+      args:
+        CLASSNOTE_BUILD_COMMIT: ${CLASSNOTE_BUILD_COMMIT:-}
     restart: unless-stopped
     env_file: .env
     environment:
@@ -21,6 +23,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.cvm
+      args:
+        CLASSNOTE_BUILD_COMMIT: ${CLASSNOTE_BUILD_COMMIT:-}
     profiles: ["migration"]
     env_file: .env
     environment:

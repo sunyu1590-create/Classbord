@@ -1,0 +1,76 @@
+{
+  "run_date_utc": "2026-12-04",
+  "environment": "Local isolated ClassNote dev server and temporary database; no production data or live terminal used.",
+  "admin_knowledge_hub": {
+    "viewport": "390x844 CSS px",
+    "category_entries": 4,
+    "initial_category_request": [
+      "GET /api/admin/knowledge/counts"
+    ],
+    "knowledge_entry_list_requests_on_hub": 0,
+    "screenshot": "knowledge-hub-local-390.png",
+    "dark_theme_check": {
+      "viewport": "390x844 CSS px",
+      "document_width": 390,
+      "theme": "dark",
+      "body_text_color": "rgb(245, 245, 247)",
+      "body_background": "rgb(0, 0, 0)",
+      "category_entries": 4,
+      "screenshot": "knowledge-hub-local-390-dark.png"
+    }
+  },
+  "admin_editor": {
+    "subject_id_controls": 0,
+    "local_publish_without_subject_field": true,
+    "screenshot": "knowledge-published-local-390.png"
+  },
+  "classic_display_control": {
+    "confirmed_context": "No selected terminal; server returned Classic OS / unselected state.",
+    "classic_mode_and_settings_visible": true,
+    "display_os_app_and_settings_sections_visible": false,
+    "display_os_specific_requests": [
+      "GET /api/admin/display-os/system"
+    ],
+    "display_os_config_apps_snapshots_automation_loaded": false
+  },
+  "display_os_knowledge_reader": {
+    "route": "/display-os.html?preview=1&class_id=default&app=knowledge",
+    "content": "Real locally published test entry, not fixture markup.",
+    "default_opened_content": true,
+    "tools_panel_open_close": true,
+    "history_selection_returns_to_content": true,
+    "viewports_css_px": [
+      320,
+      360,
+      390,
+      430,
+      768,
+      1024,
+      1440,
+      1920
+    ],
+    "document_width_matches_viewport": true,
+    "reader_article_widths_css_px": [
+      280,
+      320,
+      350,
+      390,
+      706.5625,
+      942.09375,
+      1324.8125,
+      1792
+    ],
+    "page_errors": 0,
+    "failed_requests": 0,
+    "screenshots": [
+      "display-os-knowledge-local-390.png",
+      "display-os-knowledge-local-1920.png",
+      "display-os-knowledge-tools-local-1920.png"
+    ]
+  },
+  "not_verified": [
+    "Display OS active-terminal branch and terminal acknowledgements",
+    "production server, real classroom devices, dual-system switching and live screen capture",
+    "dark/light and complete route matrices for this incremental change"
+  ]
+}

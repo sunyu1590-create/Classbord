@@ -10,9 +10,14 @@ export const DISPLAY_SETTINGS_SNAPSHOT_VERSION = 1;
 export const MAX_DISPLAY_SETTINGS_SNAPSHOT_BYTES = 6 * 1024 * 1024;
 
 const READING_LAYOUTS = new Set(['full', 'dual', 'editorial']);
-const BOARD_PENS = new Set(['pen', 'pencil', 'highlighter']);
-const BOARD_SHAPES = new Set(['line', 'rectangle', 'ellipse', 'arrow']);
-const BOARD_BACKGROUNDS = new Set(['white', 'grid', 'dark']);
+const BOARD_PENS = new Set(['pen', 'pencil', 'marker', 'highlighter', 'brush', 'laser']);
+const BOARD_SHAPES = new Set(['line', 'rectangle', 'ellipse', 'arrow', 'triangle', 'ruler', 'protractor', 'compass', 'axes']);
+const BOARD_BACKGROUNDS = new Set(['white', 'cream', 'gray', 'green', 'blue', 'black', 'grid', 'lines', 'dots', 'graph', 'custom']);
+const BOARD_PEN_DEFAULTS = Object.freeze({
+  pen:{color:'#202124',width:4,opacity:1},pencil:{color:'#202124',width:3,opacity:.82},
+  marker:{color:'#202124',width:9,opacity:.9},highlighter:{color:'#ffd60a',width:14,opacity:.55},
+  brush:{color:'#202124',width:8,opacity:.94},laser:{color:'#ff3b30',width:7,opacity:1}
+});
 
 function record(value) { return value && typeof value === 'object' && !Array.isArray(value); }
 function clone(value) { return structuredClone(value); }
@@ -32,13 +37,30 @@ function parseJson(value, label) {
 }
 function normalizeBoard(value = {}) {
   const source = record(value) ? value : {};
+  const penType=BOARD_PENS.has(source.penType)?source.penType:'pen';
+  const normalizePen=(raw,type)=>{
+    const pen=record(raw)?raw:{},fallback=BOARD_PEN_DEFAULTS[type];
+    return{
+      color:/^#[0-9a-f]{6}$/i.test(String(pen.color||''))?String(pen.color).toLowerCase():fallback.color,
+      width:Math.max(1,Math.min(24,Number.isFinite(Number(pen.width))&&Number(pen.width)>0?Number(pen.width):fallback.width)),
+      opacity:Math.max(.1,Math.min(1,Number.isFinite(Number(pen.opacity))&&Number(pen.opacity)>0?Number(pen.opacity):fallback.opacity))
+    };
+  };
+  const pens=Object.fromEntries([...BOARD_PENS].map(type=>[type,normalizePen(source.pens?.[type]||(type===penType&&!record(source.pens)?source:null),type)]));
+  const activePen=pens[penType];
+  const recentColors=Array.isArray(source.recentColors)?[...new Set(source.recentColors.filter(color=>typeof color==='string'&&/^#[0-9a-f]{6}$/i.test(color)).map(color=>color.toLowerCase()))].slice(0,6):[];
   return {
-    penType: BOARD_PENS.has(source.penType) ? source.penType : 'pen',
+    penType,
+    pens,
+    recentColors,
     shapeType: BOARD_SHAPES.has(source.shapeType) ? source.shapeType : 'rectangle',
-    color: /^#[0-9a-f]{6}$/i.test(String(source.color || '')) ? source.color : '#202124',
-    width: Math.max(1, Math.min(24, Number(source.width) || 4)),
+    color: activePen.color,
+    width: activePen.width,
+    opacity: activePen.opacity,
     eraserWidth: Math.max(8, Math.min(72, Number(source.eraserWidth) || 24)),
-    background: BOARD_BACKGROUNDS.has(source.background) ? source.background : 'white'
+    eraserMode: ['area','stroke'].includes(source.eraserMode) ? source.eraserMode : 'area',
+    background: BOARD_BACKGROUNDS.has(source.background) ? source.background : source.background === 'dark' ? 'black' : 'white',
+    backgroundColor: /^#[0-9a-f]{6}$/i.test(String(source.backgroundColor||''))?String(source.backgroundColor).toLowerCase():'#ffffff'
   };
 }
 function normalizeClock(value = {}) {
@@ -97,7 +119,7 @@ function validateAutomation(value, scenes) {
 }
 
 /** Capture Display OS preferences only; never includes credentials or server business records. */
-export function createDisplaySettingsSnapshot({ clock = {}, windows = {}, motion = {}, liveActivities = {}, whiteboard = {}, readingLayout = 'full', scenes, automation, focus = false, focusPreferences = {}, activeSceneId = '' } = {}) {
+export function createDisplaySettingsSnapshot({ clock = {}, windows = {}, motion = {}, liveActivities = {}, whiteboard = {}, readingLayout = 'editorial', scenes, automation, focus = false, focusPreferences = {}, activeSceneId = '' } = {}) {
   const sceneSnapshot = scenes?.snapshot || scenes;
   const ruleSnapshot = automation?.snapshot || automation;
   return {
@@ -111,7 +133,7 @@ export function createDisplaySettingsSnapshot({ clock = {}, windows = {}, motion
       motion:normalizeMotionPreferences(motion),
       liveActivities:normalizeLiveActivityPreferences(liveActivities),
       whiteboard:normalizeBoard(whiteboard),
-      readingLayout:READING_LAYOUTS.has(readingLayout) ? readingLayout : 'full'
+      readingLayout:READING_LAYOUTS.has(readingLayout) ? readingLayout : 'editorial'
     },
     classroom:{
       scenes:sceneSnapshot,

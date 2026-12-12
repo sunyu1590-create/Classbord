@@ -124,46 +124,95 @@ let transferCache = null;
 let transferPollTimer = null;
 let transferSelectedId = null;
 let transferFilter = 'all';
+let transferDevices = [];
+let transferSelectedDeviceId = '';
+
+function normalizeTransferDevices(fleet) {
+  const list = Array.isArray(fleet?.terminals) ? fleet.terminals : (Array.isArray(fleet?.devices) ? fleet.devices : []);
+  return list
+    .map((d) => ({
+      id: String(d.device_id || d.id || ''),
+      name: String(d.device_name || d.name || d.class_name || d.device_id || '未命名大屏'),
+      online: Boolean(d.online || d.is_online || d.status === 'online')
+    }))
+    .filter((d) => d.id)
+    .sort((a, b) => Number(b.online) - Number(a.online));
+}
+
+function getSelectedTransferDevice() {
+  if (transferSelectedDeviceId) {
+    const hit = transferDevices.find((d) => d.id === transferSelectedDeviceId);
+    if (hit) return hit;
+  }
+  return transferDevices[0] || { id: '', name: '默认教室大屏', online: true };
+}
 
 export async function quickUploadView() {
-  const data = await api('/api/admin/transfer/items').catch(() => ({
-    config: { require_approval: false, retention_hours: 24, active_present_item_id: null },
-    token_info: { token: '', upload_url: `${location.origin}/upload`, expires_at: '' },
-    items: []
-  }));
+  const [data, fleet] = await Promise.all([
+    api('/api/admin/transfer/items').catch(() => ({
+      config: { require_approval: false, retention_hours: 24, active_present_item_id: null },
+      token_info: { token: '', upload_url: `${location.origin}/upload`, expires_at: '' },
+      items: []
+    })),
+    api('/api/admin/devices/health').catch(() => ({ terminals: [], total: 0, online_count: 0 }))
+  ]);
   transferCache = data;
+  transferDevices = normalizeTransferDevices(fleet);
+  if (!transferSelectedDeviceId || !transferDevices.some((d) => d.id === transferSelectedDeviceId)) {
+    transferSelectedDeviceId = transferDevices[0]?.id || '';
+  }
+  const activeDev = getSelectedTransferDevice();
   const cfg = data.config || { require_approval: false, retention_hours: 24, active_present_item_id: null };
   const items = Array.isArray(data.items) ? data.items : [];
   if (!transferSelectedId || !items.some(i => i.id === transferSelectedId)) {
     transferSelectedId = items.length ? items[items.length - 1].id : null;
   }
 
-  return `<section class="cn-dc-stack cn-transfer-page" id="cn-transfer-root">
-    ${pageHeading(
-      '文件传输助手',
-      '支持文字、图片、Word、Excel、PPT、PDF 与视频，三端实时同步、内置预览与一键投屏'
-    )}
+  const deviceOptionsHtml = transferDevices.length
+    ? transferDevices.map((d) => `<option value="${attr(d.id)}" ${d.id === transferSelectedDeviceId ? 'selected' : ''}>${esc(d.name)} · ${d.online ? '在线' : '离线'}</option>`).join('')
+    : '<option value="">默认教室大屏</option>';
 
-    <section class="surface cn-tf-toolbar">
-      <div class="cn-tf-toolbar-left">
-        <button type="button" class="button button--primary" id="cn-transfer-open-qr">${ic('qr-code', 15)}<span>扫码传文件 / 遥控</span></button>
-        <button type="button" class="button" id="cn-transfer-create-bundle">${ic('share', 15)}<span>课后打包分享</span></button>
-        <button type="button" class="button button--quiet" id="cn-transfer-close-present" ${cfg.active_present_item_id ? '' : 'hidden'}>${ic('x', 15)}<span>关闭大屏投屏</span></button>
+  return `<section class="cn-dc-stack cn-transfer-page" id="cn-transfer-root">
+    <section class="surface cn-tf-topbar">
+      <div class="cn-tf-topbar-left">
+        <div class="cn-tf-device-pill" title="选择已连接的大屏直接传输文件">
+          <span class="cn-tf-status-dot ${activeDev.online ? 'is-online' : 'is-idle'}" id="cn-transfer-device-dot"></span>
+          <span class="cn-tf-device-ic">${ic('monitor', 15)}</span>
+          <select id="cn-transfer-device-select" aria-label="选择目标大屏">${deviceOptionsHtml}</select>
+          
+        </div>
+        <button type="button" class="cn-tf-presenting-pill" id="cn-transfer-close-present" ${cfg.active_present_item_id ? '' : 'hidden'}>
+          ${ic('cast', 13)}<span>投屏中 · 点击结束</span>
+        </button>
       </div>
-      <div class="cn-tf-toolbar-right">
-        <label class="cn-tf-inline-toggle">
-          <input type="checkbox" id="cn-transfer-auto-approve" ${cfg.require_approval ? '' : 'checked'}>
-          <span>免审核直传</span>
-        </label>
-        <label class="cn-tf-inline-select">
-          <span>保留</span>
-          <select id="cn-transfer-retention">
+      <div class="cn-tf-topbar-right">
+        <button type="button" class="button button--primary cn-tf-qr-btn" id="cn-transfer-open-qr">${ic('qr-code', 15)}<span>扫码临时传</span></button>
+        <button type="button" class="button cn-tf-more-btn" id="cn-transfer-settings-btn" aria-expanded="false" aria-label="更多传输设置">${ic('settings-2', 16)}</button>
+      </div>
+
+      <div class="cn-tf-settings-popover" id="cn-transfer-settings-popover" hidden>
+        <div class="cn-tf-pop-row">
+          <div class="cn-tf-pop-copy">
+            <strong>免审核直传</strong>
+            <span>扫码上传后直接可用与投屏</span>
+          </div>
+          <input type="checkbox" class="cn-tf-check" id="cn-transfer-auto-approve" ${cfg.require_approval ? '' : 'checked'}>
+        </div>
+        <div class="cn-tf-pop-row">
+          <div class="cn-tf-pop-copy">
+            <strong>临时保留时长</strong>
+            <span>到期自动清理临时文件</span>
+          </div>
+          <select class="cn-tf-pop-select" id="cn-transfer-retention">
             <option value="6" ${cfg.retention_hours === 6 ? 'selected' : ''}>6 小时</option>
             <option value="24" ${cfg.retention_hours === 24 ? 'selected' : ''}>24 小时</option>
             <option value="72" ${cfg.retention_hours === 72 ? 'selected' : ''}>72 小时</option>
           </select>
-        </label>
-        <button type="button" class="button button--quiet" id="cn-transfer-clear">${ic('trash', 14)}<span>清空</span></button>
+        </div>
+        <div class="cn-tf-pop-actions">
+          <button type="button" class="button cn-tf-pop-btn" id="cn-transfer-create-bundle">${ic('share-2', 15)}<span>课后打包分享</span></button>
+          <button type="button" class="button cn-tf-pop-btn is-danger" id="cn-transfer-clear">${ic('trash-2', 15)}<span>清空临时记录</span></button>
+        </div>
       </div>
     </section>
 
@@ -180,27 +229,28 @@ export async function quickUploadView() {
             <button type="button" class="cn-tf-pill" data-filter="pdf">PDF</button>
             <button type="button" class="cn-tf-pill" data-filter="video">视频</button>
           </div>
-          <span class="helper-text" id="cn-transfer-count">共 ${items.length} 条</span>
+          <span class="cn-transfer-count" id="cn-transfer-count">${items.length} 条</span>
         </header>
 
         <div class="cn-transfer-stream" id="cn-transfer-stream"></div>
 
         <footer class="cn-transfer-composer">
           <div class="cn-transfer-quick-picks">
-            <button type="button" class="button button--quiet" data-pick-admin="image">${ic('image', 15)}<span>图片</span></button>
-            <button type="button" class="button button--quiet" data-pick-admin="doc">${ic('file-text', 15)}<span>Word / PDF</span></button>
-            <button type="button" class="button button--quiet" data-pick-admin="office">${ic('table', 15)}<span>Excel / PPT</span></button>
-            <button type="button" class="button button--quiet" data-pick-admin="video">${ic('video', 15)}<span>视频</span></button>
-            <span class="helper-text" style="margin-left:auto">支持拖拽或 Ctrl+V 粘贴截图</span>
+            <button type="button" class="cn-tf-pick-btn" data-pick-admin="image">${ic('image', 15)}<span>图片</span></button>
+            <button type="button" class="cn-tf-pick-btn" data-pick-admin="doc">${ic('file-text', 15)}<span>Word/PDF</span></button>
+            <button type="button" class="cn-tf-pick-btn" data-pick-admin="office">${ic('file-spreadsheet', 15)}<span>表格/PPT</span></button>
+            <button type="button" class="cn-tf-pick-btn" data-pick-admin="video">${ic('film', 15)}<span>视频</span></button>
+            <span class="cn-tf-pick-hint">支持拖拽或 Ctrl+V 粘贴截图</span>
           </div>
           <div class="cn-transfer-input-row">
-            <textarea id="cn-transfer-text" rows="2" placeholder="输入文字、课堂通知或链接，回车发送…"></textarea>
-            <button type="button" class="button button--primary" id="cn-transfer-send-text">${ic('send', 15)}<span>发送</span></button>
+            <textarea id="cn-transfer-text" rows="2" placeholder="输入文字或课堂通知，直接发送到当前大屏…"></textarea>
+            <button type="button" class="button button--primary cn-tf-send-btn" id="cn-transfer-send-text">${ic('send', 15)}<span>发送</span></button>
           </div>
           <input id="cn-admin-pick-image" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
           <input id="cn-admin-pick-doc" type="file" accept=".docx,.doc,.pdf,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,text/plain" multiple hidden>
           <input id="cn-admin-pick-office" type="file" accept=".xlsx,.csv,.pptx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation,text/csv" multiple hidden>
           <input id="cn-admin-pick-video" type="file" accept="video/mp4,video/webm,video/quicktime" hidden>
+          <input id="cn-admin-pick-any" type="file" accept="image/*,video/*,.pdf,.docx,.doc,.xlsx,.csv,.pptx,.txt,.md" multiple hidden>
         </footer>
       </div>
 
@@ -225,25 +275,39 @@ export function mountTransferWorkspace(route, { toast } = {}) {
   const textInput = document.getElementById('cn-transfer-text');
   const sendTextBtn = document.getElementById('cn-transfer-send-text');
   const dropzone = document.getElementById('cn-transfer-dropzone');
+  const deviceSelect = document.getElementById('cn-transfer-device-select');
+  const deviceDot = document.getElementById('cn-transfer-device-dot');
+  const settingsBtn = document.getElementById('cn-transfer-settings-btn');
+  const settingsPopover = document.getElementById('cn-transfer-settings-popover');
   const notify = (msg, kind = 'info') => { if (typeof toast === 'function') toast(msg, kind); };
 
   function fileBadgeInfo(type) {
     if (type === 'word') return { icon: 'file-text', cls: 'is-word' };
-    if (type === 'excel') return { icon: 'table', cls: 'is-excel' };
+    if (type === 'excel') return { icon: 'file-spreadsheet', cls: 'is-excel' };
     if (type === 'ppt') return { icon: 'presentation', cls: 'is-ppt' };
-    if (type === 'pdf') return { icon: 'file-spreadsheet', cls: 'is-pdf' };
-    return { icon: 'video', cls: 'is-video' };
+    if (type === 'pdf') return { icon: 'file-text', cls: 'is-pdf' };
+    return { icon: 'film', cls: 'is-video' };
+  }
+
+  function closeSettingsPopover() {
+    if (!settingsPopover || !settingsBtn) return;
+    settingsPopover.hidden = true;
+    settingsBtn.setAttribute('aria-expanded', 'false');
   }
 
   function renderPreview(item) {
     if (!previewEl || !window.ClassNoteViewer) return;
     const cfg = transferCache?.config || {};
+    const targetName = getSelectedTransferDevice().name;
     window.ClassNoteViewer.renderInlinePreview(previewEl, item, {
       isPresenting: Boolean(item && cfg.active_present_item_id === item.id),
       onPresent: async (it) => {
         try {
-          await api(`/api/admin/transfer/items/${it.id}/present`, { method: 'POST' });
-          notify('已一键投屏到大屏展示。', 'success');
+          await api(`/api/admin/transfer/items/${it.id}/present`, {
+            method: 'POST',
+            body: transferSelectedDeviceId ? { device_id: transferSelectedDeviceId } : {}
+          });
+          notify(`已一键投屏到「${targetName}」。`, 'success');
           await refreshData(false);
         } catch (err) { notify(err.message, 'error'); }
       },
@@ -272,8 +336,11 @@ export function mountTransferWorkspace(route, { toast } = {}) {
         window.ClassNoteViewer.openFullscreenViewer(it, {
           isPresenting: Boolean(cfg.active_present_item_id === it.id),
           onPresent: async (x) => {
-            await api(`/api/admin/transfer/items/${x.id}/present`, { method: 'POST' });
-            notify('已一键投屏到大屏展示。', 'success');
+            await api(`/api/admin/transfer/items/${x.id}/present`, {
+              method: 'POST',
+              body: transferSelectedDeviceId ? { device_id: transferSelectedDeviceId } : {}
+            });
+            notify(`已一键投屏到「${targetName}」。`, 'success');
             await refreshData(false);
           }
         });
@@ -286,11 +353,21 @@ export function mountTransferWorkspace(route, { toast } = {}) {
     const cfg = transferCache.config || {};
     const allItems = Array.isArray(transferCache.items) ? transferCache.items : [];
     const filtered = transferFilter === 'all' ? allItems : allItems.filter(i => i.item_type === transferFilter);
-    if (countEl) countEl.textContent = `共 ${filtered.length} 条`;
+    if (countEl) countEl.textContent = `${filtered.length} 条`;
     if (closePresentBtn) closePresentBtn.hidden = !cfg.active_present_item_id;
 
     if (!filtered.length) {
-      streamEl.innerHTML = `<div class="cn-transfer-empty"><strong>暂无传输记录</strong><span>点击上方「扫码传文件」或直接在下方输入文字 / 拖入 Office 文档、PDF、图片、视频。</span></div>`;
+      const targetName = getSelectedTransferDevice().name;
+      streamEl.innerHTML = `<div class="cn-transfer-empty">
+        <div class="cn-transfer-empty-ic">${ic('upload', 24)}</div>
+        <strong>直接向「${esc(targetName)}」传文件</strong>
+        <span>已连接大屏可直接发送文字、拖入或选择图片、Office 文档、PDF 与视频；未绑定手机点右上角「扫码临时传」即扫即用。</span>
+        <button type="button" class="button button--primary cn-transfer-empty-btn" id="cn-transfer-empty-pick">${ic('plus', 15)}<span>选择文件发送</span></button>
+      </div>`;
+      document.getElementById('cn-transfer-empty-pick')?.addEventListener('click', () => {
+        const inp = document.getElementById('cn-admin-pick-any');
+        if (inp) { inp.value = ''; inp.click(); }
+      });
       renderPreview(null);
       return;
     }
@@ -318,13 +395,13 @@ export function mountTransferWorkspace(route, { toast } = {}) {
       return `<article class="cn-wx-row ${isAdmin ? 'is-admin' : 'is-mobile'} ${isSelected ? 'is-selected' : ''}" data-item-id="${item.id}">
         <div class="cn-wx-avatar ${isAdmin ? 'is-admin' : 'is-mobile'}" aria-hidden="true">${ic(isAdmin ? 'monitor' : 'smartphone', 16)}</div>
         <div class="cn-wx-col">
-          <div class="cn-wx-meta">${esc(item.sender_label)} · ${formatTime(item.created_at)}${isPresenting ? ' · <b style="color:var(--cn-blue,#0878db)">大屏展示中</b>' : ''}${item.status === 'pending' ? ' · <b style="color:#c96a00">待审核</b>' : ''}</div>
+          <div class="cn-wx-meta">${esc(item.sender_label)} · ${formatTime(item.created_at)}${isPresenting ? ' · <b class="cn-wx-live-tag">大屏展示中</b>' : ''}${item.status === 'pending' ? ' · <b class="cn-wx-pending-tag">待审核</b>' : ''}</div>
           <div class="cn-wx-bubble" data-select-item="${item.id}">${bubbleBody}</div>
           <div class="cn-wx-actions">
             <button type="button" class="cn-wx-chip is-primary" data-present-item="${item.id}">${ic('cast', 13)}<span>${isPresenting ? '展示中' : '投屏'}</span></button>
-            <button type="button" class="cn-wx-chip" data-archive-item="${item.id}">${ic('bookmark', 13)}<span>归档知识库</span></button>
+            <button type="button" class="cn-wx-chip" data-archive-item="${item.id}">${ic('bookmark', 13)}<span>归档</span></button>
             ${item.status === 'pending' ? `<button type="button" class="cn-wx-chip" data-approve-item="${item.id}">批准</button>` : ''}
-            <button type="button" class="cn-wx-chip is-del" data-delete-item="${item.id}">${ic('trash', 13)}<span>删除</span></button>
+            <button type="button" class="cn-wx-chip is-del" data-delete-item="${item.id}">${ic('trash-2', 13)}<span>删除</span></button>
           </div>
         </div>
       </article>`;
@@ -359,15 +436,17 @@ export function mountTransferWorkspace(route, { toast } = {}) {
   }
 
   function showQrModal() {
+    closeSettingsPopover();
     const uploadUrl = transferCache?.token_info?.upload_url || `${location.origin}/upload`;
+    const targetName = getSelectedTransferDevice().name;
     openModal({
-      title: '手机扫码 · 文件传输与大屏遥控',
+      title: '扫码临时传文件 / 遥控',
       body: `<div class="v7-qr-modal" id="v7-transfer-qr-modal">
         <div class="v7-qr-modal-svg" id="v7-transfer-qr-svg">${renderQrSvg(uploadUrl, 220)}</div>
-        <h4>微信 / 浏览器扫码直连教室大屏</h4>
-        <p class="helper-text">支持上传文字、图片、Word、Excel、PPT、PDF、视频，并可在手机端切换「大屏遥控」远程翻页与控制课堂工具。</p>
+        <h4>未绑定设备扫码直连「${esc(targetName)}」</h4>
+        <p class="helper-text">无需登录账号、无需重新绑定设备。用微信或浏览器扫一扫即可临时发送文件、图片或切换「大屏遥控」翻页，用完即走。</p>
         <div class="form-actions" style="justify-content:center">
-          <a class="button button--primary" id="v7-transfer-qr-open" href="${attr(uploadUrl)}" target="_blank" rel="noopener">打开手机端</a>
+          <a class="button button--primary" id="v7-transfer-qr-open" href="${attr(uploadUrl)}" target="_blank" rel="noopener">打开临时传输页</a>
           <button type="button" class="button" id="v7-transfer-qr-copy" data-url="${attr(uploadUrl)}">复制链接</button>
           <button type="button" class="button button--quiet" id="v7-transfer-qr-refresh">刷新二维码</button>
         </div>
@@ -376,7 +455,7 @@ export function mountTransferWorkspace(route, { toast } = {}) {
     document.getElementById('v7-transfer-qr-copy')?.addEventListener('click', async (e) => {
       try {
         await navigator.clipboard.writeText(e.currentTarget.dataset.url || '');
-        notify('手机扫码传输链接已复制。', 'success');
+        notify('临时传输链接已复制。', 'success');
       } catch { notify('请直接扫码或点击打开链接。', 'info'); }
     });
     document.getElementById('v7-transfer-qr-refresh')?.addEventListener('click', async () => {
@@ -391,12 +470,13 @@ export function mountTransferWorkspace(route, { toast } = {}) {
           const copyBtn = document.getElementById('v7-transfer-qr-copy');
           if (copyBtn) copyBtn.dataset.url = tok.upload_url;
         }
-        notify('二维码已刷新，旧链接已失效。', 'success');
+        notify('临时二维码已刷新，旧链接已失效。', 'success');
       } catch (err) { notify(err.message, 'error'); }
     });
   }
 
   async function createShareBundle() {
+    closeSettingsPopover();
     const allItems = Array.isArray(transferCache?.items) ? transferCache.items : [];
     if (!allItems.length) {
       notify('当前临时媒体库为空，请先上传或发送课堂资料。', 'info');
@@ -439,7 +519,9 @@ export function mountTransferWorkspace(route, { toast } = {}) {
     if (!val) return;
     sendTextBtn.disabled = true;
     try {
-      const created = await api('/api/admin/transfer/send', { method: 'POST', body: { text_content: val } });
+      const payload = { text_content: val };
+      if (transferSelectedDeviceId) payload.device_id = transferSelectedDeviceId;
+      const created = await api('/api/admin/transfer/send', { method: 'POST', body: payload });
       textInput.value = '';
       transferSelectedId = created?.id || transferSelectedId;
       await refreshData(true);
@@ -456,6 +538,7 @@ export function mountTransferWorkspace(route, { toast } = {}) {
     for (const file of files) {
       const form = new FormData();
       form.append('file', file);
+      if (transferSelectedDeviceId) form.append('device_id', transferSelectedDeviceId);
       try {
         const created = await api('/api/admin/transfer/send', { method: 'POST', body: form });
         transferSelectedId = created?.id || transferSelectedId;
@@ -463,9 +546,34 @@ export function mountTransferWorkspace(route, { toast } = {}) {
         notify(`${file.name} 上传失败：${err.message}`, 'error');
       }
     }
-    notify('文件已发送至临时媒体库。', 'success');
+    notify(`文件已发送至「${getSelectedTransferDevice().name}」。`, 'success');
     await refreshData(true);
   }
+
+  deviceSelect?.addEventListener('change', (e) => {
+    transferSelectedDeviceId = e.target.value || '';
+    const activeDev = getSelectedTransferDevice();
+    if (deviceDot) {
+      deviceDot.classList.toggle('is-online', Boolean(activeDev.online));
+      deviceDot.classList.toggle('is-idle', !activeDev.online);
+    }
+    notify(`已切换直传目标大屏：${activeDev.name}`, 'info');
+    renderStream(false);
+  });
+
+  settingsBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!settingsPopover) return;
+    const willOpen = settingsPopover.hidden;
+    settingsPopover.hidden = !willOpen;
+    settingsBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+  });
+
+  document.addEventListener('click', (e) => {
+    if (!settingsPopover || settingsPopover.hidden) return;
+    if (e.target.closest('#cn-transfer-settings-popover') || e.target.closest('#cn-transfer-settings-btn')) return;
+    closeSettingsPopover();
+  });
 
   document.getElementById('cn-transfer-open-qr')?.addEventListener('click', showQrModal);
   document.getElementById('cn-transfer-create-bundle')?.addEventListener('click', createShareBundle);
@@ -480,7 +588,7 @@ export function mountTransferWorkspace(route, { toast } = {}) {
       if (inp) { inp.value = ''; inp.click(); }
     });
   });
-  ['cn-admin-pick-image', 'cn-admin-pick-doc', 'cn-admin-pick-office', 'cn-admin-pick-video'].forEach(id => {
+  ['cn-admin-pick-image', 'cn-admin-pick-doc', 'cn-admin-pick-office', 'cn-admin-pick-video', 'cn-admin-pick-any'].forEach(id => {
     document.getElementById(id)?.addEventListener('change', (e) => uploadFiles(e.target.files));
   });
 
@@ -516,8 +624,11 @@ export function mountTransferWorkspace(route, { toast } = {}) {
     if (presBtn) {
       const id = Number(presBtn.dataset.presentItem);
       transferSelectedId = id;
-      await api(`/api/admin/transfer/items/${id}/present`, { method: 'POST' }).catch(err => notify(err.message, 'error'));
-      notify('已一键投屏到大屏展示。', 'success');
+      await api(`/api/admin/transfer/items/${id}/present`, {
+        method: 'POST',
+        body: transferSelectedDeviceId ? { device_id: transferSelectedDeviceId } : {}
+      }).catch(err => notify(err.message, 'error'));
+      notify(`已一键投屏到「${getSelectedTransferDevice().name}」。`, 'success');
       await refreshData(false);
       return;
     }
@@ -567,6 +678,7 @@ export function mountTransferWorkspace(route, { toast } = {}) {
   });
 
   document.getElementById('cn-transfer-clear')?.addEventListener('click', async () => {
+    closeSettingsPopover();
     try {
       await api('/api/admin/transfer/clear', { method: 'POST' });
       transferSelectedId = null;

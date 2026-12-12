@@ -217,7 +217,7 @@ async function fetchDisplayScreenFrame() {
   if (!image || document.hidden || !state.targetId) return;
 
   const requestTargetId = state.targetId;
-  const mode = state.data.get('display-preview-mode') || 'config';
+  const mode = state.data.get('display-preview-mode') || 'live';
   if (mode === 'config') return;
 
   if (frameAbortController) frameAbortController.abort();
@@ -308,9 +308,10 @@ function mountDisplayScreenPreview(route) {
   frameZoomScale = 1;
   if (frameAbortController) { frameAbortController.abort(); frameAbortController = null; }
   if (route !== 'display') return;
-  const mode = state.data.get('display-preview-mode') || 'config';
-  if (mode !== 'last') return;
+  const mode = state.data.get('display-preview-mode') || 'live';
+  if (mode === 'config') return;
   void fetchDisplayScreenFrame();
+  if (mode === 'live') displayPreviewPollTimer = window.setInterval(() => void fetchDisplayScreenFrame(), 3000);
 }
 
 function hexLuminance(value) {
@@ -562,40 +563,11 @@ function editClass(id) {
 }
 
 function newCourse(day = 1, course = null) {
-  const id = course?.id || '';
-  const weekdayField = id
-    ? field('星期', 'weekday', course?.weekday || day, { type: 'select', choices: weekdays.map((d, i) => ({ value: i + 1, label: `星期${d}` })) })
-    : field('适用星期（可多选）', 'weekdays', [String(day)], { type: 'select', multiple: true, choices: weekdays.map((d, i) => ({ value: i + 1, label: `星期${d}` })) });
-  openForm(course ? '编辑课程' : '添加课程', [
-    weekdayField,
-    field('课程名称', 'title', course?.title || '', { required: true }),
-    field('开始时间', 'start_time', course?.start_time || '08:00', { type: 'time', required: true }),
-    field('结束时间', 'end_time', course?.end_time || '08:45', { type: 'time', required: true }),
-    field('备注', 'notes', course?.notes || '', { type: 'textarea', rows: 2, full: true }),
-    field('id', 'id', id, { type: 'hidden' })
-  ], async (d, formEl) => {
-    if (d.end_time <= d.start_time) throw new Error('结束时间必须晚于开始时间。');
-    if (id) {
-      const body = { weekday: Number(d.weekday), title: d.title, start_time: d.start_time, end_time: d.end_time, notes: d.notes || '' };
-      await api(`/api/admin/courses/${id}`, { method: 'PUT', body });
-      toast('课程已更新。');
-    } else {
-      const rawDays = Array.isArray(d.weekdays)
-        ? d.weekdays
-        : (typeof formEl?.getAll === 'function' ? formEl.getAll('weekdays') : [d.weekdays ?? day]);
-      const selectedDays = rawDays.map(v => Number(v)).filter(n => n >= 1 && n <= 7);
-      const uniqueDays = [...new Set(selectedDays)];
-      if (!uniqueDays.length) throw new Error('请至少选择一个上课星期。');
-      for (const wd of uniqueDays) {
-        await api('/api/admin/courses', {
-          method: 'POST',
-          body: { weekday: wd, title: d.title, start_time: d.start_time, end_time: d.end_time, notes: d.notes || '' }
-        });
-      }
-      toast(`已成功添加 ${uniqueDays.length} 天课程。`);
-    }
-    await renderCurrent({ preserveScroll: true });
-  });
+  const id=course?.id||'';
+  openForm(course?'编辑课程':'添加课程',[
+    field('星期','weekday',course?.weekday||day,{type:'select',choices:weekdays.map((d,i)=>({value:i+1,label:`星期${d}`}))}),
+    field('课程名称','title',course?.title||'',{required:true}),field('开始时间','start_time',course?.start_time||'08:00',{type:'time',required:true}),field('结束时间','end_time',course?.end_time||'08:45',{type:'time',required:true}),field('备注','notes',course?.notes||'',{type:'textarea',rows:2,full:true}),field('id','id',id,{type:'hidden'})
+  ],async d=>{if(d.end_time<=d.start_time)throw new Error('结束时间必须晚于开始时间。');const body={weekday:Number(d.weekday),title:d.title,start_time:d.start_time,end_time:d.end_time,notes:d.notes||''};await api(id?`/api/admin/courses/${id}`:'/api/admin/courses',{method:id?'PUT':'POST',body});toast('课程已保存。');await renderCurrent({preserveScroll:true});});
 }
 
 function newTask(task=null) {

@@ -136,9 +136,7 @@ export function field(label, name, value = '', options = {}) {
   if (type === 'textarea') return `<label class="field ${full ? 'field--full' : ''}"><span>${esc(label)}</span><textarea name="${attr(name)}" rows="${rows}" placeholder="${attr(placeholder)}" ${required ? 'required' : ''}>${esc(value)}</textarea></label>`;
   if (type === 'select') {
     const choices = options.choices || [];
-    const isMulti = options.multiple === true;
-    const selectedSet = new Set(Array.isArray(value) ? value.map(String) : [String(value)]);
-    return `<label class="field ${full ? 'field--full' : ''}"><span>${esc(label)}</span><select name="${attr(name)}" ${isMulti ? 'multiple' : ''} ${required ? 'required' : ''}>${choices.map(choice => `<option value="${attr(choice.value)}" ${selectedSet.has(String(choice.value)) ? 'selected' : ''}>${esc(choice.label)}</option>`).join('')}</select></label>`;
+    return `<label class="field ${full ? 'field--full' : ''}"><span>${esc(label)}</span><select name="${attr(name)}" ${required ? 'required' : ''}>${choices.map(choice => `<option value="${attr(choice.value)}" ${String(choice.value) === String(value) ? 'selected' : ''}>${esc(choice.label)}</option>`).join('')}</select></label>`;
   }
   if (type === 'checkbox') return `<label class="field field--check ${full ? 'field--full' : ''}"><input name="${attr(name)}" type="checkbox" ${value ? 'checked' : ''}><span>${esc(label)}</span></label>`;
   const constraints = `${min !== '' ? `min="${attr(min)}"` : ''} ${max !== '' ? `max="${attr(max)}"` : ''} ${step !== '' ? `step="${attr(step)}"` : ''}`;

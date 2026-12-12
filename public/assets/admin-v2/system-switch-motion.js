@@ -1,141 +1,191 @@
 /**
- * 管理端 Classic OS ↔ Display OS 切换的过渡层。
- *
- * 切换是一次「下发指令 + 终端上报确认」的异步过程，等待期间不能让管理员
- * 重复点击，否则会互相打架。这里负责：
- * 1. 全局互斥标记（isSystemSwitchInProgress）；
- * 2. 一层不可交互的过渡遮罩，避免看到中间态；
- * 3. 轮询直到终端上报的 active_system 等于目标，或超时。
- *
- * 真正的接口调用与成功提示由调用方通过 submitSwitch / pollStatus / onComplete 注入。
+ * Mobile & Web Admin System Switch Global Transition
+ * Ports the exact ClassNote Display OS `spatial-focus` visual language:
+ *   - Exit: 600ms cubic-bezier(.22,1,.36,1), scale(1 -> .98), blur(0 -> 12px)
+ *   - Cover: rgba(18,18,20,.32) + backdrop-filter: blur(20px) saturate(1.08)
+ *   - Waiting: Driven by real terminal heartbeat / system status polling (no fake %)
+ *   - Reveal: 1000ms cubic-bezier(.22,1,.36,1), scale(.98 -> 1), blur(12px -> 0)
+ * Does NOT alter the Display side `system-transition.js` / `.css` in any way.
  */
 
-const DEFAULT_TIMEOUT_MS = 45000;
-const DEFAULT_INTERVAL_MS = 2000;
-const OVERLAY_ID = 'cn-system-switch-overlay';
+const EXIT_MS = 600;
+const REVEAL_MS = 1000;
+const POLL_MS = 1500;
+const TIMEOUT_MS = 35000;
 
-let switchInProgress = false;
+function isReducedMotion() {
+  try { return Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches); }
+  catch { return false; }
+}
+
+function wait(ms) {
+  return new Promise(resolve => window.setTimeout(resolve, Math.max(0, ms)));
+}
+
+let activeSwitch = null;
+
+function ensureOverlay() {
+  let node = document.querySelector('.cn-admin-switch-overlay');
+  if (!node) {
+    node = document.createElement('div');
+    node.className = 'cn-admin-switch-overlay';
+    node.setAttribute('role', 'status');
+    node.setAttribute('aria-live', 'polite');
+    node.innerHTML = `
+      <div class="cn-admin-switch-card">
+        <strong>classnote</strong>
+        <span data-switch-copy>正在下发系统切换指令</span>
+        <small data-switch-detail></small>
+        <i class="cn-admin-switch-progress" aria-hidden="true"></i>
+        <div class="cn-admin-switch-actions" hidden></div>
+      </div>`;
+    document.documentElement.appendChild(node);
+  }
+  return node;
+}
+
+function setPhase(phase) {
+  document.documentElement.dataset.adminSystemSwitch = 'spatial-focus';
+  document.documentElement.dataset.adminSystemSwitchPhase = phase;
+}
+
+function clearOverlay() {
+  document.documentElement.removeAttribute('data-admin-system-switch');
+  document.documentElement.removeAttribute('data-admin-system-switch-phase');
+  document.querySelector('.cn-admin-switch-overlay')?.remove();
+}
+
+function updateOverlayCopy(copy, detail = '', { failed = false, actions = [] } = {}) {
+  const node = ensureOverlay();
+  const copyEl = node.querySelector('[data-switch-copy]');
+  const detailEl = node.querySelector('[data-switch-detail]');
+  const progressEl = node.querySelector('.cn-admin-switch-progress');
+  const actionsEl = node.querySelector('.cn-admin-switch-actions');
+  if (copyEl) copyEl.textContent = copy;
+  if (detailEl) detailEl.textContent = detail;
+  if (progressEl) progressEl.hidden = failed;
+  if (actionsEl) {
+    actionsEl.replaceChildren();
+    actionsEl.hidden = !actions.length;
+    for (const act of actions) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = act.label;
+      btn.addEventListener('click', act.onClick, { once: true });
+      actionsEl.appendChild(btn);
+    }
+  }
+}
 
 export function isSystemSwitchInProgress() {
-  return switchInProgress;
-}
-
-function prefersReducedMotion() {
-  return typeof window !== 'undefined'
-    && typeof window.matchMedia === 'function'
-    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-}
-
-function ensureOverlay(targetSystem, terminalName) {
-  if (typeof document === 'undefined') return null;
-  const label = targetSystem === 'display-os' ? 'Display OS' : 'Classic OS';
-  let overlay = document.getElementById(OVERLAY_ID);
-  if (!overlay) {
-    overlay = document.createElement('div');
-    overlay.id = OVERLAY_ID;
-    overlay.className = 'cn-system-switch';
-    overlay.setAttribute('role', 'status');
-    overlay.setAttribute('aria-live', 'polite');
-    overlay.innerHTML = `
-      <div class="cn-system-switch__panel">
-        <div class="cn-system-switch__spinner" aria-hidden="true"></div>
-        <p class="cn-system-switch__title"></p>
-        <p class="cn-system-switch__hint" data-switch-hint>正在等待终端上报，通常需要几秒</p>
-      </div>`;
-    const style = document.createElement('style');
-    style.textContent = `
-      .cn-system-switch{position:fixed;inset:0;z-index:2147483000;display:grid;place-items:center;
-        background:color-mix(in srgb, var(--cn-surface,#fff) 72%, transparent);backdrop-filter:blur(6px);
-        opacity:0;transition:opacity .18s ease}
-      .cn-system-switch.is-visible{opacity:1}
-      .cn-system-switch__panel{display:grid;justify-items:center;gap:10px;padding:24px 28px;border-radius:18px;
-        background:var(--cn-surface,#fff);box-shadow:0 18px 48px rgba(15,23,42,.18);max-width:min(86vw,320px);text-align:center}
-      .cn-system-switch__spinner{width:26px;height:26px;border-radius:50%;
-        border:2.5px solid color-mix(in srgb, var(--cn-accent,#2563eb) 26%, transparent);
-        border-top-color:var(--cn-accent,#2563eb);animation:cn-switch-spin .8s linear infinite}
-      .cn-system-switch__title{margin:0;font-weight:600;color:var(--cn-text,#0f172a)}
-      .cn-system-switch__hint{margin:0;font-size:12px;line-height:1.5;color:var(--cn-muted,#64748b)}
-      @keyframes cn-switch-spin{to{transform:rotate(360deg)}}
-      @media (prefers-reduced-motion: reduce){.cn-system-switch__spinner{animation-duration:2.4s}}
-    `;
-    document.head.appendChild(style);
-    document.body.appendChild(overlay);
-  }
-  overlay.querySelector('.cn-system-switch__title').textContent = `正在切换至 ${label}`;
-  const hint = overlay.querySelector('[data-switch-hint]');
-  if (hint) hint.textContent = terminalName ? `${terminalName} 正在准备，通常需要几秒` : '正在等待终端上报，通常需要几秒';
-  requestAnimationFrame(() => overlay.classList.add('is-visible'));
-  if (prefersReducedMotion()) overlay.style.transition = 'none';
-  return overlay;
-}
-
-function removeOverlay(overlay) {
-  if (!overlay) return;
-  overlay.classList.remove('is-visible');
-  const delay = prefersReducedMotion() ? 0 : 180;
-  window.setTimeout(() => overlay.remove(), delay);
-}
-
-function sleep(ms) {
-  return new Promise(resolve => window.setTimeout(resolve, ms));
+  return Boolean(activeSwitch);
 }
 
 /**
- * @param {object} options
- * @param {string} options.targetSystem 'classic' | 'display-os'
- * @param {string} [options.terminalName]
- * @param {() => Promise<any>} options.submitSwitch
- * @param {() => Promise<any>} options.pollStatus
- * @param {(result:{ok:boolean, state?:any, error?:Error, timedOut?:boolean}) => any} [options.onComplete]
- * @param {number} [options.timeoutMs]
- * @param {number} [options.intervalMs]
+ * Executes a real terminal system switch wrapped in the ported spatial-focus
+ * transition. Persists pending tracking across route navigation.
  */
 export async function runAdminSystemSwitch({
-  terminalName = '',
-  targetSystem,
+  terminalName = '目标终端',
+  targetSystem = 'display-os',
   submitSwitch,
   pollStatus,
-  onComplete,
-  timeoutMs = DEFAULT_TIMEOUT_MS,
-  intervalMs = DEFAULT_INTERVAL_MS
-} = {}) {
-  if (switchInProgress) return { ok: false, error: new Error('已有切换正在进行') };
-  if (typeof submitSwitch !== 'function') throw new Error('runAdminSystemSwitch 需要 submitSwitch');
+  onComplete = () => {}
+}) {
+  if (activeSwitch) return { ok: false, reason: 'duplicate' };
+  const targetLabel = targetSystem === 'display-os' ? 'Display OS（现代系统）' : 'Classic OS（经典系统）';
+  const reduced = isReducedMotion();
+  let cancelled = false;
+  activeSwitch = { targetSystem, startedAt: Date.now(), cancel: () => { cancelled = true; } };
 
-  switchInProgress = true;
-  const overlay = ensureOverlay(targetSystem, terminalName);
+  ensureOverlay();
+  setPhase('exit');
+  updateOverlayCopy(`正在切换至${targetLabel}`, `${terminalName} · 提交指令中…`);
+  await wait(reduced ? 80 : EXIT_MS);
+  setPhase('waiting');
 
+  const finishSmoothly = async (ok, detail, state) => {
+    setPhase('enter');
+    if (ok) updateOverlayCopy(`已切换至${targetLabel}`, detail || `${terminalName} 已确认渲染完成`);
+    await wait(reduced ? 120 : REVEAL_MS);
+    clearOverlay();
+    activeSwitch = null;
+    await onComplete({ ok, state });
+    return { ok, state };
+  };
+
+  const showFailureAndWait = (reason, detail) => new Promise(resolve => {
+    setPhase('failure');
+    updateOverlayCopy(reason, detail, {
+      failed: true,
+      actions: [
+        {
+          label: '返回管理界面',
+          onClick: async () => {
+            setPhase('enter');
+            await wait(reduced ? 100 : 420);
+            clearOverlay();
+            activeSwitch = null;
+            await onComplete({ ok: false, reason });
+            resolve({ ok: false, reason });
+          }
+        }
+      ]
+    });
+  });
+
+  let submitted;
   try {
-    const submitted = await submitSwitch();
-    if (submitted && submitted.active_system === targetSystem) {
-      const result = { ok: true, state: submitted };
-      await onComplete?.(result);
-      return result;
-    }
-
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      await sleep(intervalMs);
-      const latest = await pollStatus();
-      if (latest && latest.active_system === targetSystem) {
-        const result = { ok: true, state: latest };
-        await onComplete?.(result);
-        return result;
-      }
-    }
-
-    const latest = await pollStatus().catch(() => null);
-    const result = { ok: false, timedOut: true, state: latest, error: new Error('等待终端确认超时') };
-    await onComplete?.(result);
-    return result;
+    submitted = await submitSwitch();
   } catch (error) {
-    const result = { ok: false, error };
-    await onComplete?.(result);
-    return result;
-  } finally {
-    removeOverlay(overlay);
-    switchInProgress = false;
+    return showFailureAndWait('切换指令提交失败', error?.message || '请检查网络连接或终端状态后重试。');
   }
-}
 
-export default runAdminSystemSwitch;
+  if (submitted?.status === 'offline-pending' || submitted?.online === false) {
+    return showFailureAndWait(
+      '终端当前离线，指令已排队',
+      `${terminalName} 重连后将自动切换至${targetLabel}，当前不会误报为已完成。`
+    );
+  }
+
+  if (submitted?.active_system === targetSystem && submitted?.desired_system === targetSystem) {
+    return finishSmoothly(true, `${terminalName} 已运行${targetLabel}`, submitted);
+  }
+
+  updateOverlayCopy(`等待终端完成${targetLabel}渲染`, `${terminalName} 已接收指令，正在等待心跳确认…`, {
+    failed: false,
+    actions: [
+      {
+        label: '后台继续等待',
+        onClick: () => {
+          cancelled = true;
+          clearOverlay();
+          activeSwitch = null;
+        }
+      }
+    ]
+  });
+
+  const deadline = Date.now() + TIMEOUT_MS;
+  while (!cancelled && Date.now() < deadline) {
+    await wait(POLL_MS);
+    if (cancelled) return { ok: false, reason: 'backgrounded' };
+    try {
+      const latest = await pollStatus();
+      if (latest?.last_error) {
+        return showFailureAndWait('终端切换失败', latest.last_error);
+      }
+      if (latest?.active_system === targetSystem && latest?.desired_system === targetSystem) {
+        return finishSmoothly(true, `${terminalName} 已确认就绪`, latest);
+      }
+      if (latest?.online === false) {
+        return showFailureAndWait('等待期间终端离线', `${terminalName} 已断开连接，指令保留待重连后执行。`);
+      }
+    } catch {
+      // transient network hiccup; keep polling until deadline
+    }
+  }
+
+  if (cancelled) return { ok: false, reason: 'backgrounded' };
+  return showFailureAndWait('等待终端确认超时', `${terminalName} 尚未返回完成回执，可返回后在终端状态中查看最新结果。`);
+}

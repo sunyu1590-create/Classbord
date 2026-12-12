@@ -49,17 +49,28 @@
       <div class="wx-empty">
         <div class="wx-empty-ic" data-icon="upload"></div>
         <strong>课堂文件传输助手</strong>
-        <span>发送文字、图片、Word、Excel、PPT、PDF 或视频，管理端与教室大屏实时同步，点击即可预览或投屏。</span>
+        <span>无需绑定设备，直接发送文字、图片、Word、Excel、PPT、PDF 或视频，大屏与管理端实时同步。</span>
       </div>
     </main>
 
     <section class="wx-remote-panel" id="wx-remote-panel" hidden aria-label="教室大屏遥控器">
+      <div class="wx-remote-status" id="wx-remote-status">
+        <div class="wx-remote-status-left">
+          <span class="wx-remote-status-dot" id="wx-remote-status-dot"></span>
+          <div class="wx-remote-status-copy">
+            <strong id="wx-remote-status-title">大屏待机中</strong>
+            <span id="wx-remote-status-sub">可在「文件传输」点击任意课件一键投屏</span>
+          </div>
+        </div>
+        <button type="button" class="wx-remote-status-btn" id="wx-remote-status-close" hidden>结束投屏</button>
+      </div>
+
       <div class="wx-remote-card">
         <div class="wx-remote-head">
           <span class="wx-remote-head-ic" data-icon="monitor"></span>
-          <div>
+          <div class="wx-remote-head-copy">
             <strong>课件与翻页遥控</strong>
-            <span>远程控制大屏当前打开的文档、PPT 或图片</span>
+            <span class="wx-remote-head-sub">远程控制大屏当前打开的文档、PPT 或图片</span>
           </div>
         </div>
         <div class="wx-remote-grid">
@@ -93,9 +104,9 @@
       <div class="wx-remote-card">
         <div class="wx-remote-head">
           <span class="wx-remote-head-ic" data-icon="sliders"></span>
-          <div>
+          <div class="wx-remote-head-copy">
             <strong>课堂快捷面板</strong>
-            <span>一键唤起教室大屏常用教学工具</span>
+            <span class="wx-remote-head-sub">一键唤起教室大屏常用教学工具</span>
           </div>
         </div>
         <div class="wx-remote-grid">
@@ -104,7 +115,7 @@
             <span>悬浮计时器</span>
           </button>
           <button type="button" class="wx-remote-btn" data-remote="open_board">
-            <span class="wx-remote-ic" data-icon="clipboard"></span>
+            <span class="wx-remote-ic" data-icon="clipboard-list"></span>
             <span>今日看板</span>
           </button>
           <button type="button" class="wx-remote-btn" data-remote="open_homework">
@@ -120,7 +131,7 @@
             <span>切换防误触</span>
           </button>
           <button type="button" class="wx-remote-btn" data-remote="open_transfer">
-            <span class="wx-remote-ic" data-icon="folder"></span>
+            <span class="wx-remote-ic" data-icon="folder-open"></span>
             <span>媒体抽屉</span>
           </button>
         </div>
@@ -143,15 +154,15 @@
           <span>Word / PDF</span>
         </button>
         <button type="button" class="wx-tile" data-pick="office">
-          <span class="wx-tile-box is-green" data-icon="table"></span>
+          <span class="wx-tile-box is-green" data-icon="file-spreadsheet"></span>
           <span>表格 / PPT</span>
         </button>
         <button type="button" class="wx-tile" data-pick="video">
-          <span class="wx-tile-box is-orange" data-icon="video"></span>
+          <span class="wx-tile-box is-orange" data-icon="film"></span>
           <span>视频</span>
         </button>
         <button type="button" class="wx-tile" data-pick="all">
-          <span class="wx-tile-box is-neutral" data-icon="folder"></span>
+          <span class="wx-tile-box is-neutral" data-icon="folder-open"></span>
           <span>全部文件</span>
         </button>
       </div>

@@ -57,7 +57,13 @@ onmessage = event => {
   // Timer seconds are refreshed with the next heartbeat, but a ticking clock must
   // not turn the worker into a per-second network loop.
   delete interaction.timer_remaining_seconds;
-  const nextFingerprint = [payload.entry_id, payload.page, payload.mode, payload.applied_config_revision, payload.applied_control_revision, JSON.stringify(interaction)].join(':');
+  // System hand-off is an acknowledgement-bearing transition. Include its
+  // generation in the heartbeat fingerprint so a system switch is sent now,
+  // instead of waiting for the periodic keepalive when the visible mode did
+  // not change.
+  const nextFingerprint = [payload.system_id, payload.system_revision, payload.system_error,
+    payload.entry_id, payload.page, payload.mode, payload.applied_config_revision,
+    payload.applied_control_revision, JSON.stringify(interaction)].join(':');
   if (message.type === 'start' || nextFingerprint !== fingerprint) {
     fingerprint = nextFingerprint;
     sequence++;

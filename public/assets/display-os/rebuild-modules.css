@@ -1,0 +1,1202 @@
+/* ==========================================================================
+   Display OS Full Rebuild Modules:
+   Overview Grid, Knowledge 3-Modes + Drawer, Courses, Media 4-Views + Capsule
+   ========================================================================== */
+
+/* --- Edge Restore Affordances (single-tap reveal when chrome is hidden) --- */
+.dos-edge-restore {
+  position: fixed;
+  z-index: 24;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface-solid) 84%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(1.25);
+  backdrop-filter: blur(18px) saturate(1.25);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.1);
+  cursor: pointer;
+  transition: opacity 180ms ease, transform 180ms ease, color 150ms ease;
+}
+.dos-edge-restore:hover,
+.dos-edge-restore:focus-visible {
+  color: var(--text);
+}
+.dos-edge-restore--topbar {
+  top: calc(8px + env(safe-area-inset-top, 0px));
+}
+.dos-edge-restore--dock {
+  bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+}
+.dos-edge-restore--dock-left {
+  left: calc(8px + env(safe-area-inset-left, 0px));
+  top: 50%;
+  bottom: auto;
+  transform: translateY(-50%);
+}
+.dos-edge-restore[hidden] {
+  display: none !important;
+}
+
+/* --- 1. Overview (总览多模块页面) --- */
+#dos-primary-surface > .dos-primary-window.dos-information-app {
+  padding-top: calc(var(--dos-topbar-safe, 84px) + 6px);
+  padding-right: clamp(18px, 2.5vw, 40px);
+  padding-left: max(clamp(18px, 2.5vw, 40px), calc(var(--dos-dock-safe-left, 0px) + 12px));
+  padding-bottom: calc(var(--dos-dock-safe-bottom, 20px) + 12px);
+  overflow: auto;
+}
+
+/* Remove legacy outer canvas border/box; modules form the grid directly on workspace */
+.dos-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-auto-rows: minmax(min-content, auto);
+  gap: clamp(14px, 1.5vw, 24px);
+  width: min(1680px, 100%);
+  min-height: 100%;
+  margin: 0 auto;
+  align-content: start;
+}
+
+.dos-overview-grid[data-preset="clock-focused"] {
+  grid-template-columns: minmax(0, 1.35fr) minmax(300px, 0.95fr);
+  align-items: stretch;
+}
+
+.dos-overview-clock-column,
+.dos-overview-side-column {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(14px, 1.5vw, 24px);
+  min-width: 0;
+}
+
+.dos-overview-card {
+  grid-column: span var(--ov-span, 6);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: clamp(18px, 2vw, 30px);
+  border: 1px solid var(--line);
+  border-radius: clamp(14px, 1.4vw, 20px);
+  background: color-mix(in srgb, var(--surface-solid) 92%, transparent);
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.045);
+  transition: transform 180ms ease, border-color 180ms ease;
+}
+
+.dos-overview-card[data-clickable="true"] {
+  cursor: pointer;
+}
+.dos-overview-card[data-clickable="true"]:hover {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  transform: translateY(-2px);
+}
+
+.dos-overview-card--clock {
+  justify-content: center;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  padding: clamp(8px, 1vw, 18px) clamp(8px, 1.2vw, 20px);
+}
+
+.dos-overview-clock-time {
+  display: block;
+  font-size: clamp(52px, 6.8vw, 124px);
+  font-weight: 300;
+  line-height: 1.14;
+  letter-spacing: -0.055em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: visible;
+}
+
+.dos-overview-grid[data-preset="clock-focused"] .dos-overview-clock-time {
+  font-size: clamp(64px, 9vw, 156px);
+}
+
+.dos-overview-clock-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: clamp(18px, 1.6vw, 26px);
+  line-height: 1.35;
+}
+
+.dos-overview-clock-meta strong {
+  color: var(--text);
+  font-weight: 560;
+}
+
+.dos-overview-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: clamp(10px, 1.1vw, 16px);
+}
+
+.dos-overview-card-head h2 {
+  margin: 0;
+  font-size: clamp(16px, 1.3vw, 22px);
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.dos-overview-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface-solid));
+  color: var(--accent);
+  font-size: clamp(12px, 0.95vw, 14px);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.dos-overview-course-title {
+  margin: 0;
+  font-size: clamp(24px, 2.4vw, 38px);
+  font-weight: 600;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.dos-overview-course-time {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: clamp(16px, 1.3vw, 22px);
+  font-variant-numeric: tabular-nums;
+}
+
+.dos-overview-progress {
+  height: 6px;
+  margin-top: 14px;
+  border-radius: 999px;
+  background: var(--surface-secondary);
+  overflow: hidden;
+}
+
+.dos-overview-progress > i {
+  display: block;
+  height: 100%;
+  width: var(--ov-progress, 0%);
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 600ms linear;
+}
+
+.dos-overview-knowledge-title {
+  margin: 0 0 8px;
+  font-size: clamp(20px, 1.8vw, 30px);
+  font-weight: 600;
+  line-height: 1.28;
+  overflow-wrap: anywhere;
+}
+
+.dos-overview-knowledge-excerpt {
+  margin: 0;
+  color: var(--muted);
+  font-size: clamp(16px, 1.25vw, 21px);
+  line-height: 1.55;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.dos-overview-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dos-overview-list li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: clamp(16px, 1.25vw, 21px);
+  line-height: 1.45;
+}
+
+.dos-overview-list li:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.dos-overview-list strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 550;
+}
+
+.dos-overview-list small {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 0.8em;
+  font-variant-numeric: tabular-nums;
+}
+
+.dos-overview-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: clamp(15px, 1.15vw, 19px);
+  line-height: 1.5;
+}
+
+.dos-overview-card[data-empty="true"] {
+  min-height: 0;
+  padding-block: clamp(14px, 1.4vw, 20px);
+}
+
+@media (max-width: 960px) {
+  .dos-overview-grid,
+  .dos-overview-grid[data-preset="clock-focused"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .dos-overview-card {
+    grid-column: span 1 !important;
+  }
+}
+
+/* --- 2. Knowledge Display (知识展示三模式 + 历史抽屉) --- */
+.dos-knowledge-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 100%;
+}
+
+.dos-knowledge-floating-tools {
+  position: fixed;
+  z-index: 15;
+  top: calc(var(--dos-floating-top, 84px) + 4px);
+  right: clamp(16px, 2.4vw, 40px);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dos-knowledge-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface-solid) 88%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(1.25);
+  backdrop-filter: blur(20px) saturate(1.25);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 500;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.08);
+  cursor: pointer;
+}
+.dos-knowledge-pill-btn img {
+  width: 18px;
+  height: 18px;
+}
+body[data-theme="dark"] .dos-knowledge-pill-btn img {
+  filter: invert(1) opacity(0.88);
+}
+
+.dos-knowledge-stage {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  width: min(1160px, 100%);
+  margin: 0 auto;
+  padding-bottom: calc(var(--dos-floating-bottom, 16px) + 64px);
+}
+
+.dos-knowledge-article {
+  width: min(44em, 100%);
+  margin: 0 auto;
+}
+
+.dos-knowledge-shell[data-font-scale="compact"] .dos-knowledge-article {
+  font-size: clamp(20px, 1.8vw, 30px);
+}
+.dos-knowledge-shell[data-font-scale="standard"] .dos-knowledge-article {
+  font-size: clamp(24px, 2.25vw, 38px);
+}
+.dos-knowledge-shell[data-font-scale="large"] .dos-knowledge-article {
+  font-size: clamp(28px, 2.75vw, 46px);
+}
+
+.dos-knowledge-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  margin-bottom: 14px;
+  color: var(--muted);
+  font-size: clamp(14px, 1.15vw, 19px);
+}
+
+.dos-knowledge-tag {
+  padding: 3px 12px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface-solid));
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.dos-knowledge-article h1 {
+  margin: 0 0 22px;
+  font-size: clamp(32px, 3.6vw, 60px);
+  font-weight: 650;
+  line-height: 1.16;
+  letter-spacing: -0.03em;
+  overflow-wrap: anywhere;
+}
+
+.dos-knowledge-content {
+  font-size: 1em;
+  line-height: 1.58;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.dos-knowledge-content img,
+.dos-knowledge-content video {
+  max-width: 100%;
+  max-height: 52vh;
+  object-fit: contain;
+  border-radius: 12px;
+}
+
+.dos-knowledge-content table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  margin: 0.9em 0;
+  font-size: 0.82em;
+}
+.dos-knowledge-content th,
+.dos-knowledge-content td {
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+}
+.dos-knowledge-content pre {
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 14px 18px;
+  border-radius: 12px;
+  background: var(--surface-secondary);
+  font-size: 0.78em;
+}
+
+.dos-knowledge-shell[data-mode="immersive"] .dos-knowledge-stage {
+  justify-content: center;
+}
+.dos-knowledge-shell[data-mode="immersive"] .dos-knowledge-article[data-short="true"] {
+  text-align: center;
+}
+.dos-knowledge-shell[data-mode="immersive"] .dos-knowledge-article[data-short="true"] .dos-knowledge-content {
+  text-align: center;
+}
+
+/* Bottom floating navigation anchors (dynamically above Dock) */
+.dos-knowledge-nav {
+  position: fixed;
+  z-index: 15;
+  left: 50%;
+  bottom: calc(var(--dos-floating-bottom, 16px) + 8px);
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface-solid) 88%, transparent);
+  -webkit-backdrop-filter: blur(22px) saturate(1.3);
+  backdrop-filter: blur(22px) saturate(1.3);
+  box-shadow: var(--shadow);
+  transition: bottom var(--dos-layout-motion) cubic-bezier(.4, 0, .2, 1);
+}
+
+.dos-knowledge-nav button {
+  min-height: 44px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.dos-knowledge-nav button:hover:not(:disabled) {
+  background: var(--surface-secondary);
+}
+.dos-knowledge-nav button:disabled {
+  opacity: 0.36;
+  cursor: default;
+}
+.dos-knowledge-nav span {
+  padding: 0 8px;
+  color: var(--muted);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Board Mode (知识展板模式) */
+.dos-knowledge-board-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr));
+  gap: clamp(14px, 1.6vw, 24px);
+  width: min(1560px, 100%);
+  margin: 0 auto;
+  padding-bottom: calc(var(--dos-floating-bottom, 16px) + 72px);
+}
+
+.dos-knowledge-board-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: clamp(20px, 2.2vw, 30px);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--surface-solid);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.045);
+  transition: transform 180ms ease, border-color 180ms ease;
+}
+.dos-knowledge-board-card:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+.dos-knowledge-board-card h2 {
+  margin: 0;
+  font-size: clamp(22px, 2vw, 32px);
+  line-height: 1.25;
+}
+.dos-knowledge-board-card p {
+  margin: 0;
+  color: var(--muted);
+  font-size: clamp(16px, 1.25vw, 22px);
+  line-height: 1.55;
+  display: -webkit-box;
+  -webkit-line-clamp: 5;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.dos-knowledge-board-card footer {
+  margin-top: auto;
+  padding-top: 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+/* History Drawer (覆盖式抽屉，默认关闭) */
+.dos-drawer-backdrop {
+  position: fixed;
+  z-index: 82;
+  inset: 0;
+  display: flex;
+  justify-content: flex-start;
+  background: rgba(12, 12, 16, 0.28);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  animation: dos-fade 160ms ease both;
+}
+
+.dos-drawer-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: min(460px, 92vw);
+  height: 100%;
+  padding: calc(18px + env(safe-area-inset-top, 0px)) 18px calc(18px + env(safe-area-inset-bottom, 0px));
+  border-right: 1px solid var(--line);
+  background: var(--surface-solid);
+  box-shadow: var(--shadow);
+  animation: dos-drawer-in 220ms cubic-bezier(.22, 1, .36, 1) both;
+}
+@keyframes dos-drawer-in {
+  from { opacity: 0; transform: translateX(-18px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+.dos-drawer-panel > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.dos-drawer-panel > header h2 {
+  margin: 0;
+  font-size: 20px;
+}
+.dos-drawer-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  padding-right: 4px;
+}
+
+/* --- 3. Courses (事件与课程展示) --- */
+.dos-courses-app {
+  width: min(1440px, 100%);
+  margin: 0 auto;
+}
+.dos-courses-app .dos-course-dashboard {
+  min-height: clamp(200px, 32vh, 360px);
+  padding: clamp(18px, 2.6vw, 34px);
+}
+.dos-courses-app .dos-course-content {
+  overflow: visible;
+  padding-bottom: 0;
+}
+.dos-course-header-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.dos-course-header-bar h2 {
+  margin: 0;
+  font-size: clamp(18px, 1.5vw, 24px);
+  font-weight: 600;
+}
+.dos-course-quick-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* --- 4. Media Studio (媒体库四视图与控制胶囊) --- */
+.dos-media-app {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.dos-media-stage {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+}
+
+.dos-media-stage[data-has-filmstrip="true"] {
+  bottom: 136px;
+}
+
+.dos-media-transform-layer {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform-origin: center center;
+  will-change: transform;
+}
+
+.dos-media-transform-layer img,
+.dos-media-transform-layer video {
+  display: block;
+  max-width: none;
+  max-height: none;
+  pointer-events: none;
+  border-radius: 6px;
+}
+
+.dos-media-transform-layer video {
+  pointer-events: auto;
+  max-width: min(92vw, 1440px);
+  max-height: 78vh;
+}
+
+.dos-media-stage iframe {
+  width: min(92vw, 1280px);
+  height: calc(100% - 140px);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fff;
+}
+
+/* Grid View */
+.dos-media-grid-scroll {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  padding-top: calc(var(--dos-topbar-safe, 84px) + 12px);
+  padding-right: clamp(16px, 2.4vw, 40px);
+  padding-left: max(clamp(16px, 2.4vw, 40px), calc(var(--dos-dock-safe-left, 0px) + 12px));
+  padding-bottom: calc(var(--dos-floating-bottom, 16px) + 84px);
+}
+
+.dos-media-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(clamp(170px, 16vw, 250px), 1fr));
+  gap: clamp(12px, 1.3vw, 20px);
+  width: min(1680px, 100%);
+  margin: 0 auto;
+}
+
+.dos-media-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 16px;
+  background: var(--surface-solid);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: 220px 210px;
+  box-shadow: 0 3px 14px rgba(0, 0, 0, 0.06);
+  transition: transform 160ms ease, border-color 160ms ease;
+}
+.dos-media-tile:hover {
+  transform: translateY(-2px);
+}
+.dos-media-tile[data-selected="true"] {
+  border-color: var(--accent);
+}
+.dos-media-tile-thumb {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  background: var(--surface-secondary);
+  overflow: hidden;
+}
+.dos-media-tile-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.dos-media-tile-badge {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.65);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+}
+.dos-media-tile-title {
+  padding: 10px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Honeycomb View (Apple Watch 蜂窝视图) */
+.dos-honeycomb-viewport {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  background: radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--accent) 6%, var(--bg)), var(--bg) 75%);
+}
+
+.dos-honeycomb-canvas {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.dos-hex-cell {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  padding: 0;
+  border: 0;
+  background: var(--surface-secondary);
+  cursor: pointer;
+  pointer-events: auto;
+  clip-path: polygon(50% 0%, 93.3% 25%, 93.3% 75%, 50% 100%, 6.7% 75%, 6.7% 25%);
+  overflow: hidden;
+  transition: filter 160ms ease;
+}
+.dos-hex-cell:focus-visible {
+  outline: 3px solid var(--accent);
+  filter: brightness(1.08);
+}
+.dos-hex-cell[data-selected="true"] {
+  filter: drop-shadow(0 0 12px color-mix(in srgb, var(--accent) 45%, transparent));
+}
+.dos-hex-cell img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  pointer-events: none;
+}
+.dos-hex-cell-fallback {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  padding: 12px;
+  font-size: 12px;
+  color: var(--text);
+  text-align: center;
+}
+
+/* Filmstrip Track */
+.dos-media-filmstrip {
+  position: fixed;
+  z-index: 14;
+  left: 50%;
+  bottom: calc(var(--dos-floating-bottom, 16px) + 68px);
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(1100px, calc(100vw - 32px));
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--surface-solid) 88%, transparent);
+  -webkit-backdrop-filter: blur(22px) saturate(1.3);
+  backdrop-filter: blur(22px) saturate(1.3);
+  box-shadow: var(--shadow);
+  overflow-x: auto;
+  scrollbar-width: thin;
+  transition: bottom var(--dos-layout-motion) cubic-bezier(.4, 0, .2, 1);
+}
+.dos-media-filmstrip[hidden] {
+  display: none !important;
+}
+.dos-filmstrip-thumb {
+  flex: 0 0 72px;
+  height: 52px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--surface-secondary);
+  cursor: pointer;
+}
+.dos-filmstrip-thumb[data-selected="true"] {
+  border-color: var(--accent);
+}
+.dos-filmstrip-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* Unified Media Control Capsule */
+.dos-media-capsule {
+  position: fixed;
+  z-index: 16;
+  left: 50%;
+  bottom: calc(var(--dos-floating-bottom, 16px) + 8px);
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100vw - 24px);
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface-solid) 90%, transparent);
+  -webkit-backdrop-filter: blur(24px) saturate(1.35);
+  backdrop-filter: blur(24px) saturate(1.35);
+  box-shadow: var(--shadow);
+  overflow-x: auto;
+  scrollbar-width: none;
+  transition: bottom var(--dos-layout-motion) cubic-bezier(.4, 0, .2, 1), opacity 200ms ease, transform 200ms ease;
+}
+.dos-media-capsule::-webkit-scrollbar {
+  display: none;
+}
+.dos-media-capsule[data-hidden="true"] {
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, 10px);
+}
+.dos-media-capsule button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.dos-media-capsule button:hover:not(:disabled) {
+  background: var(--surface-secondary);
+}
+.dos-media-capsule button:disabled {
+  opacity: 0.36;
+  cursor: default;
+}
+.dos-media-capsule button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface-solid));
+  color: var(--accent);
+}
+.dos-media-capsule button img {
+  width: 18px;
+  height: 18px;
+}
+body[data-theme="dark"] .dos-media-capsule button img {
+  filter: invert(1) opacity(0.88);
+}
+.dos-media-capsule-sep {
+  width: 1px;
+  height: 20px;
+  flex: 0 0 1px;
+  background: var(--line);
+  margin: 0 2px;
+}
+.dos-media-capsule-counter {
+  padding: 0 8px;
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.dos-media-capsule-wake {
+  position: fixed;
+  z-index: 16;
+  right: clamp(16px, 2.4vw, 32px);
+  bottom: calc(var(--dos-floating-bottom, 16px) + 10px);
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface-solid) 86%, transparent);
+  color: var(--text);
+  font-size: 12px;
+  box-shadow: var(--shadow);
+  cursor: pointer;
+}
+
+/* Shared Element Transition Ghost */
+.dos-media-shared-ghost {
+  position: fixed;
+  z-index: 60;
+  pointer-events: none;
+  overflow: hidden;
+  will-change: transform, clip-path, opacity;
+  transition: transform 340ms cubic-bezier(.22, 1, .36, 1), clip-path 340ms cubic-bezier(.22, 1, .36, 1), opacity 220ms ease;
+}
+.dos-media-shared-ghost img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dos-edge-restore,
+  .dos-knowledge-nav,
+  .dos-media-filmstrip,
+  .dos-media-capsule,
+  .dos-media-shared-ghost,
+  .dos-drawer-panel {
+    animation-duration: 1ms !important;
+    transition-duration: 1ms !important;
+  }
+}
+
+/* --- 5. Bento Minimalist Default Launcher (现代大屏默认启动器) --- */
+.dos-bento-launcher {
+  width: min(1380px, 100%);
+  margin: 0 auto;
+  padding: calc(var(--dos-topbar-safe, 84px) + 16px) clamp(20px, 3vw, 48px) clamp(28px, 4vh, 48px);
+}
+
+.dos-bento-grid {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-auto-rows: minmax(126px, auto);
+  gap: clamp(14px, 1.5vw, 22px);
+  width: 100%;
+}
+
+.dos-bento-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-width: 0;
+  padding: clamp(18px, 1.8vw, 26px);
+  border: 1px solid var(--line);
+  border-radius: clamp(18px, 1.6vw, 24px);
+  background: color-mix(in srgb, var(--surface-solid) 88%, transparent);
+  -webkit-backdrop-filter: blur(22px) saturate(1.2);
+  backdrop-filter: blur(22px) saturate(1.2);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.045);
+  transition: transform 200ms cubic-bezier(.22, 1, .36, 1), border-color 180ms ease, background-color 180ms ease;
+}
+
+.dos-bento-card:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: color-mix(in srgb, var(--surface-solid) 96%, transparent);
+}
+.dos-bento-card:active {
+  transform: scale(0.985);
+}
+
+.dos-bento-card--large {
+  grid-column: span 3;
+  min-height: clamp(210px, 26vh, 280px);
+}
+
+.dos-bento-card--compact {
+  grid-column: span 1;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  text-align: center;
+  min-height: clamp(128px, 16vh, 162px);
+}
+
+.dos-bento-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.dos-bento-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  background: var(--surface-secondary);
+  color: var(--text);
+  flex: 0 0 44px;
+}
+.dos-bento-card--compact .dos-bento-icon {
+  width: 52px;
+  height: 52px;
+  border-radius: 16px;
+}
+.dos-bento-icon img {
+  width: 22px;
+  height: 22px;
+  filter: var(--icon-filter, none);
+}
+body[data-theme="dark"] .dos-bento-icon img {
+  filter: invert(1) opacity(0.88);
+}
+
+.dos-bento-kicker {
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 560;
+}
+
+.dos-bento-clock {
+  display: block;
+  margin-top: 12px;
+  font-size: clamp(44px, 5vw, 76px);
+  font-weight: 300;
+  line-height: 1.08;
+  letter-spacing: -0.05em;
+  font-variant-numeric: tabular-nums;
+}
+
+.dos-bento-meta {
+  color: var(--muted);
+  font-size: clamp(14px, 1.2vw, 18px);
+  margin-top: 4px;
+}
+
+.dos-bento-foot {
+  margin: 12px 0 0;
+  color: var(--text);
+  font-size: clamp(14px, 1.15vw, 17px);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dos-bento-title {
+  display: block;
+  margin-top: 14px;
+  font-size: clamp(20px, 1.8vw, 28px);
+  font-weight: 600;
+  line-height: 1.28;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.dos-bento-excerpt {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: clamp(14px, 1.1vw, 17px);
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.dos-bento-label {
+  font-size: clamp(14px, 1.05vw, 16px);
+  font-weight: 550;
+  line-height: 1.25;
+}
+
+@media (max-width: 1024px) {
+  .dos-bento-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .dos-bento-card--large {
+    grid-column: span 2;
+  }
+}
+
+@media (max-width: 680px) {
+  .dos-bento-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .dos-bento-card--large {
+    grid-column: span 2;
+    min-height: 168px;
+  }
+}
+
+/* --- 6. Unified Contextual Dock (全局唯一上下文融合 Dock) --- */
+.dos-dock[data-dock-mode="context"] {
+  gap: 4px;
+  padding: 6px 10px;
+  border-radius: 999px;
+}
+
+.dos-dock-ctx-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 160ms ease, color 160ms ease;
+}
+
+.dos-dock-ctx-btn:hover:not(:disabled) {
+  background: var(--surface-secondary);
+}
+.dos-dock-ctx-btn:disabled {
+  opacity: 0.36;
+  cursor: default;
+}
+.dos-dock-ctx-btn[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface-solid));
+  color: var(--accent);
+}
+.dos-dock-ctx-btn img {
+  width: 20px;
+  height: 20px;
+  filter: var(--icon-filter, none);
+}
+body[data-theme="dark"] .dos-dock-ctx-btn img {
+  filter: invert(1) opacity(0.88);
+}
+
+.dos-dock-ctx-text {
+  min-width: 48px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dos-dock-ctx-counter {
+  padding: 0 8px;
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.dos-dock-ctx-sep {
+  width: 1px;
+  height: 22px;
+  flex: 0 0 1px;
+  background: var(--line);
+  margin: 0 3px;
+}
+
+/* Rock-solid single-instance Dock indicator (20px x 3px pill, zero bounce) */
+.dos-dock-active-indicator {
+  width: 20px;
+  height: 3.5px;
+  border-radius: 999px;
+  background: var(--accent);
+  box-shadow: none;
+  transform-origin: center center;
+  transition: transform 260ms cubic-bezier(.22, 1, .36, 1), opacity 180ms ease;
+}
+
+@media (min-width: 361px) { .dos-bento-card.dos-launcher-tile { display: none; } }

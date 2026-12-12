@@ -15,7 +15,7 @@ export function setTargetTerminalId(value) { targetTerminalId = typeof value ===
 export function getTargetTerminalId() { return targetTerminalId; }
 
 function targetHeaderPath(path) {
-  return /^\/api\/admin\/(?:display(?:\/|$)|whiteboard(?:\/|$)|display-config\/|desktop-clock\/fonts(?:\/|$)|display-scenarios(?:\/|$)|information-layouts\/[^/]+\/activate$|media\/(?:queue(?:\/|$)|play$|playlists\/[^/]+\/apply$))/.test(path);
+  return /^\/api\/admin\/(?:display(?:\/|$)|display-os(?:\/|$)|whiteboard(?:\/|$)|display-config\/|desktop-clock\/fonts(?:\/|$)|display-scenarios(?:\/|$)|information-layouts\/[^/]+\/activate$|media\/(?:queue(?:\/|$)|play$|playlists\/[^/]+\/apply$))/.test(path);
 }
 
 export async function api(url, options = {}) {

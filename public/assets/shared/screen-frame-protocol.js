@@ -1,102 +1,116 @@
 /**
- * 大屏实时画面帧的前端去抖与新鲜度判定。
- *
- * 管理工作台会按定时器拉取终端截图，网络抖动或终端切换时容易拿到
- * 「上一台终端的帧」或「比手上更旧的帧」。这里集中做三件事：
- * 1. 丢弃目标终端不匹配的帧；
- * 2. 丢弃 frameId 倒退的帧（乱序到达）；
- * 3. 给出画面是实时还是历史回传的判定，供界面文案使用。
+ * Strict Screen Frame & Preview Source Isolation Protocol.
+ * Prevents stale frames, wrong-terminal races, out-of-order frames,
+ * and silent fallback from Live View to Config Preview.
  */
 
-const DEFAULT_FRESH_MS = 15000;
-const DEFAULT_STALE_MS = 120000;
+export const FRAME_SOURCES = Object.freeze({
+  LIVE: 'live',
+  LAST: 'last',
+  CONFIG: 'config'
+});
 
 export class ScreenFrameStore {
-  constructor({ now = () => Date.now(), freshMs = DEFAULT_FRESH_MS, staleMs = DEFAULT_STALE_MS } = {}) {
-    this.now = now;
-    this.freshMs = freshMs;
-    this.staleMs = staleMs;
-    /** @type {Map<string, {frameId:number, capturedAtMs:number, objectUrl:string, sessionId:string, osType:string, capturedAt:string}>} */
-    this.frames = new Map();
+  constructor() {
+    this.byTerminal = new Map();
   }
 
-  #parseTimestamp(value) {
-    if (!value) return NaN;
-    const parsed = Date.parse(value);
-    return Number.isFinite(parsed) ? parsed : NaN;
+  getSlot(terminalId) {
+    const key = String(terminalId || '');
+    if (!key) return null;
+    if (!this.byTerminal.has(key)) {
+      this.byTerminal.set(key, {
+        terminalId: key,
+        sessionId: '',
+        lastFrameId: 0,
+        capturedAt: '',
+        receivedAt: 0,
+        width: 0,
+        height: 0,
+        osType: '',
+        routeId: '',
+        configVersion: 0,
+        commandId: '',
+        captureType: '',
+        objectUrl: ''
+      });
+    }
+    return this.byTerminal.get(key);
   }
 
   /**
-   * @param {object} frame
-   * @param {string} frame.selectedTerminalId 当前界面选中的终端
-   * @returns {{accepted:boolean, reason?:string, previousUrl?:string, record?:object}}
+   * Validates an incoming frame against the currently selected terminal,
+   * session ID, and monotonic frame ID before committing it.
    */
-  acceptFrame(frame) {
-    const {
-      selectedTerminalId, terminalId, sessionId = '', frameId = 0, capturedAt = '',
-      objectUrl = '', osType = '', routeId = '', configVersion = 0, commandId = '', width = 0, height = 0
-    } = frame || {};
+  acceptFrame({
+    selectedTerminalId,
+    terminalId,
+    sessionId = '',
+    frameId = 0,
+    capturedAt = '',
+    width = 0,
+    height = 0,
+    osType = '',
+    routeId = '',
+    configVersion = 0,
+    commandId = '',
+    captureType = 'screen-capture',
+    objectUrl = ''
+  } = {}) {
+    if (!selectedTerminalId || String(terminalId) !== String(selectedTerminalId)) {
+      return { accepted: false, reason: 'terminal-mismatch' };
+    }
+    const slot = this.getSlot(terminalId);
+    const numFrameId = Number(frameId) || 0;
+    const sameSession = Boolean(sessionId && slot.sessionId && sessionId === slot.sessionId);
 
-    if (!selectedTerminalId || !terminalId) return { accepted: false, reason: 'missing_terminal' };
-    if (terminalId !== selectedTerminalId) return { accepted: false, reason: 'terminal_mismatch' };
-
-    const nextFrameId = Number(frameId) || 0;
-    const previous = this.frames.get(terminalId);
-    // 同一终端下 frameId 单调递增；回退说明是迟到的旧响应。
-    if (previous && nextFrameId > 0 && previous.frameId > 0 && nextFrameId < previous.frameId) {
-      return { accepted: false, reason: 'stale_sequence' };
+    if (sameSession && numFrameId > 0 && numFrameId < slot.lastFrameId) {
+      return { accepted: false, reason: 'out-of-order-frame' };
+    }
+    if (sameSession && numFrameId > 0 && numFrameId === slot.lastFrameId && capturedAt && capturedAt === slot.capturedAt) {
+      return { accepted: false, reason: 'duplicate-frame' };
+    }
+    if (!sameSession && slot.capturedAt && capturedAt && Date.parse(capturedAt) < Date.parse(slot.capturedAt)) {
+      return { accepted: false, reason: 'stale-session-frame' };
     }
 
-    const capturedAtMs = this.#parseTimestamp(capturedAt);
-    this.frames.set(terminalId, {
-      frameId: nextFrameId,
-      capturedAt,
-      capturedAtMs: Number.isFinite(capturedAtMs) ? capturedAtMs : this.now(),
-      objectUrl,
-      sessionId,
-      osType,
-      routeId,
-      configVersion: Number(configVersion) || 0,
-      commandId,
-      width: Number(width) || 0,
-      height: Number(height) || 0
-    });
+    const previousUrl = slot.objectUrl;
+    slot.sessionId = String(sessionId || slot.sessionId || '');
+    slot.lastFrameId = numFrameId > 0 ? numFrameId : slot.lastFrameId + 1;
+    slot.capturedAt = String(capturedAt || '');
+    slot.receivedAt = Date.now();
+    slot.width = Number(width) || slot.width;
+    slot.height = Number(height) || slot.height;
+    slot.osType = String(osType || '');
+    slot.routeId = String(routeId || '');
+    slot.configVersion = Number(configVersion) || 0;
+    slot.commandId = String(commandId || '');
+    slot.captureType = String(captureType || 'screen-capture');
+    slot.objectUrl = String(objectUrl || '');
 
-    return {
-      accepted: true,
-      previousUrl: previous?.objectUrl && previous.objectUrl !== objectUrl ? previous.objectUrl : undefined,
-      record: this.frames.get(terminalId)
-    };
+    return { accepted: true, slot: { ...slot }, previousUrl };
   }
 
-  /** @returns {{status:'live'|'recent'|'stale'|'offline'|'unknown', label:string, ageMs:number|null}} */
-  evaluateFreshness(terminalId, { online = true } = {}) {
-    const record = this.frames.get(terminalId);
-    if (!record) return { status: 'unknown', label: '尚未收到画面', ageMs: null };
-
-    const ageMs = Math.max(0, this.now() - record.capturedAtMs);
-    if (!online) return { status: 'offline', label: '终端离线，显示最近一次画面', ageMs };
-    if (ageMs <= this.freshMs) return { status: 'live', label: '画面实时', ageMs };
-    if (ageMs <= this.staleMs) {
-      return { status: 'recent', label: `画面约 ${Math.round(ageMs / 1000)} 秒前更新`, ageMs };
+  evaluateFreshness(terminalId, { online = false, now = Date.now(), liveThresholdSec = 15 } = {}) {
+    const slot = this.byTerminal.get(String(terminalId || ''));
+    if (!slot || !slot.capturedAt) {
+      return { status: 'empty', ageSeconds: null, label: online ? '终端在线，等待画面回传' : '终端离线，暂无历史画面' };
     }
-    const minutes = Math.round(ageMs / 60000);
-    return { status: 'stale', label: `历史画面，约 ${minutes} 分钟前`, ageMs };
-  }
-
-  /** 切走终端或卸载时释放，避免 objectURL 泄漏。 */
-  release(terminalId) {
-    const record = this.frames.get(terminalId);
-    if (!record) return;
-    if (record.objectUrl && typeof URL !== 'undefined' && URL.revokeObjectURL) {
-      URL.revokeObjectURL(record.objectUrl);
+    const capturedMs = Date.parse(slot.capturedAt);
+    const ageSeconds = Number.isFinite(capturedMs) ? Math.max(0, Math.floor((now - capturedMs) / 1000)) : null;
+    if (!online) {
+      return { status: 'offline-last', ageSeconds, label: `离线 · 最近画面（${ageSeconds === null ? '时间未知' : `${ageSeconds} 秒前`}）` };
     }
-    this.frames.delete(terminalId);
+    if (ageSeconds !== null && ageSeconds <= liveThresholdSec) {
+      return { status: 'live', ageSeconds, label: `实时画面 · ${ageSeconds <= 5 ? '刚刚更新' : `${ageSeconds} 秒前`}` };
+    }
+    return { status: 'stale', ageSeconds, label: `画面已过期（${ageSeconds === null ? '时间未知' : `${ageSeconds} 秒前`}）` };
   }
 
-  clear() {
-    for (const terminalId of [...this.frames.keys()]) this.release(terminalId);
+  clearTerminal(terminalId) {
+    const slot = this.byTerminal.get(String(terminalId || ''));
+    const url = slot?.objectUrl || '';
+    this.byTerminal.delete(String(terminalId || ''));
+    return url;
   }
 }
-
-export default ScreenFrameStore;

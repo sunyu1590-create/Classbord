@@ -1,0 +1,85 @@
+{
+  "generated_at": "2026-12-04T04:06:12.930Z",
+  "environment": "local Playwright + Chromium, isolated temporary SQLite/empty test class",
+  "viewports": [
+    320,
+    360,
+    375,
+    390,
+    430,
+    768,
+    1024,
+    1280,
+    1440,
+    1920
+  ],
+  "apps": [
+    "home",
+    "knowledge",
+    "information",
+    "courses",
+    "clock",
+    "whiteboard",
+    "media",
+    "timer",
+    "announcements",
+    "settings"
+  ],
+  "routeChecks": 100,
+  "layoutFailures": [],
+  "dock": {
+    "initial": "true",
+    "center": "true",
+    "edge": "false",
+    "after": "true",
+    "passed": true
+  },
+  "whiteboard": {
+    "ink": true,
+    "undo": true,
+    "redo": true,
+    "clear": true
+  },
+  "classicPreview": {
+    "bodyClass": "display-page is-preview is-connected"
+  },
+  "jsErrors": [],
+  "apiFailures": [],
+  "largeDisplaySweep": {
+    "sizes": [
+      "1280x720",
+      "1920x1080",
+      "2560x1440"
+    ],
+    "apps": [
+      "home",
+      "knowledge",
+      "information",
+      "courses",
+      "clock",
+      "whiteboard",
+      "media",
+      "timer",
+      "announcements",
+      "settings"
+    ],
+    "checks": 30,
+    "layoutFailures": []
+  },
+  "authenticatedApiFailures": [],
+  "notes": [
+    "The first scratch browser opened the unpaired root terminal before authenticated preview; its expected pairing-required 409 responses are not accepted route results. Focused authenticated app-route and large-display sweeps had zero API failures.",
+    "Browser rendering used the local temporary SQLite test class with no production data."
+  ],
+  "unfilteredInitialResponses": [
+    {
+      "status": 409,
+      "path": "/api/display/state"
+    },
+    {
+      "status": 409,
+      "path": "/api/display/state"
+    }
+  ],
+  "initialUnauthenticatedShellNote": "The scratch run opened the unpaired terminal route before logging in and observed the expected pairing_required 409 response. Subsequent authenticated Display OS route sweeps and authenticated Classic preview returned no API failures."
+}

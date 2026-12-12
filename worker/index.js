@@ -8131,7 +8131,6 @@ function assetPath(pathname) {
   if (pathname === '/admin' || pathname === '/admin/') return '/admin.html';
   if (pathname === '/display' || pathname === '/display/') return '/display.html';
   if (pathname === '/display-os' || pathname === '/display-os/') return '/display-os.html';
-  if (pathname === '/display-shell' || pathname === '/display-shell/') return '/display-shell.html';
   if (pathname === '/upload' || pathname === '/upload/') return '/upload.html';
   if (pathname === '/share' || pathname === '/share/') return '/share.html';
   return pathname;
@@ -8140,7 +8139,7 @@ function assetPath(pathname) {
 function serveAsset(request, pathname) {
   const asset = ASSETS[pathname];
   if (!asset) return new Response('Not found', { status: 404, headers: responseHeaders({ 'Content-Type': 'text/plain; charset=utf-8' }) });
-  const previewFramePolicy = ['/display.html','/display-os.html','/display-shell.html'].includes(pathname) ? {
+  const previewFramePolicy = ['/display.html','/display-os.html'].includes(pathname) ? {
     'X-Frame-Options': 'SAMEORIGIN',
     'Content-Security-Policy': "default-src 'self'; base-uri 'self'; connect-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'self'; img-src 'self' data:; media-src 'self'; object-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'"
   } : {};

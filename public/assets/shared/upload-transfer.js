@@ -36,8 +36,8 @@
     if (sendBtn) sendBtn.innerHTML = `${ic('send', 15)}<span>发送</span>`;
     document.querySelectorAll('[data-icon]').forEach((el) => {
       const name = el.getAttribute('data-icon');
-      const isBig = el.classList.contains('wx-tile-box') || el.classList.contains('wx-empty-ic') || el.classList.contains('wx-remote-ic');
-      el.innerHTML = ic(name, isBig ? 22 : 16);
+      const size = el.classList.contains('wx-remote-head-ic') ? 19 : (el.classList.contains('wx-tile-box') || el.classList.contains('wx-empty-ic') || el.classList.contains('wx-remote-ic') ? 22 : 16);
+      el.innerHTML = ic(name, size);
     });
   }
 
@@ -70,6 +70,7 @@
     streamEl.hidden = currentTab !== 'transfer';
     composerWrap.hidden = currentTab !== 'transfer';
     remotePanel.hidden = currentTab !== 'remote';
+    if (presentBar) presentBar.hidden = currentTab === 'remote';
   }
 
   function fileMetaByType(type) {
@@ -87,11 +88,23 @@
     lastSig = sig;
 
     const presenting = items.find((i) => i.id === activePresentId);
+    const remoteStatus = document.getElementById('wx-remote-status');
+    const remoteTitle = document.getElementById('wx-remote-status-title');
+    const remoteSub = document.getElementById('wx-remote-status-sub');
+    const remoteClose = document.getElementById('wx-remote-status-close');
     if (presenting) {
       presentLabel.textContent = `大屏展示中：${presenting.title || '文本消息'}`;
       presentBar.classList.add('is-show');
+      if (remoteStatus) remoteStatus.classList.add('is-presenting');
+      if (remoteTitle) remoteTitle.textContent = `正在投屏：${presenting.title || '文本消息'}`;
+      if (remoteSub) remoteSub.textContent = '可直接点击下方按钮翻页、滚动或开启分屏白板';
+      if (remoteClose) remoteClose.hidden = false;
     } else {
       presentBar.classList.remove('is-show');
+      if (remoteStatus) remoteStatus.classList.remove('is-presenting');
+      if (remoteTitle) remoteTitle.textContent = '大屏待机中 · 未打开课件';
+      if (remoteSub) remoteSub.textContent = '在「文件传输」点任意课件即可一键投屏';
+      if (remoteClose) remoteClose.hidden = true;
     }
 
     if (!items.length) {
@@ -301,6 +314,7 @@
     plusBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
   });
   closePresentBtn.addEventListener('click', closePresent);
+  document.getElementById('wx-remote-status-close')?.addEventListener('click', closePresent);
 
   drawerEl.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-pick]');

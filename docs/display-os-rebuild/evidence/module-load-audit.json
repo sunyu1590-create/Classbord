@@ -1,0 +1,57 @@
+{
+  "generatedAt": "2026-12-04T12:52:58.106Z",
+  "source": "Local ClassNote Display OS browser network inspection; isolated preview database",
+  "results": [
+    {
+      "app": "home",
+      "buildId": "dev-20261204125115",
+      "requests": [],
+      "errors": []
+    },
+    {
+      "app": "clock",
+      "buildId": "dev-20261204125115",
+      "requests": [
+        {
+          "path": "/assets/display-os/information-widgets.js",
+          "version": "dev-20261204125115"
+        },
+        {
+          "path": "/assets/display-os/clock-studio.js",
+          "version": "dev-20261204125115"
+        }
+      ],
+      "errors": []
+    },
+    {
+      "app": "information",
+      "buildId": "dev-20261204125115",
+      "requests": [
+        {
+          "path": "/assets/display-os/information-widgets.js",
+          "version": "dev-20261204125115"
+        },
+        {
+          "path": "/vendor/qrcode-generator.mjs",
+          "version": "dev-20261204125115"
+        }
+      ],
+      "errors": []
+    },
+    {
+      "app": "settings",
+      "buildId": "dev-20261204125115",
+      "requests": [
+        {
+          "path": "/assets/display-os/settings-snapshot.js",
+          "version": "dev-20261204125115"
+        },
+        {
+          "path": "/assets/display-os/clock-studio.js",
+          "version": "dev-20261204125115"
+        }
+      ],
+      "errors": []
+    }
+  ]
+}

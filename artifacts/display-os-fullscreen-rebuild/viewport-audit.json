@@ -1,0 +1,48 @@
+{
+  "buildId": "dev-20261205020104",
+  "apps": 12,
+  "widths": 9,
+  "rows": 108,
+  "horizontalOverflow": [],
+  "fullViewportRoots": 108,
+  "fullscreenBoard": [
+    320,
+    360,
+    375,
+    390,
+    430,
+    768,
+    1024,
+    1440,
+    1920
+  ],
+  "fullInfoCanvas": [
+    320,
+    360,
+    375,
+    390,
+    430,
+    768,
+    1024,
+    1440,
+    1920
+  ],
+  "courseWeekDefault": 9,
+  "routeErrors": [],
+  "faults": [],
+  "liveActivityGeometry": {
+    "before": [
+      0,
+      0,
+      1920,
+      900
+    ],
+    "during": [
+      0,
+      0,
+      1920,
+      900
+    ],
+    "unchanged": true
+  }
+}

@@ -143,7 +143,7 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     if (origin) headers.set('Origin', origin);
     for (const [name, value] of Object.entries(extraHeaders)) headers.set(name, value);
     const requestPath = new URL(`${base}${route}`).pathname;
-    const deviceTargetRoutes = /^\/api\/admin\/(?:display(?:\/|$)|whiteboard(?:\/|$)|display-config\/|desktop-clock\/fonts(?:\/|$)|display-scenarios(?:\/|$)|information-layouts\/[^/]+\/activate$|media\/(?:queue(?:\/|$)|play$|playlists\/[^/]+\/apply$))/;
+    const deviceTargetRoutes = /^\/api\/admin\/(?:display(?:\/|$)|display-os(?:\/|$)|whiteboard(?:\/|$)|display-config\/|desktop-clock\/fonts(?:\/|$)|display-scenarios(?:\/|$)|information-layouts\/[^/]+\/activate$|media\/(?:queue(?:\/|$)|play$|playlists\/[^/]+\/apply$))/;
     if (selectedDisplayTerminalId && deviceTargetRoutes.test(requestPath) && !headers.has('X-ClassNote-Target-Terminal')) {
       headers.set('X-ClassNote-Target-Terminal', selectedDisplayTerminalId);
     }
@@ -653,6 +653,10 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     const beginRemoteWhiteboard=async(session_id='')=>{const started=await call('/api/admin/whiteboard/session',{method:'POST',body:{action:'begin',...(session_id?{session_id}:{})},cookie,csrf});assert.equal(started.response.status,200);return{session_id:started.result.data.session_id,revision:started.result.data.revision,document:started.result.data.document};};
     let remoteBoardSession=await beginRemoteWhiteboard();
     assert.equal(remoteBoardSession.document.strokes.length,0,'a new remote whiteboard session starts with a cleared document');
+    const remoteControlledDisplayState=await call('/api/display/state?whiteboard_revision=-1',{extraHeaders:remoteWhiteboardHeaders});
+    assert.equal(remoteControlledDisplayState.result.data.whiteboard.remote_active,true,'Display OS receives the active remote ownership state');
+    assert.equal(remoteControlledDisplayState.result.data.whiteboard.document.active_page_id,remoteBoardSession.document.active_page_id,'the active remote session document is delivered to the paired screen');
+    assert.equal((await call('/api/display/whiteboard/ownership',{method:'POST',body:{active:true},extraHeaders:remoteWhiteboardHeaders})).response.status,409,'a local Display OS session cannot take ownership away from an active remote session');
     result=await call('/api/admin/whiteboard',{method:'POST',body:{action:'push',session_id:remoteBoardSession.session_id,base_revision:remoteBoardSession.revision,stroke:{tool:'pen',color:'#FFFFFF',width:3,points:[{x:0.1,y:0.2},{x:0.8,y:0.7}]}},cookie,csrf});
     assert.equal(result.response.status,200);assert.equal(result.result.data.document.strokes.length,1);
     result=await call('/api/admin/whiteboard',{method:'POST',body:{action:'undo',session_id:remoteBoardSession.session_id,base_revision:result.result.data.revision},cookie,csrf});
@@ -663,7 +667,10 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     result=await call('/api/admin/whiteboard',{method:'POST',body:{action:'page_create',session_id:remoteBoardSession.session_id,base_revision:result.result.data.revision},cookie,csrf});
     result=await call('/api/admin/whiteboard',{method:'POST',body:{action:'push',session_id:remoteBoardSession.session_id,base_revision:result.result.data.revision,stroke:{tool:'pen',color:'#FFFFFF',width:3,points:[{x:0.3,y:0.4}]}},cookie,csrf});
     assert.equal(result.result.data.document.pages.length,2);
-    await call('/api/admin/whiteboard/session',{method:'POST',body:{action:'end',session_id:remoteBoardSession.session_id},cookie,csrf});
+    const endedRemoteWhiteboard=await call('/api/admin/whiteboard/session',{method:'POST',body:{action:'end',session_id:remoteBoardSession.session_id},cookie,csrf});
+    assert.equal(endedRemoteWhiteboard.result.data.document.pages.length,1,'ending a remote session clears its page history');
+    assert.equal(endedRemoteWhiteboard.result.data.document.pages[0].strokes.length,0,'ending a remote session removes the session strokes immediately');
+    assert.equal(endedRemoteWhiteboard.result.data.document.pages[0].background,'graphite','ending a remote session preserves the active background');
     const invalidStrokeSession=await beginRemoteWhiteboard();
     assert.equal(invalidStrokeSession.document.pages.length,1,'a new session discards all previous pages');
     assert.equal(invalidStrokeSession.document.pages[0].background,'graphite','a new session keeps the selected whiteboard background');
@@ -671,6 +678,7 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(invalidStrokeSession.document.pages[0].strokes.length,0,'a new session removes old strokes from every page');
     assert.equal(invalidStrokeSession.document.pages[0].redo.length,0,'a new session removes redo history');
     assert.equal((await call('/api/admin/whiteboard',{method:'POST',body:{action:'push',session_id:invalidStrokeSession.session_id,base_revision:invalidStrokeSession.revision,stroke:{tool:'text',points:[{x:0.2,y:0.3}]}},cookie,csrf})).response.status,400);
+    assert.equal((await call('/api/admin/whiteboard',{method:'POST',body:{action:'push',session_id:invalidStrokeSession.session_id,base_revision:invalidStrokeSession.revision,stroke:{tool:'image',media_id:'m'.repeat(24),points:[{x:0.2,y:0.3},{x:0.6,y:0.7}]}},cookie,csrf})).response.status,409,'a well-formed image id must still resolve to a live image in the active class');
     await call('/api/admin/whiteboard/session',{method:'POST',body:{action:'end',session_id:invalidStrokeSession.session_id},cookie,csrf});
     remoteBoardSession=await beginRemoteWhiteboard();
     result=await call('/api/admin/whiteboard',{method:'POST',body:{action:'push',session_id:remoteBoardSession.session_id,base_revision:remoteBoardSession.revision,stroke:{tool:'text',color:'#AACCEE',width:4,text:'课堂重点',points:[{x:0.2,y:0.3}]}},cookie,csrf});
@@ -842,11 +850,26 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(result.result.data.settings.display_transition_effect, 'veil');
     assert.equal(result.result.data.settings.display_transition_duration, .45);
     assert.equal(result.result.data.settings.display_motion_profile, 'balanced');
+    for (const display_transition_effect of ['spatial-reflow','glass-focus','layered-reveal','light-curtain','spatial-travel','module-recompose']) {
+      result = await call('/api/admin/display/settings', {
+        method: 'PUT', body: { settings: { display_transition_effect, display_transition_duration: 1.1 } }, cookie, csrf
+      });
+      assert.equal(result.response.status, 200, `new transition id ${display_transition_effect} must be accepted`);
+      assert.equal(result.result.data.settings.display_transition_effect, display_transition_effect);
+      assert.equal(result.result.data.settings.display_transition_duration, 1.1);
+    }
+    for (const display_transition_effect of ['fade','push','zoom','blur','veil','dissolve']) {
+      result = await call('/api/admin/display/settings', {
+        method: 'PUT', body: { settings: { display_transition_effect } }, cookie, csrf
+      });
+      assert.equal(result.response.status, 200, `legacy transition id ${display_transition_effect} must remain readable`);
+      assert.equal(result.result.data.settings.display_transition_effect, display_transition_effect);
+    }
     assert.equal((await call('/api/admin/display/settings', {
       method: 'PUT', body: { settings: { display_transition_effect: 'flash' } }, cookie, csrf
     })).response.status, 400);
     assert.equal((await call('/api/admin/display/settings', {
-      method: 'PUT', body: { settings: { display_transition_duration: .1 } }, cookie, csrf
+      method: 'PUT', body: { settings: { display_transition_duration: 1.9 } }, cookie, csrf
     })).response.status, 400);
     assert.equal((await call('/api/admin/display/settings', {
       method: 'PUT', body: { settings: { display_motion_profile: 'unbounded' } }, cookie, csrf
@@ -950,6 +973,8 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     const createdTag = await call('/api/admin/knowledge/tags', { method: 'POST', body: { name: '回归导数', color: '#5E8BC5' }, cookie, csrf });
     assert.equal(createdTag.response.status, 201);
     const tagId = createdTag.result.data.id;
+    const knowledgeCountsBefore = (await call('/api/admin/knowledge/counts')).result.data;
+    assert.equal((await call('/api/admin/knowledge/counts', { anonymous:true })).response.status, 401, 'knowledge category counts require an authenticated administrator');
     result = await call('/api/admin/knowledge/metadata');
     assert.equal(result.result.data.subjects.some(item => item.id === subjectId), true);
     assert.equal(result.result.data.tags.some(item => item.id === tagId), true);
@@ -959,16 +984,24 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     await call('/api/admin/drafts/2026-10-01', {
       method: 'PUT', body: { title: 'Draft before publish updated', content: 'Updated draft body.', subject_id: subjectId, tag_ids: [tagId] }, cookie, csrf
     });
+    await call('/api/admin/drafts/2026-10-01', {
+      method: 'PUT', body: { title: 'Draft before publish updated again', content: 'Updated without category fields.' }, cookie, csrf
+    });
     const savedDraft = (await call('/api/admin/drafts/2026-10-01')).result.data;
-    assert.equal(savedDraft.title, 'Draft before publish updated');
+    assert.equal(savedDraft.title, 'Draft before publish updated again');
     assert.equal(savedDraft.subject_id, subjectId);
     assert.deepEqual(savedDraft.tag_ids, [tagId]);
+    let knowledgeCounts = (await call('/api/admin/knowledge/counts')).result.data;
+    assert.equal(knowledgeCounts.drafts, knowledgeCountsBefore.drafts + 1);
+    assert.equal(knowledgeCounts.published, knowledgeCountsBefore.published);
 
     result = await call('/api/admin/entries', {
       method: 'POST', body: { date: '2026-10-01', title: 'Fractions', content: 'A published note about 导数.', subject_id: subjectId, tag_ids: [tagId], request_id: 'publish-request-0000000001' }, cookie, csrf
     });
     assert.equal(result.response.status, 201);
     const entryId = result.result.data.id;
+    knowledgeCounts = (await call('/api/admin/knowledge/counts')).result.data;
+    assert.equal(knowledgeCounts.published, knowledgeCountsBefore.published + 1);
     result = await call('/api/admin/entries', {
       method: 'POST', body: { date: '2026-10-01', title: 'Fractions', content: 'A published note about 导数.', subject_id: subjectId, tag_ids: [tagId], request_id: 'publish-request-0000000001' }, cookie, csrf
     });
@@ -1046,6 +1079,216 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     result = await call('/api/admin/devices/pair', { method:'POST', body:{ code:pairingCode, terminal_name:'课堂大屏' }, cookie, csrf });
     assert.equal(result.response.status, 200);
     assert.equal((await call('/api/display/pairing-status', { method:'POST', body:{ terminal_id:terminalId, code:pairingCode } })).result.data.paired, true);
+    result = await call('/display-os.html');
+    assert.equal(result.response.status, 200);
+    assert.match(result.text, /assets\/display-os\/shell\.css/);
+    assert.match(result.text, /assets\/display-os\/app\.js/);
+    assert.match(result.text, /assets\/display-os\/experience\.css/);
+    assert.match(result.text, /assets\/system-transition\.js/);
+    assert.match(result.text, /assets\/display-os\/boot-guard\.js/);
+    assert.doesNotMatch(result.text, /assets\/display\.css|assets\/display\.js/);
+    assert.match(result.text, /dos-course-notice-root/);
+    assert.match(result.text, /dos-topbar-activity/);
+    const transitionAsset = await call('/assets/system-transition.js');
+    assert.equal(transitionAsset.response.status, 200);
+    assert.match(transitionAsset.text, /classnote-system-ready/);
+    const liveActivityIcon = await call('/assets/icons/activity.svg');
+    assert.equal(liveActivityIcon.response.status, 200);
+    assert.match(liveActivityIcon.response.headers.get('Content-Type') || '', /image\/svg\+xml/);
+    const classicPage = await call('/display.html');
+    assert.equal(classicPage.response.status, 200);
+    assert.match(classicPage.text, /assets\/system-transition\.js/);
+    const displayOsPreview = await call('/display-os.html?preview=1&class_id=default');
+    assert.equal(displayOsPreview.response.status, 200);
+    result = await call('/api/admin/display-os/config', { cookie });
+    assert.equal(result.response.status, 200, result.text);
+    assert.equal(result.result.data.scope, 'default');
+    assert.equal(result.result.data.settings.show_topbar, true, 'fresh Display OS configuration shows the system bar');
+    assert.equal(result.result.data.settings.show_dock, true, 'fresh Display OS configuration shows the Dock');
+    assert.equal(result.result.data.settings.dock_auto_hide, false, 'legacy auto-hide is disabled by default');
+    assert.equal(result.result.data.settings.reading_layout, 'editorial', 'fresh Display OS configuration uses the balanced reader layout');
+    const classDisplayOsDefault = { ...result.result.data.settings, theme: 'dark', title_size: 70, show_topbar:false, show_dock:false, dock_auto_hide:true, desktop_app_ids:['media','knowledge'], dock_app_ids:['timer','clock'] };
+    selectedDisplayTerminalId = '';
+    result = await call('/api/admin/display-os/config', { method:'PUT', body:{ settings:classDisplayOsDefault, base_revision:0 }, cookie, csrf });
+    assert.equal(result.response.status, 200, result.text);
+    assert.equal(result.result.data.scope, 'default');
+    assert.equal(result.result.data.settings.show_topbar, false);
+    assert.equal(result.result.data.settings.show_dock, false);
+    assert.equal(result.result.data.settings.dock_auto_hide,true);
+    assert.deepEqual(result.result.data.settings.desktop_app_ids,['media','knowledge']);
+    assert.deepEqual(result.result.data.settings.dock_app_ids,['timer','clock']);
+    selectedDisplayTerminalId = terminalId;
+    result = await call('/api/admin/display-os/config', { cookie });
+    assert.equal(result.result.data.scope, 'default', 'terminal without an override reads the class default');
+    const terminalDisplayOsConfig = { ...result.result.data.settings, theme:'light', title_size:75 };
+    result = await call('/api/admin/display-os/config', { method:'PUT', body:{ settings:terminalDisplayOsConfig, base_revision:result.result.data.revision }, cookie, csrf });
+    assert.equal(result.response.status, 200, result.text);
+    assert.equal(result.result.data.scope, 'terminal');
+    assert.equal(result.result.data.settings.theme, 'light');
+    assert.equal((await call('/api/admin/display-os/config', { cookie })).result.data.settings.title_size, 75);
+    selectedDisplayTerminalId = '';
+    assert.equal((await call('/api/admin/display-os/config', { cookie })).result.data.settings.title_size, 70, 'terminal override must not modify class defaults');
+    selectedDisplayTerminalId = terminalId;
+    assert.equal((await call('/api/admin/display-os/config', { method:'PUT', body:{ settings:{ ...terminalDisplayOsConfig, theme:'ultraviolet' }, base_revision:2 }, cookie, csrf })).response.status, 400, 'server validates Display OS settings');
+    assert.equal((await call('/api/admin/display-os/config', { method:'PUT', body:{ settings:terminalDisplayOsConfig, base_revision:0 }, cookie, csrf })).response.status, 409, 'stale Display OS configuration writes are rejected');
+    result = await call('/api/admin/display-os/system', { cookie });
+    assert.equal(result.response.status, 200, result.text);
+    assert.equal(result.result.data.active_system, 'classic');
+    const osSwitch = await call('/api/admin/display-os/system', { method:'PUT', body:{ system_id:'display-os', base_revision:result.result.data.system_revision }, cookie, csrf });
+    assert.equal(osSwitch.response.status, 202, osSwitch.text);
+    assert.equal(osSwitch.result.data.status, 'offline-pending');
+    const staleHeartbeat = await call('/api/display/heartbeat', { method:'POST', body:{ terminal_id:terminalId, terminal_token:terminalToken, terminal_name:'课堂大屏', system_id:'classic', system_revision:0, mode:'standard', page:1, kind:'screen' } });
+    assert.equal(staleHeartbeat.response.status, 200, staleHeartbeat.text);
+    assert.equal(staleHeartbeat.result.data.active_system, 'classic', 'a late heartbeat from an earlier system revision cannot acknowledge a newer switch');
+    const appliedHeartbeat = await call('/api/display/heartbeat', { method:'POST', body:{ terminal_id:terminalId, terminal_token:terminalToken, terminal_name:'课堂大屏', system_id:'display-os', system_revision:osSwitch.result.data.system_revision, display_os_config_revision:2, mode:'standard', page:1, kind:'screen' } });
+    assert.equal(appliedHeartbeat.response.status, 200, appliedHeartbeat.text);
+    assert.equal(appliedHeartbeat.result.data.active_system, 'display-os');
+    assert.equal((await call('/api/admin/display-os/system', { cookie })).result.data.active_system, 'display-os');
+    const returnSwitch = await call('/api/admin/display-os/system', { method:'PUT', body:{ system_id:'classic', base_revision:osSwitch.result.data.system_revision }, cookie, csrf });
+    assert.equal(returnSwitch.response.status, 202, returnSwitch.text);
+    const fallbackHeartbeat = await call('/api/display/heartbeat', { method:'POST', body:{ terminal_id:terminalId, terminal_token:terminalToken, terminal_name:'课堂大屏', system_id:'classic', system_revision:returnSwitch.result.data.system_revision, mode:'standard', page:1, kind:'screen' } });
+    assert.equal(fallbackHeartbeat.response.status, 200, fallbackHeartbeat.text);
+    assert.equal(fallbackHeartbeat.result.data.active_system, 'classic');
+    const failedSwitch = await call('/api/admin/display-os/system', { method:'PUT', body:{ system_id:'display-os', base_revision:returnSwitch.result.data.system_revision }, cookie, csrf });
+    assert.equal(failedSwitch.response.status, 202, failedSwitch.text);
+    const failedInitHeartbeat = await call('/api/display/heartbeat', { method:'POST', body:{ terminal_id:terminalId, terminal_token:terminalToken, terminal_name:'课堂大屏', system_id:'classic', system_revision:failedSwitch.result.data.system_revision, system_error:'测试初始化失败', mode:'standard', page:1, kind:'screen' } });
+    assert.equal(failedInitHeartbeat.response.status, 200, failedInitHeartbeat.text);
+    assert.equal(failedInitHeartbeat.result.data.active_system, 'classic');
+    assert.equal(failedInitHeartbeat.result.data.desired_system, 'classic', 'Display OS initialization failure returns desired state to the last active system');
+    assert.match(failedInitHeartbeat.result.data.system_error, /测试初始化失败/);
+    const recoveredDisplayOs = await call('/api/admin/display-os/system', { method:'PUT', body:{ system_id:'display-os', base_revision:failedInitHeartbeat.result.data.system_revision }, cookie, csrf });
+    assert.equal(recoveredDisplayOs.response.status, 202, recoveredDisplayOs.text);
+    const displayOsCapabilities=['apps.open','apps.return-home','windows.multiwindow','windows.side-by-side','windows.stacked','windows.floating','windows.picture-in-picture','windows.focus','windows.minimize','windows.close','apps.knowledge.navigate','apps.courses.view','apps.timer.control','apps.media.control','desktop.config','desktop.dock.order','desktop.dock.auto-hide','screen.capture'];
+    const runningDisplayOs = await call('/api/display/heartbeat', { method:'POST', body:{ terminal_id:terminalId, terminal_token:terminalToken, terminal_name:'课堂大屏', system_id:'display-os', system_revision:recoveredDisplayOs.result.data.system_revision, display_os_config_revision:2, display_os_runtime:{protocol_version:1,system_version:'2.5.0',build_id:'test-build',app_ids:['home','knowledge','information','courses','clock','whiteboard','media','timer','announcements','scenes','diagnostics','settings'],capabilities:[...displayOsCapabilities,'unexpected.capability']}, mode:'standard', page:1, kind:'screen', interaction_state:{active_app:'home',display_os_window_state:{mainApp:'home',secondaryApp:null,layout:'single',ratio:.5,focusedWindow:'main',secondaryMinimized:false,recentApps:['home']}} } });
+    assert.equal(runningDisplayOs.result.data.active_system, 'display-os');
+    const automationHeaders={'X-ClassNote-Terminal':terminalId,'X-ClassNote-Terminal-Token':terminalToken};
+    const advancedRuntime={protocol_version:1,system_version:'2.5.0',build_id:'test-build',app_ids:['home','knowledge','information','courses','clock','whiteboard','media','timer','announcements','scenes','diagnostics','settings'],capabilities:displayOsCapabilities};
+    let appCatalog=await call('/api/admin/display-os/apps',{cookie});
+    assert.equal(appCatalog.response.status,200,appCatalog.text);
+    assert.equal(appCatalog.result.data.runtime.protocol_version,1);
+    assert.equal(appCatalog.result.data.runtime.system_version,'2.5.0');
+    assert.deepEqual(appCatalog.result.data.runtime.capabilities,displayOsCapabilities,'unknown capability claims are discarded while supported capabilities are retained');
+    assert.equal(appCatalog.result.data.window_state.main_app,'home');
+    assert.equal(appCatalog.result.data.apps.find(app=>app.id==='knowledge').remotely_openable,true);
+    const openDisplayApp=await call('/api/admin/display-os/apps',{method:'POST',body:{app_id:'knowledge',request_id:'request_1234567890'},cookie,csrf});
+    assert.equal(openDisplayApp.response.status,202,openDisplayApp.text);
+    assert.equal(openDisplayApp.result.data.status,'pending','admin receives a queued state, never a fabricated success');
+    assert.equal(openDisplayApp.result.data.target_terminal_id,terminalId);
+    const appDeliveryState=await call('/api/display/state',{extraHeaders:automationHeaders});
+    const appDelivery=appDeliveryState.result.data.display_os_automation.deliveries.find(item=>item.executionId===openDisplayApp.result.data.execution_id);
+    assert.equal(appDelivery.actions[0].appId,'knowledge','the active Display OS runtime receives the selected application command');
+    const appAck=await call('/api/display/automation/ack',{method:'POST',body:{execution_id:openDisplayApp.result.data.execution_id,status:'applied',detail:'已打开知识展示',results:[{type:'app',ok:true,detail:'已打开知识展示'}]},extraHeaders:automationHeaders});
+    assert.equal(appAck.response.status,200,appAck.text);
+    appCatalog=await call(`/api/admin/display-os/apps?execution_id=${encodeURIComponent(openDisplayApp.result.data.execution_id)}`,{cookie});
+    assert.equal(appCatalog.result.data.execution.status,'applied','the app action is complete only after terminal acknowledgement');
+    const windowOpen=await call('/api/admin/display-os/control',{method:'POST',body:{category:'window',operation:'open-secondary',app_id:'timer',request_id:'window_request_001'},cookie,csrf});
+    assert.equal(windowOpen.response.status,202,windowOpen.text);
+    const windowDeliveryState=await call('/api/display/state',{extraHeaders:automationHeaders});
+    const windowDelivery=windowDeliveryState.result.data.display_os_automation.deliveries.find(item=>item.executionId===windowOpen.result.data.execution_id);
+    assert.deepEqual(windowDelivery.actions[0],{type:'window-control',operation:'open-secondary',appId:'timer'});
+    const windowAck=await call('/api/display/automation/ack',{method:'POST',body:{execution_id:windowOpen.result.data.execution_id,status:'applied',detail:'副窗口已打开',results:[{type:'window-control',ok:true,detail:'副窗口已打开'}]},extraHeaders:automationHeaders});
+    assert.equal(windowAck.response.status,200,windowAck.text);
+    const windowStateHeartbeat=await call('/api/display/heartbeat',{method:'POST',body:{terminal_id:terminalId,terminal_token:terminalToken,terminal_name:'课堂大屏',system_id:'display-os',system_revision:recoveredDisplayOs.result.data.system_revision,display_os_runtime:advancedRuntime,kind:'screen',interaction_state:{active_app:'home',display_os_window_state:{mainApp:'home',secondaryApp:'timer',layout:'side-by-side',ratio:.55,focusedWindow:'secondary',secondaryMinimized:false,recentApps:['timer','home']}}}});
+    assert.equal(windowStateHeartbeat.response.status,200,windowStateHeartbeat.text);
+    appCatalog=await call('/api/admin/display-os/apps',{cookie});
+    assert.equal(appCatalog.result.data.window_state.secondary_app,'timer',JSON.stringify({windowStateHeartbeat:windowStateHeartbeat.result,appCatalog:appCatalog.result}));
+    assert.equal(appCatalog.result.data.window_state.focused_window,'secondary');
+    await call('/api/display/heartbeat',{method:'POST',body:{terminal_id:terminalId,terminal_token:terminalToken,terminal_name:'课堂大屏',system_id:'display-os',system_revision:recoveredDisplayOs.result.data.system_revision,display_os_runtime:advancedRuntime,kind:'screen',interaction_state:{active_app:'knowledge',display_os_window_state:{mainApp:'knowledge',secondaryApp:null,layout:'single',ratio:.5,focusedWindow:'main',secondaryMinimized:false,recentApps:['knowledge']}}}});
+    const appSpecificControl=await call('/api/admin/display-os/control',{method:'POST',body:{category:'app',operation:'next',app_id:'knowledge',request_id:'knowledge_next_001'},cookie,csrf});
+    assert.equal(appSpecificControl.response.status,202,appSpecificControl.text);
+    const appSpecificDeliveryState=await call('/api/display/state',{extraHeaders:automationHeaders});
+    const appSpecificDelivery=appSpecificDeliveryState.result.data.display_os_automation.deliveries.find(item=>item.executionId===appSpecificControl.result.data.execution_id);
+    assert.deepEqual(appSpecificDelivery.actions[0],{type:'app-control',appId:'knowledge',operation:'next'});
+    assert.equal((await call('/api/display/automation/ack',{method:'POST',body:{execution_id:appSpecificControl.result.data.execution_id,status:'applied',detail:'已翻到下一条知识点',results:[{type:'app-control',ok:true,detail:'已翻到下一条知识点'}]},extraHeaders:automationHeaders})).response.status,200);
+    const coursesAppHeartbeat=await call('/api/display/heartbeat',{method:'POST',body:{terminal_id:terminalId,terminal_token:terminalToken,terminal_name:'课堂大屏',system_id:'display-os',system_revision:recoveredDisplayOs.result.data.system_revision,display_os_runtime:advancedRuntime,kind:'screen',interaction_state:{active_app:'courses',display_os_window_state:{mainApp:'courses',secondaryApp:null,layout:'single',ratio:.5,focusedWindow:'main',secondaryMinimized:false,recentApps:['courses']}}}});
+    assert.equal(coursesAppHeartbeat.response.status,200,coursesAppHeartbeat.text);
+    const courseTimelineControl=await call('/api/admin/display-os/control',{method:'POST',body:{category:'app',operation:'set-view',app_id:'courses',value:'timeline',request_id:'course_view_timeline_001'},cookie,csrf});
+    assert.equal(courseTimelineControl.response.status,202,courseTimelineControl.text);
+    const courseTimelineState=await call('/api/display/state',{extraHeaders:automationHeaders});
+    const courseTimelineDelivery=courseTimelineState.result.data.display_os_automation.deliveries.find(item=>item.executionId===courseTimelineControl.result.data.execution_id);
+    assert.deepEqual(courseTimelineDelivery.actions[0],{type:'app-control',appId:'courses',operation:'set-view',value:'timeline'});
+    assert.equal((await call('/api/display/automation/ack',{method:'POST',body:{execution_id:courseTimelineControl.result.data.execution_id,status:'applied',detail:'已切换到时间轴课程视图',results:[{type:'app-control',ok:true,detail:'已切换到时间轴课程视图'}]},extraHeaders:automationHeaders})).response.status,200);
+    const screenshotHeartbeat=await call('/api/display/heartbeat',{method:'POST',body:{terminal_id:terminalId,terminal_token:terminalToken,terminal_name:'课堂大屏',system_id:'display-os',system_revision:recoveredDisplayOs.result.data.system_revision,display_os_runtime:advancedRuntime,kind:'screen',interaction_state:{active_app:'home',screen_capture_active:true}}});
+    assert.equal(screenshotHeartbeat.response.status,200);
+    const fakeJpeg=new Uint8Array([0xff,0xd8,0xff,0xd9]);
+    const uploadedFrame=await call('/api/display/screen-frame',{method:'POST',raw:fakeJpeg,type:'image/jpeg',extraHeaders:{...automationHeaders,'X-ClassNote-Frame-Width':'320','X-ClassNote-Frame-Height':'180'}});
+    assert.equal(uploadedFrame.response.status,201,uploadedFrame.text);
+    const frameMetadata=await call('/api/admin/display-os/screen-frame?metadata=1',{cookie});
+    assert.equal(frameMetadata.response.status,200);
+    assert.equal(frameMetadata.result.data.available,true);
+    assert.equal(frameMetadata.result.data.width,320);
+    const realFrame=await call('/api/admin/display-os/screen-frame',{cookie});
+    assert.equal(realFrame.response.status,200);
+    assert.equal(realFrame.response.headers.get('Content-Type'),'image/jpeg');
+    assert.equal((await call('/api/display/screen-frame',{method:'POST',raw:fakeJpeg,type:'image/jpeg',extraHeaders:{...automationHeaders,'X-ClassNote-Frame-Width':'320','X-ClassNote-Frame-Height':'180'}})).response.status,429,'terminal screenshot rate limit protects the small server');
+    assert.equal(appCatalog.result.data.apps.find(app=>app.id==='whiteboard').remotely_openable,false,'whiteboard is not advertised as remotely openable without an active controlled session');
+    assert.equal((await call('/api/admin/display-os/apps',{method:'POST',body:{app_id:'whiteboard'},cookie,csrf})).response.status,409,'the Display OS app catalog cannot bypass remote whiteboard session ownership');
+    const displayOsBoardSession=await call('/api/admin/whiteboard/session',{method:'POST',body:{action:'begin'},cookie,csrf});
+    assert.equal(displayOsBoardSession.response.status,200,displayOsBoardSession.text);
+    appCatalog=await call('/api/admin/display-os/apps',{cookie});
+    assert.equal(appCatalog.result.data.whiteboard_remote_active,true);
+    assert.equal(appCatalog.result.data.apps.find(app=>app.id==='whiteboard').remotely_openable,true,'whiteboard becomes available after a remote session is acquired');
+    const openRemoteWhiteboard=await call('/api/admin/display-os/apps',{method:'POST',body:{app_id:'whiteboard',request_id:'request_whiteboard_001'},cookie,csrf});
+    assert.equal(openRemoteWhiteboard.response.status,202,openRemoteWhiteboard.text);
+    const whiteboardDeliveryState=await call('/api/display/state',{extraHeaders:automationHeaders});
+    const whiteboardDelivery=whiteboardDeliveryState.result.data.display_os_automation.deliveries.find(item=>item.executionId===openRemoteWhiteboard.result.data.execution_id);
+    assert.equal(whiteboardDelivery.actions[0].appId,'whiteboard');
+    assert.equal(whiteboardDelivery.actions[0].remoteControl,true,'the Display OS receives the explicit remote-control lease signal');
+    const whiteboardAppAck=await call('/api/display/automation/ack',{method:'POST',body:{execution_id:openRemoteWhiteboard.result.data.execution_id,status:'applied',detail:'已打开远程白板',results:[{type:'app',ok:true,detail:'已打开远程白板'}]},extraHeaders:automationHeaders});
+    assert.equal(whiteboardAppAck.response.status,200,whiteboardAppAck.text);
+    appCatalog=await call(`/api/admin/display-os/apps?execution_id=${encodeURIComponent(openRemoteWhiteboard.result.data.execution_id)}`,{cookie});
+    assert.equal(appCatalog.result.data.execution.status,'applied','the remote whiteboard launch is complete only after terminal acknowledgement');
+    assert.equal((await call('/api/admin/whiteboard/session',{method:'POST',body:{action:'end',session_id:displayOsBoardSession.result.data.session_id},cookie,csrf})).response.status,200);
+    assert.equal((await call('/api/admin/display-os/apps',{method:'POST',body:{app_id:'not-registered'},cookie,csrf})).response.status,400);
+    const runtimeReport=displayOsRuntime=>({terminal_id:terminalId,terminal_token:terminalToken,terminal_name:'课堂大屏',system_id:'display-os',system_revision:recoveredDisplayOs.result.data.system_revision,display_os_runtime:displayOsRuntime,kind:'screen'});
+    await call('/api/display/heartbeat',{method:'POST',body:{...runtimeReport(runningDisplayOs.result.data.display_os_runtime),interaction_state:{active_app:'home',local_controls_enabled:false}}});
+    assert.equal((await call('/api/admin/display-os/apps',{method:'POST',body:{app_id:'clock'},cookie,csrf})).response.status,409,'remote app launch respects the terminal remote-control lock');
+    await call('/api/display/heartbeat',{method:'POST',body:{...runtimeReport(runningDisplayOs.result.data.display_os_runtime),interaction_state:{active_app:'whiteboard',whiteboard_active:true,whiteboard_local_active:true,local_controls_enabled:true}}});
+    assert.equal((await call('/api/admin/display-os/apps',{method:'POST',body:{app_id:'knowledge'},cookie,csrf})).response.status,409,'remote app switching does not interrupt a locally occupied whiteboard');
+    await call('/api/display/heartbeat',{method:'POST',body:{...runtimeReport(runningDisplayOs.result.data.display_os_runtime),interaction_state:{active_app:'home',local_controls_enabled:true}}});
+    const noSelectedTarget=selectedDisplayTerminalId;selectedDisplayTerminalId='';
+    assert.equal((await call('/api/admin/display-os/apps',{method:'POST',body:{app_id:'clock'},cookie,csrf})).response.status,409,'app commands cannot broadcast when there is no explicitly selected device');
+    selectedDisplayTerminalId=noSelectedTarget;
+    assert.equal((await call('/api/display/automation',{extraHeaders:{'X-ClassNote-Terminal':terminalId}})).response.status,403,'automation rules require the paired terminal credential');
+    let automation=await call('/api/display/automation',{extraHeaders:automationHeaders});
+    assert.equal(automation.response.status,200,automation.text);assert.equal(automation.result.data.revision,0);
+    const automationRule={id:'knowledge-trigger',name:'知识更新切场景',enabled:true,sceneId:'teaching-scene',trigger:{type:'knowledge-updated',time:'08:00',date:'',weekdays:[1,2,3,4,5],idleMinutes:15},skipWhileWhiteboard:true,skipWhileLocked:true,updatedAt:Date.now()};
+    automation=await call('/api/display/automation',{method:'PUT',body:{base_revision:0,rules:[automationRule],paused:false,hold_until:''},extraHeaders:automationHeaders});
+    assert.equal(automation.response.status,200,automation.text);assert.equal(automation.result.data.revision,1);assert.equal(automation.result.data.rules[0].revision,1);
+    assert.equal((await call('/api/display/automation',{method:'PUT',body:{base_revision:0,rules:[automationRule]},extraHeaders:automationHeaders})).response.status,409,'stale automation updates are rejected');
+    assert.equal((await call('/api/display/automation',{method:'PUT',body:{base_revision:1,rules:[automationRule],unexpected:true},extraHeaders:automationHeaders})).response.status,400,'unknown automation fields are rejected');
+    sqlite.prepare('UPDATE display_terminals SET last_seen=? WHERE terminal_id=?').run(new Date(Date.now()-60_000).toISOString(),terminalId);
+    sqlite.prepare("INSERT INTO system_logs(action,target,details,created_at) VALUES('entry.publish','test','{}',?)").run(new Date().toISOString());
+    assert.equal(await worker.scheduled({cron:''},env),true,'the existing minute scheduler evaluates active Display OS automation rules');
+    let automationState=await call('/api/display/state',{extraHeaders:automationHeaders});
+    assert.equal(automationState.response.status,200,automationState.text);
+    let deliveries=automationState.result.data.display_os_automation.deliveries;
+    assert.ok(deliveries.length>=1,'the server scheduler creates a recoverable delivery during the five-minute reconnect window');
+    assert.ok(deliveries.every(delivery=>delivery.sceneId==='teaching-scene'));
+    const executionId=deliveries[0].executionId;
+    const appliedAck=await call('/api/display/automation/ack',{method:'POST',body:{execution_id:executionId,status:'applied',detail:'场景已切换'},extraHeaders:automationHeaders});
+    assert.equal(appliedAck.response.status,200,appliedAck.text);
+    assert.equal((await call('/api/display/automation/ack',{method:'POST',body:{execution_id:executionId,status:'applied'},extraHeaders:automationHeaders})).result.data.replayed,true,'duplicate terminal acknowledgements are idempotent');
+    for(const delivery of deliveries.slice(1))await call('/api/display/automation/ack',{method:'POST',body:{execution_id:delivery.executionId,status:'applied',detail:'场景已切换'},extraHeaders:automationHeaders});
+    automationState=await call('/api/display/state',{extraHeaders:automationHeaders});
+    assert.equal(automationState.result.data.display_os_automation.deliveries.length,0,'completed deliveries are not redelivered');
+    assert.equal(automationState.result.data.display_os_automation.history.find(item=>item.executionId===executionId).status,'applied');
+    const deviceAutomation=await call('/api/display/automation',{extraHeaders:{'X-ClassNote-Terminal':remoteWhiteboardTerminalId,'X-ClassNote-Terminal-Token':remoteWhiteboardToken}});
+    assert.equal(deviceAutomation.response.status,200,deviceAutomation.text);assert.equal(deviceAutomation.result.data.rules.length,0,'automation rules are isolated per terminal');
+    const localBoardHeartbeat=await call('/api/display/heartbeat',{method:'POST',body:{terminal_id:terminalId,terminal_token:terminalToken,terminal_name:'课堂大屏',system_id:'display-os',system_revision:recoveredDisplayOs.result.data.system_revision,display_os_config_revision:2,mode:'whiteboard',page:1,kind:'screen',interaction_state:{whiteboard_active:true,whiteboard_local_active:true,teaching_locked:true,idle_seconds:600}}});
+    assert.equal(localBoardHeartbeat.response.status,200,localBoardHeartbeat.text);
+    const storedInteraction=JSON.parse(sqlite.prepare('SELECT interaction_state_json FROM display_terminals WHERE terminal_id=?').get(terminalId).interaction_state_json);
+    assert.equal(storedInteraction.teaching_locked,true);assert.ok(Date.parse(storedInteraction.last_activity_at));
+    sqlite.prepare("INSERT INTO system_logs(action,target,details,created_at) VALUES('entry.publish','board-test','{}',?)").run(new Date(Date.now()+10).toISOString());
+    const protectedAutomation=await call('/api/display/state',{extraHeaders:automationHeaders});
+    assert.equal(protectedAutomation.result.data.display_os_automation.deliveries.length,0,'whiteboard ownership skips an automation trigger');
+    assert.equal(protectedAutomation.result.data.display_os_automation.history[0].status,'skipped');
+    const browserRecovery = await call('/api/display/heartbeat', { method:'POST', body:{ terminal_id:terminalId, terminal_token:terminalToken, terminal_name:'课堂大屏', system_id:'classic', system_revision:recoveredDisplayOs.result.data.system_revision, system_error:'Display OS crashed after launch', mode:'standard', page:1, kind:'screen' } });
+    assert.equal(browserRecovery.response.status, 200, browserRecovery.text);
+    assert.equal(browserRecovery.result.data.active_system, 'classic', 'the actual recovery runtime, not the failed OS, becomes active');
+    assert.equal(browserRecovery.result.data.desired_system, 'classic', 'a Classic OS recovery heartbeat rolls back both the actual and desired runtime');
+    const forbiddenDisplayOsConfig = await call('/api/admin/display-os/config', { anonymous:true });
+    assert.equal(forbiddenDisplayOsConfig.response.status, 401, 'Display OS configuration is behind normal admin authentication');
     const fontBytes=Uint8Array.from([119,79,70,50,0,1,2,3]);
     result=await call('/api/admin/desktop-clock/fonts',{method:'POST',raw:fontBytes,type:'font/woff2',extraHeaders:{'X-Filename':'ClassNote-Mono.woff2','X-Font-Name':'ClassNote Mono'}});
     assert.equal(result.response.status,201,result.text);
@@ -1167,19 +1410,18 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(result.result.data.terminal.name, '课堂大屏');
     assert.equal(result.result.data.terminal.resolution, '1920x1080');
     assert.equal(result.result.data.terminal.latency_ms, 38);
-    const interactionState = result.result.data.terminal.interaction_state;
-    // v7 起终端交互状态带 Display OS 的运行时字段，last_activity_at 是每次上报刷新的时间戳。
-    assert.equal(typeof interactionState.last_activity_at, 'string');
-    const { last_activity_at: _lastActivityAt, ...stableInteractionState } = interactionState;
-    assert.deepEqual(stableInteractionState, {
-      active_tool: 'annotation', whiteboard_active: false, whiteboard_local_active: false, whiteboard_state: 'IDLE',
+    const { last_activity_at:lastActivityAt, teaching_locked:teachingLocked, network_reconnected_at:networkReconnectedAt, ...legacyInteractionState } = result.result.data.terminal.interaction_state;
+    assert.ok(Number.isFinite(Date.parse(lastActivityAt)), 'the terminal interaction snapshot stores a validated last-activity timestamp');
+    assert.equal(teachingLocked, false);
+    assert.ok(Number.isFinite(Date.parse(networkReconnectedAt)), 'the terminal interaction snapshot records when this stale terminal reconnected');
+    assert.deepEqual(legacyInteractionState, {
+      active_tool: 'annotation', active_app: 'home', do_not_disturb: false, focus_mode: false, manual_scene_at: '', whiteboard_active: false, whiteboard_local_active: false, whiteboard_state: 'IDLE',
       whiteboard_remote_session_id: '', whiteboard_remote_expires_at: '', annotation_active: true, whiteboard_page: 3,
       whiteboard_pages: 5, whiteboard_sync: '已同步', timer_status: 'running', timer_type: 'countdown',
-      timer_remaining_seconds: 241, image_zoom_active: true, image_zoom_scale: 1.75,
-      fullscreen: true, toolbar_visible: false, local_controls_enabled: true,
-      active_app: 'home', display_os_window_state: null,
-      display_os_media_state: { count: 0, index: 0, kind: '', playing: false, current_time: 0, duration: 0 },
-      do_not_disturb: false, focus_mode: false, manual_scene_at: '', screen_capture_active: false, teaching_locked: false
+      timer_remaining_seconds: 241, display_os_window_state: null,
+      display_os_media_state: { kind: '', playing: false, index: 0, count: 0, current_time: 0, duration: 0 }, screen_capture_active: false,
+      image_zoom_active: true, image_zoom_scale: 1.75,
+      fullscreen: true, toolbar_visible: false, local_controls_enabled: true
     });
     assert.equal(result.result.data.sync_status, 'applied');
     assert.equal((await call('/api/admin/students', { anonymous: true })).response.status, 401);
@@ -1219,6 +1461,20 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(result.response.status, 201);
     const imageUrl = result.result.data.url;
     const customWallpaperId = imageUrl.split('/').pop();
+    const previousImageBoardTarget=selectedDisplayTerminalId;
+    selectedDisplayTerminalId=remoteWhiteboardTerminalId;
+    result=await call('/api/display/heartbeat',{method:'POST',body:{terminal_id:remoteWhiteboardTerminalId,terminal_token:remoteWhiteboardToken,terminal_name:'白板测试终端',mode:'whiteboard',kind:'screen',interaction_state:{active_tool:'whiteboard',whiteboard_active:true,whiteboard_local_active:false}},extraHeaders:remoteWhiteboardHeaders});
+    assert.equal(result.response.status,200,'the image insertion test refreshes a real paired terminal heartbeat');
+    const imageBoardStart=await call('/api/admin/whiteboard/session',{method:'POST',body:{action:'begin',session_id:remoteBoardSession.session_id},cookie,csrf});
+    assert.equal(imageBoardStart.response.status,200,imageBoardStart.text);
+    const imageBoardPush=await call('/api/admin/whiteboard',{method:'POST',body:{action:'push',session_id:imageBoardStart.result.data.session_id,base_revision:imageBoardStart.result.data.revision,stroke:{tool:'image',media_id:customWallpaperId,color:'#FFFFFF',width:1,points:[{x:.12,y:.16},{x:.42,y:.52}]}},cookie,csrf});
+    assert.equal(imageBoardPush.response.status,200,'a live class image can be inserted as a remote whiteboard object');
+    assert.equal(imageBoardPush.result.data.document.strokes.at(-1).media_id,customWallpaperId);
+    assert.equal((await call(`/api/admin/media/${customWallpaperId}`,{method:'DELETE',cookie,csrf})).response.status,409,'media referenced by the active whiteboard document cannot be moved to trash');
+    const imageBoardClear=await call('/api/admin/whiteboard',{method:'POST',body:{action:'clear',session_id:imageBoardStart.result.data.session_id,base_revision:imageBoardPush.result.data.revision,confirm:true},cookie,csrf});
+    assert.equal(imageBoardClear.response.status,200);
+    await call('/api/admin/whiteboard/session',{method:'POST',body:{action:'end',session_id:imageBoardStart.result.data.session_id},cookie,csrf});
+    selectedDisplayTerminalId=previousImageBoardTarget;
     result = await call('/api/admin/integrity', { cookie });
     assert.equal(result.result.data.media_integrity.status, 'ok');
     assert.equal(result.result.data.media_integrity.checked, 1);
@@ -1323,6 +1579,8 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     const scheduleId = result.result.data.id;
     result = await call(`/api/admin/scheduled/${scheduleId}`, { method: 'PUT', body: { date: '2026-11-15', title: 'Updated schedule', content: 'Later', subject_id: subjectId, tag_ids: [tagId], publish_at: publishAt }, cookie, csrf });
     assert.equal(result.response.status, 200);
+    result = await call(`/api/admin/scheduled/${scheduleId}`, { method: 'PUT', body: { date: '2026-11-15', title: 'Updated schedule without legacy category fields', content: 'Later', publish_at: publishAt }, cookie, csrf });
+    assert.equal(result.response.status, 200);
     assert.equal(result.result.data.subject_id, subjectId);
     assert.deepEqual(result.result.data.tag_ids, [tagId]);
     assert.equal((await call('/api/knowledge')).result.data.some(entry => entry.date === '2026-11-15'), false);
@@ -1343,15 +1601,19 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     result = await call('/api/knowledge');
     assert.deepEqual(result.result.data.map(entry => entry.id), [entryId]);
 
-    await call(`/api/admin/entries/${entryId}`, {
+    result = await call(`/api/admin/entries/${entryId}`, {
       method: 'PUT', body: { date: '2026-10-01', title: 'Fractions revised', content: 'A new version.' }, cookie, csrf
     });
+    assert.equal(result.response.status, 200);
+    assert.equal(sqlite.prepare('SELECT subject_id FROM knowledge_entries WHERE id=?').get(entryId).subject_id, subjectId, 'editing without the legacy subject field preserves the existing subject');
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM knowledge_entry_tags WHERE entry_id=? AND tag_id=?').get(entryId, tagId).count, 1, 'editing without tag fields preserves existing tags');
     result = await call(`/api/admin/entries/${entryId}/versions`);
     assert.equal(result.result.data.length, 2);
     const original = result.result.data.find(version => version.version_number === 1);
     result = await call(`/api/admin/entries/${entryId}/versions/${original.id}/restore`, { method: 'POST', body: {}, cookie, csrf });
     assert.equal(result.result.data.version, 3);
 
+    const countsBeforeTrash = (await call('/api/admin/knowledge/counts')).result.data;
     await call(`/api/admin/entries/${entryId}`, { method: 'DELETE', body: {}, cookie, csrf });
     result = await call('/api/knowledge');
     assert.deepEqual(result.result.data, []);
@@ -1359,6 +1621,9 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.deepEqual(result.result.data, []);
     result = await call('/api/admin/trash');
     assert.equal(result.result.data[0].id, entryId);
+    knowledgeCounts = (await call('/api/admin/knowledge/counts')).result.data;
+    assert.equal(knowledgeCounts.trash, countsBeforeTrash.trash + 1);
+    assert.equal(knowledgeCounts.published, countsBeforeTrash.published - 1);
     await call(`/api/admin/trash/${entryId}/restore`, { method: 'POST', body: {}, cookie, csrf });
     result = await call('/api/knowledge');
     assert.equal(result.result.data[0].id, entryId);

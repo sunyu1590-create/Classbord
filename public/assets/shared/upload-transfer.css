@@ -461,48 +461,130 @@ html, body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 14px;
+  padding: 14px 14px calc(28px + env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
   gap: 14px;
 }
 .wx-remote-panel[hidden] { display: none; }
 
+.wx-remote-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: var(--wx-surface);
+  border: 1px solid var(--wx-line);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
+}
+.wx-remote-status.is-presenting {
+  border-color: rgba(10, 132, 255, 0.36);
+  background: linear-gradient(135deg, var(--wx-blue-soft), var(--wx-surface));
+}
+.wx-remote-status-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.wx-remote-status-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--wx-muted);
+  flex: none;
+}
+.wx-remote-status.is-presenting .wx-remote-status-dot {
+  background: var(--wx-blue);
+  box-shadow: 0 0 0 4px var(--wx-blue-soft);
+}
+.wx-remote-status-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.wx-remote-status-copy strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--wx-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wx-remote-status-copy span {
+  font-size: 11.5px;
+  color: var(--wx-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wx-remote-status-btn {
+  flex: none;
+  border: 1px solid rgba(255, 69, 58, 0.3);
+  background: var(--wx-red-soft);
+  color: var(--wx-red);
+  border-radius: 999px;
+  padding: 5px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 .wx-remote-card {
   background: var(--wx-surface);
   border: 1px solid var(--wx-line);
-  border-radius: 16px;
-  padding: 14px;
+  border-radius: 18px;
+  padding: 15px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 13px;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.04);
 }
 
 .wx-remote-head {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
 }
 .wx-remote-head-ic {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
   background: var(--wx-blue-soft);
+  border: 1px solid rgba(10, 132, 255, 0.18);
   color: var(--wx-blue);
-  display: grid;
-  place-items: center;
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
   flex: none;
 }
-.wx-remote-head strong {
+.wx-remote-head-ic svg,
+.wx-remote-ic svg,
+.wx-seg-ic svg,
+.wx-tile-box svg,
+.wx-empty-ic svg {
   display: block;
-  font-size: 14px;
-  font-weight: 600;
 }
-.wx-remote-head span {
+.wx-remote-head-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.wx-remote-head-copy strong {
+  display: block;
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+.wx-remote-head-sub {
   display: block;
   font-size: 12px;
   color: var(--wx-muted);
-  margin-top: 2px;
+  line-height: 1.35;
 }
 
 .wx-remote-grid {
@@ -515,8 +597,8 @@ html, body {
   border: 1px solid var(--wx-line);
   background: var(--wx-surface-3);
   color: var(--wx-text);
-  border-radius: 12px;
-  padding: 14px 12px;
+  border-radius: 14px;
+  padding: 15px 12px;
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
@@ -524,21 +606,26 @@ html, body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  transition: transform 0.1s ease, background 0.15s ease;
+  gap: 8px;
+  transition: transform 0.1s ease, background 0.15s ease, border-color 0.15s ease;
 }
 .wx-remote-btn:active { transform: scale(0.97); }
 .wx-remote-btn.is-primary {
   background: var(--wx-blue);
   border-color: transparent;
   color: #ffffff;
+  box-shadow: 0 6px 16px rgba(10, 132, 255, 0.28);
 }
 .wx-remote-btn.is-danger {
   background: var(--wx-red-soft);
-  border-color: transparent;
+  border-color: rgba(255, 69, 58, 0.24);
   color: var(--wx-red);
 }
-.wx-remote-ic { display: inline-flex; }
+.wx-remote-ic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
 
 /* Composer */
 .wx-composer-wrap {
@@ -679,3 +766,5 @@ html, body {
 }
 
 .wx-stream[hidden], .wx-remote-panel[hidden], .wx-composer[hidden] { display: none !important; }
+
+.wx-present-bar[hidden] { display: none !important; }

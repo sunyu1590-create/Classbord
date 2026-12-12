@@ -29,7 +29,7 @@ export function normalizeClockPreferences(value = {}) {
     showAnnouncement:Boolean(source.showAnnouncement),
     showCountdown:Boolean(source.showCountdown),
     size:clamp(source.size,72,240,150),
-    weight:clamp(source.weight,200,700,300),
+    weight:clamp(source.weight,200,700,400),
     spacing:clamp(source.spacing,-8,12,-3)
   };
 }
@@ -38,12 +38,12 @@ export function formatClockValue(now, timeZone, preferences) {
   try {
     return new Intl.DateTimeFormat('zh-CN', {
       hour:'2-digit',minute:'2-digit',...(preferences.showSeconds?{second:'2-digit'}:{}),
-      hour12:preferences.hourCycle==='12',timeZone
+      hourCycle:preferences.hourCycle==='12'?'h12':'h23',timeZone
     }).format(now);
   } catch {
     return new Intl.DateTimeFormat('zh-CN', {
       hour:'2-digit',minute:'2-digit',...(preferences.showSeconds?{second:'2-digit'}:{}),
-      hour12:preferences.hourCycle==='12',timeZone:'UTC'
+      hourCycle:preferences.hourCycle==='12'?'h12':'h23',timeZone:'UTC'
     }).format(now);
   }
 }

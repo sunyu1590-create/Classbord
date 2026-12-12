@@ -1,38 +1,147 @@
-/* Six distinct cross-system transition mechanisms. Each effect animates a
-   different property so switching systems is not the same fade with different
-   timing. Exit and entrance are the same mechanism in opposite directions. */
-html[data-system-transition] body{will-change:opacity,transform,filter,clip-path;transform-origin:50% 50%}
+/* The overlay is an independent handoff layer. It survives route replacement
+   because the incoming document reconstructs it from a short session record. */
+html[data-system-transition] body {
+  transform-origin: 50% 50%;
+  will-change: opacity, transform, filter;
+}
 
-html[data-system-transition="spatial"][data-system-transition-phase="exit"] body{animation:cn-spatial-out .62s cubic-bezier(.4,0,.2,1) both}
-html[data-system-transition="spatial"][data-system-transition-phase="enter"] body{animation:cn-spatial-in .62s cubic-bezier(.2,.8,.2,1) both}
-@keyframes cn-spatial-out{from{opacity:1;transform:scale(1)}to{opacity:0;transform:scale(1.045)}}
-@keyframes cn-spatial-in{from{opacity:0;transform:scale(.955)}to{opacity:1;transform:scale(1)}}
+html[data-system-transition="spatial-focus"][data-system-transition-phase="exit"] body {
+  animation: classnote-spatial-focus-out 600ms cubic-bezier(.22,1,.36,1) both;
+}
 
-html[data-system-transition="glass"][data-system-transition-phase="exit"] body{animation:cn-glass-out .55s ease-in both}
-html[data-system-transition="glass"][data-system-transition-phase="enter"] body{animation:cn-glass-in .55s ease-out both}
-@keyframes cn-glass-out{from{opacity:1;filter:blur(0)}to{opacity:0;filter:blur(22px)}}
-@keyframes cn-glass-in{from{opacity:0;filter:blur(22px)}to{opacity:1;filter:blur(0)}}
+html[data-system-transition="spatial-focus"][data-system-transition-phase="mask"] body,
+html[data-system-transition="spatial-focus"][data-system-transition-phase="waiting"] body,
+html[data-system-transition="spatial-focus"][data-system-transition-phase="failure"] body {
+  opacity: .96;
+  transform: scale(.98);
+  filter: blur(12px);
+}
 
-html[data-system-transition="layered"][data-system-transition-phase="exit"] body{animation:cn-layered-out .6s cubic-bezier(.4,0,.2,1) both}
-html[data-system-transition="layered"][data-system-transition-phase="enter"] body{animation:cn-layered-in .6s cubic-bezier(.2,.8,.2,1) both}
-@keyframes cn-layered-out{from{opacity:1;transform:translateY(0)}to{opacity:0;transform:translateY(-6%)}}
-@keyframes cn-layered-in{from{opacity:0;transform:translateY(6%)}to{opacity:1;transform:translateY(0)}}
+html[data-system-transition="spatial-focus"][data-system-transition-phase="enter"] body {
+  animation: classnote-spatial-focus-in 1000ms cubic-bezier(.22,1,.36,1) both;
+}
 
-html[data-system-transition="reveal"][data-system-transition-phase="exit"] body{animation:cn-reveal-out .6s cubic-bezier(.6,0,.3,1) both}
-html[data-system-transition="reveal"][data-system-transition-phase="enter"] body{animation:cn-reveal-in .6s cubic-bezier(.4,0,.2,1) both}
-@keyframes cn-reveal-out{from{clip-path:inset(0 0 0 0);opacity:1}to{clip-path:inset(0 0 100% 0);opacity:.4}}
-@keyframes cn-reveal-in{from{clip-path:inset(100% 0 0 0);opacity:.4}to{clip-path:inset(0 0 0 0);opacity:1}}
+@keyframes classnote-spatial-focus-out {
+  0% { opacity: 1; transform: scale(1); filter: blur(0); }
+  100% { opacity: .96; transform: scale(.98); filter: blur(12px); }
+}
 
-html[data-system-transition="travel"][data-system-transition-phase="exit"] body{animation:cn-travel-out .66s cubic-bezier(.4,0,.2,1) both;perspective:1200px}
-html[data-system-transition="travel"][data-system-transition-phase="enter"] body{animation:cn-travel-in .66s cubic-bezier(.2,.8,.2,1) both;perspective:1200px}
-@keyframes cn-travel-out{from{opacity:1;transform:translateZ(0) rotateX(0)}to{opacity:0;transform:translateZ(-160px) rotateX(7deg)}}
-@keyframes cn-travel-in{from{opacity:0;transform:translateZ(-160px) rotateX(-7deg)}to{opacity:1;transform:translateZ(0) rotateX(0)}}
+@keyframes classnote-spatial-focus-in {
+  0% { opacity: .96; transform: scale(.98); filter: blur(12px); }
+  100% { opacity: 1; transform: scale(1); filter: blur(0); }
+}
 
-html[data-system-transition="rearrange"][data-system-transition-phase="exit"] body{animation:cn-rearrange-out .55s cubic-bezier(.4,0,.2,1) both}
-html[data-system-transition="rearrange"][data-system-transition-phase="enter"] body{animation:cn-rearrange-in .55s cubic-bezier(.2,.8,.2,1) both}
-@keyframes cn-rearrange-out{from{opacity:1;transform:translateX(0) scale(1)}to{opacity:0;transform:translateX(-3.5%) scale(.98)}}
-@keyframes cn-rearrange-in{from{opacity:0;transform:translateX(3.5%) scale(.98)}to{opacity:1;transform:translateX(0) scale(1)}}
+.classnote-system-transition-status {
+  position: fixed;
+  z-index: 2147483647;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 12px;
+  overflow: hidden;
+  color: #f5f5f7;
+  font: 500 15px/1.45 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  letter-spacing: .01em;
+  text-shadow: 0 1px 14px rgba(0,0,0,.26);
+  pointer-events: none;
+}
 
-@media (prefers-reduced-motion:reduce){
-  html[data-system-transition] body{animation:none!important}
+.classnote-system-transition-status::before {
+  content: "";
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  background: rgba(18,18,20,.32);
+  -webkit-backdrop-filter: blur(20px) saturate(1.08);
+  backdrop-filter: blur(20px) saturate(1.08);
+  animation: classnote-transition-cover-in 600ms cubic-bezier(.22,1,.36,1) both;
+}
+
+.classnote-system-transition-status > * { position: relative; z-index: 1; }
+
+html[data-system-transition="spatial-focus"][data-system-transition-phase="enter"] .classnote-system-transition-status::before {
+  animation: classnote-transition-cover-out 1000ms cubic-bezier(.4,0,.2,1) both;
+}
+
+.classnote-system-transition-status strong {
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -.035em;
+}
+
+.classnote-system-transition-status span {
+  max-width: min(520px, calc(100vw - 32px));
+  padding: 7px 13px;
+  border: 1px solid rgba(255,255,255,.2);
+  border-radius: 999px;
+  background: rgba(25,25,27,.72);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  text-align: center;
+}
+
+.classnote-system-transition-progress {
+  position: relative;
+  display: block;
+  width: min(168px, 42vw);
+  height: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(255,255,255,.22);
+}
+
+.classnote-system-transition-progress::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 -38%;
+  width: 38%;
+  border-radius: inherit;
+  background: rgba(255,255,255,.92);
+  animation: classnote-transition-indeterminate 1200ms ease-in-out infinite;
+}
+
+.classnote-system-transition-progress[hidden] { display: none; }
+
+.classnote-system-transition-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 8px;
+  pointer-events: auto;
+}
+
+.classnote-system-transition-actions[hidden] { display: none; }
+
+.classnote-system-transition-actions button {
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid rgba(255,255,255,.24);
+  border-radius: 999px;
+  background: rgba(30,30,32,.92);
+  color: #f5f5f7;
+  font: inherit;
+  cursor: pointer;
+}
+
+html[data-system-transition-phase="failure"] .classnote-system-transition-status::before {
+  background: rgba(18,18,20,.82);
+}
+
+@keyframes classnote-transition-indeterminate {
+  from { transform: translateX(0); }
+  to { transform: translateX(460%); }
+}
+
+@keyframes classnote-transition-cover-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes classnote-transition-cover-out { from { opacity: 1; } to { opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-system-transition] body,
+  .classnote-system-transition-status,
+  .classnote-system-transition-status::before,
+  .classnote-system-transition-progress::after {
+    animation: none !important;
+  }
 }
