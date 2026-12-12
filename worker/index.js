@@ -3468,7 +3468,9 @@ async function routeApi(request, env, url) {
       targetDb.prepare("CREATE TABLE IF NOT EXISTS share_bundles (code text PRIMARY KEY NOT NULL, title text NOT NULL DEFAULT '课堂学习资料包', item_ids_json text NOT NULL DEFAULT '[]', expires_at text NOT NULL, created_at text NOT NULL)"),
       targetDb.prepare("CREATE TABLE IF NOT EXISTS terminal_snapshots (terminal_id text PRIMARY KEY NOT NULL, system_id text NOT NULL DEFAULT 'display-os', mode text NOT NULL DEFAULT '', title text NOT NULL DEFAULT '', summary_json text NOT NULL DEFAULT '{}', preview_data_url text NOT NULL DEFAULT '', captured_at text NOT NULL)"),
       targetDb.prepare("CREATE TABLE IF NOT EXISTS remote_display_commands (id integer PRIMARY KEY AUTOINCREMENT NOT NULL, command_type text NOT NULL, payload_json text NOT NULL DEFAULT '{}', status text NOT NULL DEFAULT 'pending', created_at text NOT NULL, acked_at text NOT NULL DEFAULT '')"),
-      targetDb.prepare("CREATE TABLE IF NOT EXISTS classroom_runtime_prefs (id integer PRIMARY KEY NOT NULL DEFAULT 1, week_parity text NOT NULL DEFAULT 'auto', watchdog_reload_hour integer NOT NULL DEFAULT 3, marquee_enabled integer NOT NULL DEFAULT 1, daily_quote_enabled integer NOT NULL DEFAULT 1, photo_wall_idle_minutes integer NOT NULL DEFAULT 10, updated_at text NOT NULL)")
+      targetDb.prepare("CREATE TABLE IF NOT EXISTS classroom_runtime_prefs (id integer PRIMARY KEY NOT NULL DEFAULT 1, week_parity text NOT NULL DEFAULT 'auto', watchdog_reload_hour integer NOT NULL DEFAULT 3, marquee_enabled integer NOT NULL DEFAULT 1, daily_quote_enabled integer NOT NULL DEFAULT 1, photo_wall_idle_minutes integer NOT NULL DEFAULT 10, updated_at text NOT NULL)"),
+      targetDb.prepare("CREATE TABLE IF NOT EXISTS transfer_lobby_sessions (code text PRIMARY KEY NOT NULL, token text NOT NULL, terminal_id text NOT NULL DEFAULT '', terminal_name text NOT NULL DEFAULT '', class_name text NOT NULL DEFAULT '', active integer NOT NULL DEFAULT 1, expires_at text NOT NULL, last_seen_at text NOT NULL, created_at text NOT NULL)"),
+      targetDb.prepare("CREATE TABLE IF NOT EXISTS transfer_code_attempts (ip_key text PRIMARY KEY NOT NULL, fail_count integer NOT NULL DEFAULT 0, window_start text NOT NULL)")
     ]);
   }
 
@@ -3778,6 +3780,29 @@ async function routeApi(request, env, url) {
     return json({ closed: true }, 200, '已关闭大屏投屏预览。', { 'Cache-Control': 'no-store' });
   }
 
+  async function allocateTransferPairCode(targetDb, { token, terminalId = '', terminalName = '', className = '', expiresAt }) {
+    const nowIso = timestamp();
+    await run(targetDb, 'DELETE FROM transfer_lobby_sessions WHERE expires_at<=?', nowIso);
+    const codeExpiresAt = new Date(Math.min(Date.parse(expiresAt) || (Date.now() + 15 * 60 * 1000), Date.now() + 15 * 60 * 1000)).toISOString();
+    const buf = new Uint32Array(1);
+    for (let attempt = 0; attempt < 24; attempt++) {
+      crypto.getRandomValues(buf);
+      const code = String(buf[0] % 10000).padStart(4, '0');
+      const existing = await first(targetDb, 'SELECT code FROM transfer_lobby_sessions WHERE code=?', code);
+      if (!existing) {
+        await run(targetDb,
+          'INSERT INTO transfer_lobby_sessions(code,token,terminal_id,terminal_name,class_name,active,expires_at,last_seen_at,created_at) VALUES(?,?,?,?,?,1,?,?,?)',
+          code, token, terminalId, terminalName, className, codeExpiresAt, nowIso, nowIso);
+        return { pair_code: code, code_expires_at: codeExpiresAt };
+      }
+    }
+    const fallbackCode = String(Date.now() % 10000).padStart(4, '0');
+    await run(targetDb,
+      'INSERT OR REPLACE INTO transfer_lobby_sessions(code,token,terminal_id,terminal_name,class_name,active,expires_at,last_seen_at,created_at) VALUES(?,?,?,?,?,1,?,?,?)',
+      fallbackCode, token, terminalId, terminalName, className, codeExpiresAt, nowIso, nowIso);
+    return { pair_code: fallbackCode, code_expires_at: codeExpiresAt };
+  }
+
   if (path === '/api/display/quick-upload/token' && method === 'POST') {
     await ensureClassroomSuiteSchema(db);
     const body = await readJson(request).catch(() => ({}));
@@ -3788,15 +3813,77 @@ async function routeApi(request, env, url) {
     const expiresAt = new Date(Date.now() + ttlMinutes * 60 * 1000).toISOString();
     const requireApproval = body.require_approval === undefined ? (cfg.require_approval ? 1 : 0) : (body.require_approval ? 1 : 0);
     const terminalId = typeof body.terminal_id === 'string' ? body.terminal_id.slice(0, 80) : '';
+    const terminalName = typeof body.terminal_name === 'string' ? body.terminal_name.trim().slice(0, 60) : '';
+    const className = typeof body.class_name === 'string' ? body.class_name.trim().slice(0, 60) : '';
     await run(db, 'INSERT INTO quick_upload_tokens(token,terminal_id,expires_at,require_approval,max_uploads,upload_count,status,created_at) VALUES(?,?,?,?,?,?,?,?)',
       token, terminalId, expiresAt, requireApproval, 200, 0, 'active', nowIso);
+    const { pair_code, code_expires_at } = await allocateTransferPairCode(db, {
+      token, terminalId, terminalName, className, expiresAt
+    });
     const origin = new URL(request.url).origin;
     return json({
       token,
+      pair_code,
+      code_expires_at,
       upload_url: `${origin}/upload?token=${encodeURIComponent(token)}`,
       expires_at: expiresAt,
       require_approval: Boolean(requireApproval)
-    }, 201, '扫码传输通道令牌已生成。', { 'Cache-Control': 'no-store' });
+    }, 201, '扫码与连接码传输通道已生成。', { 'Cache-Control': 'no-store' });
+  }
+
+  if (path === '/api/display/transfer/lobby' && method === 'POST') {
+    await ensureClassroomSuiteSchema(db);
+    const body = await readJson(request).catch(() => ({}));
+    const active = body.active !== false;
+    const token = typeof body.token === 'string' ? body.token.trim().slice(0, 64) : '';
+    const pairCode = typeof body.pair_code === 'string' ? body.pair_code.trim().slice(0, 8) : '';
+    const terminalName = typeof body.terminal_name === 'string' ? body.terminal_name.trim().slice(0, 60) : '';
+    const className = typeof body.class_name === 'string' ? body.class_name.trim().slice(0, 60) : '';
+    const nowIso = timestamp();
+    if (pairCode && /^\d{4}$/.test(pairCode)) {
+      await run(db,
+        "UPDATE transfer_lobby_sessions SET active=?, last_seen_at=?, terminal_name=CASE WHEN ?<>'' THEN ? ELSE terminal_name END, class_name=CASE WHEN ?<>'' THEN ? ELSE class_name END WHERE code=?",
+        active ? 1 : 0, nowIso, terminalName, terminalName, className, className, pairCode);
+    } else if (token) {
+      await run(db,
+        "UPDATE transfer_lobby_sessions SET active=?, last_seen_at=?, terminal_name=CASE WHEN ?<>'' THEN ? ELSE terminal_name END, class_name=CASE WHEN ?<>'' THEN ? ELSE class_name END WHERE token=?",
+        active ? 1 : 0, nowIso, terminalName, terminalName, className, className, token);
+    }
+    return json({ active, updated_at: nowIso }, 200, 'ok', { 'Cache-Control': 'no-store' });
+  }
+
+  if (path === '/api/public/transfer/resolve-code' && method === 'POST') {
+    await ensureClassroomSuiteSchema(db);
+    const body = await readJson(request).catch(() => ({}));
+    const code = String(body.code || '').replace(/\s+/g, '');
+    if (!/^\d{4}$/.test(code)) error(400, '请输入 4 位纯数字连接码。');
+    const ipKey = (request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || 'local').split(',')[0].trim().slice(0, 64);
+    const nowMs = Date.now();
+    const nowIso = timestamp();
+    const attemptRow = await first(db, 'SELECT * FROM transfer_code_attempts WHERE ip_key=?', ipKey);
+    const windowMs = 5 * 60 * 1000;
+    const withinWindow = attemptRow && attemptRow.window_start && (nowMs - Date.parse(attemptRow.window_start)) < windowMs;
+    if (withinWindow && Number(attemptRow.fail_count || 0) >= 8) {
+      error(429, '连接码输错次数过多，请 5 分钟后再试或直接扫码连接。');
+    }
+    const lobby = await first(db, 'SELECT * FROM transfer_lobby_sessions WHERE code=? AND expires_at>?', code, nowIso);
+    const tok = lobby ? await first(db, "SELECT * FROM quick_upload_tokens WHERE token=? AND status='active' AND expires_at>?", lobby.token, nowIso) : null;
+    if (!lobby || !tok) {
+      const nextCount = withinWindow ? Number(attemptRow.fail_count || 0) + 1 : 1;
+      const nextWindow = withinWindow ? attemptRow.window_start : nowIso;
+      await run(db, 'INSERT OR REPLACE INTO transfer_code_attempts(ip_key,fail_count,window_start) VALUES(?,?,?)', ipKey, nextCount, nextWindow);
+      error(404, '连接码无效或已过期，请核对大屏上的 4 位数字码。');
+    }
+    await run(db, 'DELETE FROM transfer_code_attempts WHERE ip_key=?', ipKey);
+    const origin = new URL(request.url).origin;
+    return json({
+      token: tok.token,
+      pair_code: lobby.code,
+      upload_url: `${origin}/upload?token=${encodeURIComponent(tok.token)}`,
+      terminal_name: lobby.terminal_name || '',
+      class_name: lobby.class_name || '',
+      expires_at: tok.expires_at
+    }, 200, '连接码验证成功。', { 'Cache-Control': 'no-store' });
   }
 
   // Public WeChat-style File Transfer Assistant APIs (scoped by QR token)
@@ -7523,6 +7610,27 @@ async function routeApi(request, env, url) {
   }
 
   // Admin Classroom File Transfer Assistant & Temporary Media Library APIs
+  if (path === '/api/admin/transfer/lobby' && method === 'GET') {
+    await ensureClassroomSuiteSchema(db);
+    const nowIso = timestamp();
+    const freshSince = new Date(Date.now() - 120 * 1000).toISOString();
+    const rows = await all(db,
+      'SELECT code,token,terminal_id,terminal_name,class_name,expires_at,last_seen_at FROM transfer_lobby_sessions WHERE active=1 AND expires_at>? AND last_seen_at>=? ORDER BY last_seen_at DESC LIMIT 5',
+      nowIso, freshSince);
+    const origin = new URL(request.url).origin;
+    return json({
+      active_lobbies: rows.map((r) => ({
+        pair_code: r.code,
+        token: r.token,
+        terminal_id: r.terminal_id || '',
+        terminal_name: r.terminal_name || '教室大屏',
+        class_name: r.class_name || '',
+        upload_url: `${origin}/upload?token=${encodeURIComponent(r.token)}`,
+        expires_at: r.expires_at,
+        last_seen_at: r.last_seen_at
+      }))
+    }, 200, 'ok', { 'Cache-Control': 'no-store' });
+  }
   if (path === '/api/admin/transfer/items' && method === 'GET') {
     await ensureClassroomSuiteSchema(db);
     await pruneExpiredTransferItems(db);

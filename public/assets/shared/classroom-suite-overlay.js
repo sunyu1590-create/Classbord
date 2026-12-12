@@ -91,19 +91,195 @@ export function initClassroomSuiteOverlay() {
     running: false
   };
 
-  // Create root DOM containers
-  const fab = document.createElement('div');
-  fab.className = 'cn-suite-fab';
-  fab.id = 'cn-suite-fab';
-  fab.innerHTML = `
-    <button type="button" data-suite-open="board">${ic('clipboard', 15)}<span>看板</span></button>
-    <button type="button" data-suite-open="homework">${ic('book-open', 15)}<span>作业</span></button>
-    <button type="button" data-suite-open="qr">${ic('send', 15)}<span>传输</span></button>
-    <button type="button" data-suite-action="mini-timer">${ic('timer', 15)}<span>计时</span></button>
-    <button type="button" data-suite-open="photo-wall">${ic('image', 15)}<span>照片墙</span></button>
-    <button type="button" data-suite-action="touch-lock" aria-pressed="false">${ic('lock', 15)}<span>防误触</span></button>
-  `;
-  if (!isPreview) document.body.appendChild(fab);
+  // Create native launcher integration (Scheme 4):
+  // - Display OS: native Dock separator + Transfer button & Topbar Control Center dropdown (zero second bottom bar)
+  // - Classic OS: right-edge collapsible frosted rail (zero bottom bar clutter)
+  const dosTopbar = document.getElementById('dos-topbar');
+  const dosDock = document.getElementById('dos-dock');
+  const isDisplayOsShell = Boolean(dosTopbar && dosDock);
+
+  const ccPanel = document.createElement('aside');
+  ccPanel.id = 'cn-control-center';
+  ccPanel.className = 'cn-cc-panel';
+  ccPanel.setAttribute('aria-label', '课堂工具控制中心');
+  ccPanel.hidden = true;
+
+  const unlockPill = document.createElement('button');
+  unlockPill.type = 'button';
+  unlockPill.id = 'cn-touch-unlock-pill';
+  unlockPill.className = 'cn-touch-unlock-pill';
+  unlockPill.setAttribute('data-suite-action', 'touch-lock');
+  unlockPill.innerHTML = `${ic('unlock', 15)}<span>解除防误触</span>`;
+  unlockPill.hidden = true;
+  if (!isPreview) document.body.appendChild(unlockPill);
+
+  let ccTriggerBtn = null;
+  let classicEdge = null;
+
+  function renderControlCenter() {
+    const week = computeWeekParity(suiteData?.class_prefs);
+    const transferCount = Array.isArray(suiteData?.transfer_items) ? suiteData.transfer_items.length : 0;
+    ccPanel.innerHTML = `
+      <header class="cn-cc-head">
+        <div class="cn-cc-title-wrap">
+          <strong>课堂工具箱</strong>
+          <span>${esc(week.label)}</span>
+        </div>
+        <button type="button" class="cn-cc-close" data-cc-close aria-label="关闭控制中心">${ic('x', 15)}</button>
+      </header>
+      <div class="cn-cc-grid">
+        <button type="button" class="cn-cc-tile is-accent" data-suite-open="qr">
+          <span class="cn-cc-tile-ic">${ic('send', 19)}</span>
+          <strong>文件传输</strong>
+          <small>${transferCount ? `${transferCount} 条课堂资料` : '扫码直传 / 投屏'}</small>
+        </button>
+        <button type="button" class="cn-cc-tile" data-suite-open="homework">
+          <span class="cn-cc-tile-ic">${ic('book-open', 19)}</span>
+          <strong>作业黑板</strong>
+          <small>分学科作业墙</small>
+        </button>
+        <button type="button" class="cn-cc-tile" data-suite-open="board">
+          <span class="cn-cc-tile-ic">${ic('clipboard-list', 19)}</span>
+          <strong>今日看板</strong>
+          <small>值日 / 倒计时 / 积分</small>
+        </button>
+        <button type="button" class="cn-cc-tile ${miniTimer.open ? 'is-active' : ''}" data-suite-action="mini-timer">
+          <span class="cn-cc-tile-ic">${ic('timer', 19)}</span>
+          <strong>悬浮计时</strong>
+          <small>${miniTimer.open ? '运行 / 已开启' : '倒计时 / 秒表'}</small>
+        </button>
+        <button type="button" class="cn-cc-tile" data-suite-open="photo-wall">
+          <span class="cn-cc-tile-ic">${ic('images', 19)}</span>
+          <strong>班级照片墙</strong>
+          <small>荣誉与风采轮播</small>
+        </button>
+        <button type="button" class="cn-cc-tile ${touchLocked ? 'is-active' : ''}" data-suite-action="touch-lock" aria-pressed="${touchLocked ? 'true' : 'false'}">
+          <span class="cn-cc-tile-ic">${ic(touchLocked ? 'unlock' : 'lock', 19)}</span>
+          <strong>${touchLocked ? '解除防误触' : '防误触锁'}</strong>
+          <small>${touchLocked ? '已锁定系统栏' : '锁定顶栏与底栏'}</small>
+        </button>
+      </div>
+    `;
+  }
+
+  function closeControlCenter() {
+    ccPanel.hidden = true;
+    if (ccTriggerBtn) {
+      ccTriggerBtn.setAttribute('aria-expanded', 'false');
+      ccTriggerBtn.classList.remove('is-active');
+    }
+  }
+
+  function toggleControlCenter() {
+    if (ccPanel.hidden) {
+      renderControlCenter();
+      ccPanel.hidden = false;
+      if (ccTriggerBtn) {
+        ccTriggerBtn.setAttribute('aria-expanded', 'true');
+        ccTriggerBtn.classList.add('is-active');
+      }
+    } else {
+      closeControlCenter();
+    }
+  }
+
+  function ensureDosDockExtension() {
+    if (!isDisplayOsShell || isPreview) return;
+    if (dosDock.dataset.dockMode === 'context') return;
+    const nativeCount = dosDock.querySelectorAll('.dos-dock-button:not(.cn-dos-dock-transfer)').length;
+    if (nativeCount === 0) {
+      dosDock.querySelector('.cn-dos-dock-sep')?.remove();
+      dosDock.querySelector('.cn-dos-dock-transfer')?.remove();
+      return;
+    }
+    const count = Array.isArray(suiteData?.transfer_items) ? suiteData.transfer_items.length : 0;
+    let btn = dosDock.querySelector('.cn-dos-dock-transfer');
+    if (!btn) {
+      const sep = document.createElement('span');
+      sep.className = 'dos-dock-ctx-sep cn-dos-dock-sep';
+      sep.setAttribute('aria-hidden', 'true');
+      btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'dos-dock-button cn-dos-dock-transfer';
+      btn.setAttribute('data-suite-open', 'qr');
+      btn.setAttribute('aria-label', '文件传输助手');
+      btn.title = '文件传输助手';
+      btn.innerHTML = `${ic('send', 20)}<span class="cn-dos-dock-dot" hidden></span>`;
+      const dismissBtn = dosDock.querySelector('.dos-dock-dismiss');
+      if (dismissBtn) {
+        dosDock.insertBefore(sep, dismissBtn);
+        dosDock.insertBefore(btn, dismissBtn);
+      } else {
+        dosDock.appendChild(sep);
+        dosDock.appendChild(btn);
+      }
+    }
+    const dot = btn.querySelector('.cn-dos-dock-dot');
+    if (dot) dot.hidden = count === 0;
+  }
+
+  if (!isPreview) {
+    if (isDisplayOsShell) {
+      const actions = dosTopbar.querySelector('.dos-topbar-actions');
+      if (actions && !document.getElementById('cn-dos-cc-trigger')) {
+        ccTriggerBtn = document.createElement('button');
+        ccTriggerBtn.type = 'button';
+        ccTriggerBtn.id = 'cn-dos-cc-trigger';
+        ccTriggerBtn.className = 'dos-icon-button cn-dos-cc-btn';
+        ccTriggerBtn.setAttribute('aria-label', '课堂工具箱');
+        ccTriggerBtn.setAttribute('aria-expanded', 'false');
+        ccTriggerBtn.title = '课堂工具箱';
+        ccTriggerBtn.innerHTML = ic('sliders', 19);
+        const fsBtn = actions.querySelector('[data-action="fullscreen"]');
+        if (fsBtn) actions.insertBefore(ccTriggerBtn, fsBtn);
+        else actions.appendChild(ccTriggerBtn);
+        ccTriggerBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          toggleControlCenter();
+        });
+      }
+      document.body.appendChild(ccPanel);
+
+      ensureDosDockExtension();
+      let dockSyncQueued = false;
+      const dockObserver = new MutationObserver(() => {
+        if (dockSyncQueued) return;
+        dockSyncQueued = true;
+        queueMicrotask(() => {
+          dockSyncQueued = false;
+          ensureDosDockExtension();
+        });
+      });
+      dockObserver.observe(dosDock, { childList: true });
+    } else {
+      classicEdge = document.createElement('aside');
+      classicEdge.className = 'cn-classic-edge';
+      classicEdge.id = 'cn-classic-edge';
+      classicEdge.innerHTML = `
+        <button type="button" class="cn-classic-edge-handle" id="cn-classic-edge-toggle" aria-label="展开课堂工具" aria-expanded="false" title="课堂工具">
+          ${ic('chevron-left', 16)}
+        </button>
+        <div class="cn-classic-edge-tray" id="cn-classic-edge-tray" hidden>
+          <button type="button" data-suite-open="qr" title="文件传输">${ic('send', 16)}<span>传输</span></button>
+          <button type="button" data-suite-open="homework" title="作业黑板">${ic('book-open', 16)}<span>作业</span></button>
+          <button type="button" data-suite-open="board" title="今日看板">${ic('clipboard-list', 16)}<span>看板</span></button>
+          <button type="button" data-suite-action="mini-timer" title="悬浮计时">${ic('timer', 16)}<span>计时</span></button>
+          <button type="button" data-suite-open="photo-wall" title="班级照片墙">${ic('images', 16)}<span>照片墙</span></button>
+          <button type="button" data-suite-action="touch-lock" aria-pressed="false" title="防误触锁">${ic('lock', 16)}<span>防误触</span></button>
+        </div>
+      `;
+      document.body.appendChild(classicEdge);
+      const handle = classicEdge.querySelector('#cn-classic-edge-toggle');
+      const tray = classicEdge.querySelector('#cn-classic-edge-tray');
+      handle?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const open = tray.hidden;
+        tray.hidden = !open;
+        classicEdge.classList.toggle('is-open', open);
+        handle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      });
+    }
+  }
 
   const marqueeBar = document.createElement('aside');
   marqueeBar.id = 'cn-marquee-bar';
@@ -339,10 +515,49 @@ export function initClassroomSuiteOverlay() {
     `;
   }
 
+  let transferLobbyTimer = null;
+
+  function detectDisplayMeta() {
+    const classEl = document.querySelector('#dos-class-name, .dos-topbar-class, .display-class-name');
+    const className = (classEl?.textContent || '').trim().slice(0, 48);
+    let terminalId = '';
+    try {
+      const raw = localStorage.getItem('classnote.display.terminal');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        terminalId = String(parsed?.terminal_id || parsed?.id || '');
+      }
+    } catch {}
+    return { terminalId, className, terminalName: className ? `${className}大屏` : '教室大屏' };
+  }
+
+  function pingTransferLobby(active) {
+    if (!currentQrToken?.token && !currentQrToken?.pair_code) return;
+    const meta = detectDisplayMeta();
+    fetch('/api/display/transfer/lobby', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        active: Boolean(active),
+        token: currentQrToken.token || '',
+        pair_code: currentQrToken.pair_code || '',
+        terminal_name: meta.terminalName,
+        class_name: meta.className
+      })
+    }).catch(() => {});
+  }
+
+  function stopTransferLobbyHeartbeat() {
+    if (transferLobbyTimer) { clearInterval(transferLobbyTimer); transferLobbyTimer = null; }
+  }
+
   function closeModal() {
+    const wasQr = activeModalKind === 'qr';
     modalRoot.hidden = true;
     activeModalKind = null;
     if (photoTimer) { clearInterval(photoTimer); photoTimer = null; }
+    stopTransferLobbyHeartbeat();
+    if (wasQr) pingTransferLobby(false);
   }
 
   function openBoardModal() {
@@ -480,22 +695,36 @@ export function initClassroomSuiteOverlay() {
     }, 8000);
   }
 
-  async function openQrModal() {
+  async function openQrModal(forceRefresh = false) {
     activeModalKind = 'qr';
     modalRoot.hidden = false;
-    if (!currentQrToken || Date.parse(currentQrToken.expires_at) <= Date.now() + 30000) {
+    const meta = detectDisplayMeta();
+    const codeExpired = !currentQrToken?.pair_code || (currentQrToken.code_expires_at && Date.parse(currentQrToken.code_expires_at) <= Date.now() + 30000);
+    if (forceRefresh || !currentQrToken || Date.parse(currentQrToken.expires_at) <= Date.now() + 30000 || codeExpired) {
       try {
         const res = await fetch('/api/display/quick-upload/token', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ttl_minutes: 120 })
+          body: JSON.stringify({
+            ttl_minutes: 120,
+            terminal_id: meta.terminalId,
+            terminal_name: meta.terminalName,
+            class_name: meta.className
+          })
         });
         const body = await res.json();
         if (res.ok) currentQrToken = body.data || body;
       } catch {}
     }
+    pingTransferLobby(true);
+    stopTransferLobbyHeartbeat();
+    transferLobbyTimer = setInterval(() => {
+      if (activeModalKind !== 'qr' || modalRoot.hidden) { stopTransferLobbyHeartbeat(); return; }
+      pingTransferLobby(true);
+    }, 20000);
     const items = suiteData?.transfer_items || [];
     const url = currentQrToken?.upload_url || `${location.origin}/upload`;
+    const pairCode = String(currentQrToken?.pair_code || '').replace(/\D/g, '').slice(0, 4);
     const typeStyle = (t) => {
       if (t === 'word') return { bg: '#0878db', label: 'WORD', icon: 'file-text' };
       if (t === 'excel') return { bg: '#248a3d', label: 'EXCEL', icon: 'table' };
@@ -512,10 +741,21 @@ export function initClassroomSuiteOverlay() {
         </header>
         <div class="cn-qr-grid">
           <div class="cn-qr-box">
-            ${renderQrSvg(url, 200)}
+            ${renderQrSvg(url, 188)}
             <strong style="font-size:15px">手机扫码传文件 / 遥控大屏</strong>
-            <small style="color:#a1a1a6;font-size:12.5px">支持 Word / Excel / PPT / PDF / 图片 / 视频 / 文字，免审核直传</small>
-            <small style="color:#6e6e73;word-break:break-all;font-size:11px">${esc(url)}</small>
+            ${pairCode ? `
+              <div class="cn-qr-pair-code-wrap">
+                <div class="cn-qr-pair-code-head">
+                  <span>4 位数字连接码</span>
+                  <button type="button" class="cn-qr-pair-refresh" data-refresh-pair-code title="换一个连接码">${ic('refresh-cw', 12)}<span>刷新</span></button>
+                </div>
+                <div class="cn-qr-pair-digits" aria-label="4位连接码 ${esc(pairCode)}">
+                  ${pairCode.split('').map((d) => `<span class="cn-qr-pair-digit">${esc(d)}</span>`).join('')}
+                </div>
+                <small class="cn-qr-pair-hint">管理端顶栏点扫码或输码即可直连，已自动通知管理端</small>
+              </div>
+            ` : ''}
+            <small style="color:#a1a1a6;font-size:12px">支持 Word / Excel / PPT / PDF / 图片 / 视频 / 文字，免审核直传</small>
           </div>
           <div style="display:grid;gap:12px;align-content:start">
             <h3 style="margin:0;font-size:15px;color:#a1a1a6">临时媒体库（${items.length}）· 点击直接全屏打开</h3>
@@ -569,12 +809,16 @@ export function initClassroomSuiteOverlay() {
   function toggleTouchLock() {
     touchLocked = !touchLocked;
     document.documentElement.dataset.cnTouchLock = touchLocked ? 'true' : 'false';
-    const lockBtn = fab.querySelector('[data-suite-action="touch-lock"]');
-    if (lockBtn) {
-      lockBtn.classList.toggle('is-active', touchLocked);
-      lockBtn.setAttribute('aria-pressed', String(touchLocked));
-      lockBtn.innerHTML = `${ic('lock', 15)}<span>${touchLocked ? '已防误触' : '防误触'}</span>`;
+    unlockPill.hidden = !touchLocked;
+    if (classicEdge) {
+      const lockBtn = classicEdge.querySelector('[data-suite-action="touch-lock"]');
+      if (lockBtn) {
+        lockBtn.classList.toggle('is-active', touchLocked);
+        lockBtn.setAttribute('aria-pressed', String(touchLocked));
+        lockBtn.innerHTML = `${ic(touchLocked ? 'unlock' : 'lock', 16)}<span>${touchLocked ? '已防误触' : '防误触'}</span>`;
+      }
     }
+    if (!ccPanel.hidden) renderControlCenter();
     window.__cnLocalTouchLocked = touchLocked;
   }
 
@@ -704,8 +948,18 @@ export function initClassroomSuiteOverlay() {
 
   // Event delegation
   document.addEventListener('click', (event) => {
+    if (event.target.closest('[data-cc-close]')) {
+      closeControlCenter();
+      return;
+    }
     const openBtn = event.target.closest('[data-suite-open]');
     if (openBtn) {
+      closeControlCenter();
+      if (classicEdge) {
+        const tray = classicEdge.querySelector('#cn-classic-edge-tray');
+        if (tray) tray.hidden = true;
+        classicEdge.classList.remove('is-open');
+      }
       const target = openBtn.dataset.suiteOpen;
       if (target === 'board') openBoardModal();
       else if (target === 'homework') openHomeworkModal();
@@ -715,12 +969,26 @@ export function initClassroomSuiteOverlay() {
     }
     const actionBtn = event.target.closest('[data-suite-action]');
     if (actionBtn) {
+      closeControlCenter();
+      if (classicEdge) {
+        const tray = classicEdge.querySelector('#cn-classic-edge-tray');
+        if (tray) tray.hidden = true;
+        classicEdge.classList.remove('is-open');
+      }
       if (actionBtn.dataset.suiteAction === 'touch-lock') toggleTouchLock();
       else if (actionBtn.dataset.suiteAction === 'mini-timer') {
         miniTimer.open = !miniTimer.open;
         renderMiniTimer();
       }
       return;
+    }
+    if (!ccPanel.hidden && !event.target.closest('#cn-control-center') && !event.target.closest('#cn-dos-cc-trigger')) {
+      closeControlCenter();
+    }
+    if (classicEdge && classicEdge.classList.contains('is-open') && !event.target.closest('#cn-classic-edge')) {
+      const tray = classicEdge.querySelector('#cn-classic-edge-tray');
+      if (tray) tray.hidden = true;
+      classicEdge.classList.remove('is-open');
     }
     const mtPreset = event.target.closest('[data-mt-preset]');
     if (mtPreset) {
@@ -760,6 +1028,7 @@ export function initClassroomSuiteOverlay() {
       renderPhotoWallModal();
       return;
     }
+    if (event.target.closest('[data-refresh-pair-code]')) { void openQrModal(true); return; }
     if (event.target.closest('[data-suite-close]') || event.target === modalRoot) {
       closeModal();
       return;
@@ -842,6 +1111,7 @@ export function initClassroomSuiteOverlay() {
     renderMarquee();
     renderDailyQuote();
     renderQuickQrCard();
+    ensureDosDockExtension();
     syncActiveTransferPresent();
     void processPendingRemoteCommands();
     runAutomationsAndWatchdog();

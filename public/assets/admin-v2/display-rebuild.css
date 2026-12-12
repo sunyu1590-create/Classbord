@@ -150,9 +150,9 @@ html[data-admin-system-switch-phase="failure"] .cn-admin-switch-overlay::before 
   grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
   gap: 12px;
   padding: 16px;
-  border: 1px solid var(--border, rgba(60, 60, 67, .14));
+  border: 1px solid var(--cn-line, rgba(60, 60, 67, .14));
   border-radius: 16px;
-  background: var(--surface, #fff);
+  background: var(--cn-surface, #fff);
 }
 .cn-terminal-metric {
   display: grid;
@@ -160,7 +160,7 @@ html[data-admin-system-switch-phase="failure"] .cn-admin-switch-overlay::before 
   min-width: 0;
 }
 .cn-terminal-metric small {
-  color: var(--text-muted, #636366);
+  color: var(--cn-muted, #636366);
   font-size: 12px;
 }
 .cn-terminal-metric strong {
@@ -197,9 +197,9 @@ html[data-admin-system-switch-phase="failure"] .cn-admin-switch-overlay::before 
   display: grid;
   gap: 12px;
   padding: 16px;
-  border: 1px solid var(--border, rgba(60, 60, 67, .14));
+  border: 1px solid var(--cn-line, rgba(60, 60, 67, .14));
   border-radius: 16px;
-  background: var(--surface, #fff);
+  background: var(--cn-surface, #fff);
   min-width: 0;
 }
 .cn-screen-viewer-head {
@@ -247,7 +247,7 @@ html[data-admin-system-switch-phase="failure"] .cn-admin-switch-overlay::before 
   align-items: center;
   justify-content: space-between;
   gap: 8px 14px;
-  color: var(--text-muted, #636366);
+  color: var(--cn-muted, #636366);
   font-size: 12px;
 }
 
@@ -264,9 +264,9 @@ html[data-admin-system-switch-phase="failure"] .cn-admin-switch-overlay::before 
   gap: 8px;
   min-height: 76px;
   padding: 14px;
-  border: 1px solid var(--border, rgba(60, 60, 67, .14));
+  border: 1px solid var(--cn-line, rgba(60, 60, 67, .14));
   border-radius: 14px;
-  background: var(--surface, #fff);
+  background: var(--cn-surface, #fff);
   color: inherit;
   text-align: left;
   cursor: pointer;
@@ -281,7 +281,7 @@ html[data-admin-system-switch-phase="failure"] .cn-admin-switch-overlay::before 
   cursor: default;
 }
 .cn-quick-card strong { font-size: 14px; font-weight: 600; }
-.cn-quick-card small { color: var(--text-muted, #636366); font-size: 12px; }
+.cn-quick-card small { color: var(--cn-muted, #636366); font-size: 12px; }
 
 /* --- 3-Level Settings Architecture --- */
 .cn-settings-shell {
@@ -301,9 +301,9 @@ html[data-admin-system-switch-phase="failure"] .cn-admin-switch-overlay::before 
   display: grid;
   gap: 4px;
   padding: 8px;
-  border: 1px solid var(--border, rgba(60, 60, 67, .14));
+  border: 1px solid var(--cn-line, rgba(60, 60, 67, .14));
   border-radius: 14px;
-  background: var(--surface, #fff);
+  background: var(--cn-surface, #fff);
 }
 .cn-settings-nav-item {
   display: flex;
@@ -328,9 +328,9 @@ html[data-admin-system-switch-phase="failure"] .cn-admin-switch-overlay::before 
 
 .cn-settings-group-list {
   display: grid;
-  border: 1px solid var(--border, rgba(60, 60, 67, .14));
+  border: 1px solid var(--cn-line, rgba(60, 60, 67, .14));
   border-radius: 14px;
-  background: var(--surface, #fff);
+  background: var(--cn-surface, #fff);
   overflow: hidden;
 }
 .cn-settings-row {
@@ -342,7 +342,7 @@ html[data-admin-system-switch-phase="failure"] .cn-admin-switch-overlay::before 
   min-height: 54px;
   padding: 12px 16px;
   border: 0;
-  border-bottom: 1px solid var(--border, rgba(60, 60, 67, .12));
+  border-bottom: 1px solid var(--cn-line, rgba(60, 60, 67, .12));
   background: transparent;
   color: inherit;
   text-align: left;
@@ -366,7 +366,7 @@ html[data-admin-system-switch-phase="failure"] .cn-admin-switch-overlay::before 
   font-weight: 560;
 }
 .cn-settings-row-copy small {
-  color: var(--text-muted, #636366);
+  color: var(--cn-muted, #636366);
   font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -376,7 +376,7 @@ html[data-admin-system-switch-phase="failure"] .cn-admin-switch-overlay::before 
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: var(--text-muted, #636366);
+  color: var(--cn-muted, #636366);
   font-size: 13px;
   flex: 0 0 auto;
 }
@@ -387,9 +387,9 @@ html[data-admin-system-switch-phase="failure"] .cn-admin-switch-overlay::before 
   gap: 8px;
   min-height: 44px;
   padding: 0 14px;
-  border: 1px solid var(--border, rgba(60, 60, 67, .16));
+  border: 1px solid var(--cn-line, rgba(60, 60, 67, .16));
   border-radius: 12px;
-  background: var(--surface, #fff);
+  background: var(--cn-surface, #fff);
 }
 .cn-settings-search-box input {
   width: 100%;
@@ -423,9 +423,9 @@ html[data-admin-system-switch-phase="failure"] .cn-admin-switch-overlay::before 
 .cn-stepper button {
   min-width: 40px;
   min-height: 40px;
-  border: 1px solid var(--border, rgba(60, 60, 67, .16));
+  border: 1px solid var(--cn-line, rgba(60, 60, 67, .16));
   border-radius: 10px;
-  background: var(--surface, #fff);
+  background: var(--cn-surface, #fff);
   color: inherit;
   font-size: 16px;
   cursor: pointer;
@@ -434,7 +434,7 @@ html[data-admin-system-switch-phase="failure"] .cn-admin-switch-overlay::before 
   width: 72px;
   height: 40px;
   text-align: center;
-  border: 1px solid var(--border, rgba(60, 60, 67, .16));
+  border: 1px solid var(--cn-line, rgba(60, 60, 67, .16));
   border-radius: 10px;
   background: transparent;
   color: inherit;
@@ -451,9 +451,9 @@ html[data-admin-system-switch-phase="failure"] .cn-admin-switch-overlay::before 
   justify-content: space-between;
   gap: 10px;
   padding: 12px 16px;
-  border: 1px solid var(--border, rgba(60, 60, 67, .16));
+  border: 1px solid var(--cn-line, rgba(60, 60, 67, .16));
   border-radius: 14px;
-  background: color-mix(in srgb, var(--surface, #fff) 92%, transparent);
+  background: color-mix(in srgb, var(--cn-surface, #fff) 92%, transparent);
   -webkit-backdrop-filter: blur(18px);
   backdrop-filter: blur(18px);
   box-shadow: 0 8px 28px rgba(0, 0, 0, .12);
@@ -682,9 +682,9 @@ html[data-admin-system-switch-phase="failure"] .cn-admin-switch-overlay::before 
   display: grid;
   gap: 10px;
   padding: 12px 14px;
-  border: 1px solid var(--cn-line, var(--border, rgba(60, 60, 67, .14)));
+  border: 1px solid var(--cn-line, var(--cn-line, rgba(60, 60, 67, .14)));
   border-radius: 16px;
-  background: var(--cn-surface, var(--surface, #fff));
+  background: var(--cn-surface, var(--cn-surface, #fff));
 }
 .cn-sys-scope-tabs {
   display: grid;
@@ -699,10 +699,10 @@ html[data-admin-system-switch-phase="failure"] .cn-admin-switch-overlay::before 
   gap: 6px;
   min-height: 42px;
   padding: 8px 12px;
-  border: 1px solid var(--cn-line, var(--border, rgba(60, 60, 67, .16)));
+  border: 1px solid var(--cn-line, var(--cn-line, rgba(60, 60, 67, .16)));
   border-radius: 12px;
-  background: var(--cn-surface-2, var(--surface-subtle, rgba(120, 120, 128, .08)));
-  color: var(--cn-text, var(--text, #1c1c1e));
+  background: var(--cn-surface-2, var(--cn-surface-2, rgba(120, 120, 128, .08)));
+  color: var(--cn-text, var(--cn-text, #1c1c1e));
   font: inherit;
   font-size: 13.5px;
   font-weight: 600;
@@ -740,7 +740,7 @@ html[data-admin-system-switch-phase="failure"] .cn-admin-switch-overlay::before 
   margin: 0;
   font-size: 12.5px;
   line-height: 1.45;
-  color: var(--cn-muted, var(--text-muted, #636366));
+  color: var(--cn-muted, var(--cn-muted, #636366));
 }
 @media (max-width: 460px) {
   .cn-sys-scope-tabs {
@@ -1725,4 +1725,305 @@ html[data-admin-system-switch-phase="failure"] .cn-admin-switch-overlay::before 
   text-align: center;
   color: var(--cn-muted, #74747d);
   font-size: 13.5px;
+}
+
+/* ==========================================================================
+   v10: Unified Scan / 4-Digit Connect Code Modal & Smart Linkage Banner
+   ========================================================================== */
+.topbar__scan {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  color: var(--cn-text);
+}
+.topbar__scan:hover {
+  background: color-mix(in srgb, var(--cn-text) 8%, transparent);
+}
+.cn-screen-viewer .icon-button,
+.cn-screen-head .icon-button {
+  color: var(--cn-text);
+  background: var(--cn-surface-2);
+  border: 1px solid var(--cn-line);
+}
+.cn-screen-viewer .icon-button:hover,
+.cn-screen-head .icon-button:hover {
+  background: var(--cn-surface-3);
+}
+
+/* Smart Linkage Floating Banner (below topbar) */
+.cn-smart-link-banner {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 72px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 95;
+  width: min(520px, calc(100vw - 24px));
+  padding: 12px 14px;
+  border-radius: 18px;
+  background: var(--cn-glass);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  border: 1px solid color-mix(in srgb, var(--cn-blue) 38%, var(--cn-line));
+  box-shadow: var(--cn-shadow);
+  color: var(--cn-text);
+  display: grid;
+  gap: 10px;
+  animation: cnSmartSlideIn 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes cnSmartSlideIn {
+  from { opacity: 0; transform: translate(-50%, -12px) scale(0.98); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+.cn-smart-link-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.cn-smart-link-info {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+.cn-smart-link-badge {
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  background: var(--cn-blue-soft);
+  color: var(--cn-blue);
+  display: grid;
+  place-items: center;
+  flex: none;
+  position: relative;
+}
+.cn-smart-link-badge::after {
+  content: '';
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--cn-green);
+  border: 2px solid var(--cn-surface);
+}
+.cn-smart-link-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.cn-smart-link-text strong {
+  font-size: 13.5px;
+  line-height: 1.35;
+  color: var(--cn-text);
+}
+.cn-smart-link-text small {
+  font-size: 12px;
+  color: var(--cn-muted);
+}
+.cn-smart-link-code-pill {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--cn-blue-soft);
+  color: var(--cn-blue);
+  font-family: var(--cn-mono);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+.cn-smart-link-close {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: var(--cn-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex: none;
+}
+.cn-smart-link-close:hover {
+  background: var(--cn-surface-2);
+  color: var(--cn-text);
+}
+.cn-smart-link-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cn-smart-link-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid var(--cn-line);
+  background: var(--cn-surface-2);
+  color: var(--cn-text);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+.cn-smart-link-btn--primary {
+  background: var(--cn-blue);
+  border-color: transparent;
+  color: #ffffff;
+}
+.cn-smart-link-btn:hover { opacity: 0.92; }
+
+/* Unified Scan QR + 4-Digit Connect Code Modal */
+.cn-qc-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483642;
+  background: rgba(8, 10, 16, 0.62);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+}
+.cn-qc-dialog {
+  width: min(440px, 100%);
+  border-radius: 22px;
+  background: var(--cn-surface);
+  border: 1px solid var(--cn-line);
+  box-shadow: var(--cn-shadow);
+  color: var(--cn-text);
+  overflow: hidden;
+  display: grid;
+}
+.cn-qc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 18px 12px;
+  border-bottom: 1px solid var(--cn-line);
+}
+.cn-qc-head h3 {
+  margin: 0;
+  font-size: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--cn-text);
+}
+.cn-qc-close {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--cn-surface-2);
+  color: var(--cn-text);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.cn-qc-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  margin: 14px 18px 0;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--cn-surface-2);
+}
+.cn-qc-tab {
+  height: 36px;
+  border-radius: 9px;
+  border: 0;
+  background: transparent;
+  color: var(--cn-muted);
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.cn-qc-tab.is-active {
+  background: var(--cn-surface);
+  color: var(--cn-text);
+  box-shadow: var(--cn-shadow-soft);
+}
+.cn-qc-body {
+  padding: 16px 18px 20px;
+  display: grid;
+  gap: 14px;
+}
+.cn-qc-scanner-box {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: 16px;
+  overflow: hidden;
+  background: #0d0f14;
+  border: 1px solid var(--cn-line);
+  display: grid;
+  place-items: center;
+}
+.cn-qc-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.cn-qc-reticle {
+  position: absolute;
+  width: 62%;
+  aspect-ratio: 1 / 1;
+  border: 2px solid rgba(10, 132, 255, 0.85);
+  border-radius: 18px;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.34);
+  pointer-events: none;
+}
+.cn-qc-scan-status {
+  font-size: 12.5px;
+  color: var(--cn-muted);
+  text-align: center;
+  line-height: 1.45;
+}
+.cn-qc-scan-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+.cn-qc-code-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+  max-width: 280px;
+  margin: 6px auto 2px;
+}
+.cn-qc-digit {
+  width: 100%;
+  height: 60px;
+  border-radius: 14px;
+  border: 1.5px solid var(--cn-line);
+  background: var(--cn-surface-3);
+  color: var(--cn-text);
+  text-align: center;
+  font-size: 28px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.cn-qc-digit:focus {
+  border-color: var(--cn-blue);
+  box-shadow: 0 0 0 3px var(--cn-blue-soft);
+  background: var(--cn-surface);
+}
+.cn-qc-error {
+  font-size: 12.5px;
+  color: var(--cn-red);
+  text-align: center;
+  min-height: 18px;
 }

@@ -8,7 +8,7 @@ import { renderRoute, rowAction, option, dateToday, statusLabel, weekdays, error
 import { openModal, closeModal, confirmAction, toast } from './components.js';
 import { installControlKit, enhanceControls, openColorPicker } from './control-kit.js';
 import { mountTransferWorkspace } from './classroom-suite-views.js';
-import { mountV7SuiteViews, installCommandPalette, openCommandPalette } from './v7-suite-views.js';
+import { mountV7SuiteViews, installCommandPalette, openCommandPalette, installTransferQuickConnect } from './v7-suite-views.js';
 
 const displayOSRunStatusLabel = value => ({ pending:'等待终端确认', received:'终端已接收', applied:'终端已执行', failed:'执行失败', skipped:'已跳过', expired:'已超时', cancelled:'已取消' }[String(value||'').toLowerCase()] || '状态未知');
 const primaryRouteNames = new Set(['overview','knowledge','display','features']);
@@ -174,7 +174,8 @@ function renderTopbar(route, routeParams = null) {
   const shell = $('#app-shell');
   shell.dataset.route = route;
   shell.dataset.level = routes[route]?.level || 'primary';
-  $('#topbar-root').innerHTML = `<div class="topbar glass ${primary?'topbar--primary':'topbar--secondary'}"><div class="topbar__leading">${left}</div>${titleNode}<div class="topbar__trailing"><button type="button" class="v7-topbar-cmd-btn" id="v7-topbar-cmd-trigger" title="快捷命令面板 (Ctrl+K)">${icon('search')}<kbd>⌘K</kbd></button>${right}</div></div>`;
+  const scanBtn = `<button type="button" class="icon-button topbar__scan" id="v7-topbar-scan-trigger" aria-label="扫码或输码传文件" title="扫码 / 4位连接码传文件">${window.ClassNoteIcons ? window.ClassNoteIcons.svg('qr-code', 20) : icon('monitor')}</button>`;
+  $('#topbar-root').innerHTML = `<div class="topbar glass ${primary?'topbar--primary':'topbar--secondary'}"><div class="topbar__leading">${left}</div>${titleNode}<div class="topbar__trailing">${scanBtn}${right}</div></div>`;
 }
 
 function mountDisplayPreviewFrame(route) {
@@ -432,6 +433,7 @@ async function renderCurrent({ preserveScroll = false } = {}) {
     mountTransferWorkspace(route, { toast });
     mountV7SuiteViews(route, { toast, reload: () => render() });
     installCommandPalette({ navigate, routes, featureGroups });
+    installTransferQuickConnect({ toast });
     if (activeId) {
       const replacement = document.getElementById(activeId);
       if (replacement) {

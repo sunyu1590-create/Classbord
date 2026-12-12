@@ -623,3 +623,359 @@ export function renderShareBundleModalHtml({ title, shareUrl, code, count }) {
     </div>
   </div>`;
 }
+
+/* ==========================================================================
+   v10: 顶栏扫码 / 4位数字连接码直传弹窗 & 大屏开启传输智能联动提醒
+   ========================================================================== */
+let quickConnectInstalled = false;
+let lobbyWatcherTimer = null;
+let activeBannerToken = '';
+
+function parseTransferUrlFromQr(rawText) {
+  const txt = String(rawText || '').trim();
+  if (!txt) return '';
+  if (/^\d{4}$/.test(txt)) return `CODE:${txt}`;
+  try {
+    const parsed = new URL(txt, location.origin);
+    const token = parsed.searchParams.get('token');
+    if (token && /^[A-Za-z0-9_-]{12,64}$/.test(token)) {
+      return `${location.origin}/upload?token=${encodeURIComponent(token)}`;
+    }
+  } catch {}
+  if (/^[A-Za-z0-9_-]{16,64}$/.test(txt)) {
+    return `${location.origin}/upload?token=${encodeURIComponent(txt)}`;
+  }
+  return '';
+}
+
+export function openTransferConnectModal(initialTab = 'scan', { toast } = {}) {
+  document.getElementById('cn-qc-overlay')?.remove();
+  let currentTab = initialTab === 'code' ? 'code' : 'scan';
+  let stream = null;
+  let scanRaf = null;
+  let closed = false;
+
+  const overlay = document.createElement('div');
+  overlay.id = 'cn-qc-overlay';
+  overlay.className = 'cn-qc-overlay';
+  overlay.innerHTML = `
+    <div class="cn-qc-dialog" role="dialog" aria-modal="true" aria-label="连接大屏传文件">
+      <div class="cn-qc-head">
+        <h3>${ic('qr-code', 18)}<span>连接大屏传文件</span></h3>
+        <button type="button" class="cn-qc-close" data-qc-close aria-label="关闭">${ic('x', 16)}</button>
+      </div>
+      <div class="cn-qc-tabs" role="tablist">
+        <button type="button" class="cn-qc-tab${currentTab === 'scan' ? ' is-active' : ''}" data-qc-tab="scan">${ic('camera', 15)}<span>扫码连接</span></button>
+        <button type="button" class="cn-qc-tab${currentTab === 'code' ? ' is-active' : ''}" data-qc-tab="code">${ic('send', 15)}<span>4 位连接码</span></button>
+      </div>
+      <div class="cn-qc-body" id="cn-qc-body"></div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+
+  function stopCamera() {
+    if (scanRaf) { clearTimeout(scanRaf); scanRaf = null; }
+    if (stream) {
+      try { stream.getTracks().forEach((t) => t.stop()); } catch {}
+      stream = null;
+    }
+  }
+
+  function close() {
+    closed = true;
+    stopCamera();
+    overlay.remove();
+  }
+
+  function openTargetUrl(url, label = '大屏传输通道') {
+    stopCamera();
+    toast?.(`已连接${label}，正在打开文件传输页…`);
+    close();
+    window.open(url, '_blank', 'noopener') || (location.href = url);
+  }
+
+  async function submitFourDigitCode(code, errEl, btnEl) {
+    const clean = String(code || '').replace(/\D/g, '');
+    if (clean.length !== 4) {
+      if (errEl) errEl.textContent = '请输入完整的 4 位数字连接码';
+      return;
+    }
+    if (errEl) errEl.textContent = '';
+    if (btnEl) { btnEl.disabled = true; btnEl.textContent = '正在验证…'; }
+    try {
+      const res = await fetch('/api/public/transfer/resolve-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: clean })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (errEl) errEl.textContent = data?.message || '连接码无效或已过期，请核对大屏数字';
+        if (btnEl) { btnEl.disabled = false; btnEl.textContent = '立即连接'; }
+        return;
+      }
+      const payload = data?.data || data;
+      openTargetUrl(payload.upload_url, payload.terminal_name || payload.class_name || '教室大屏');
+    } catch {
+      if (errEl) errEl.textContent = '网络连接失败，请稍后重试';
+      if (btnEl) { btnEl.disabled = false; btnEl.textContent = '立即连接'; }
+    }
+  }
+
+  async function startCameraScan(videoEl, statusEl) {
+    stopCamera();
+    if (!navigator.mediaDevices?.getUserMedia) {
+      statusEl.textContent = '当前环境未开放摄像头权限（需 HTTPS），可直接拍照选图识别或切换「4 位连接码」。';
+      return;
+    }
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false
+      });
+      if (closed) { stopCamera(); return; }
+      videoEl.srcObject = stream;
+      await videoEl.play().catch(() => {});
+      if ('BarcodeDetector' in window) {
+        const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+        statusEl.textContent = '请将镜头对准教室大屏「文件传输助手」二维码…';
+        const tick = async () => {
+          if (closed || currentTab !== 'scan' || !stream) return;
+          try {
+            const codes = await detector.detect(videoEl);
+            for (const item of codes) {
+              const parsed = parseTransferUrlFromQr(item.rawValue);
+              if (parsed.startsWith('CODE:')) {
+                currentTab = 'code';
+                renderBody(parsed.slice(5));
+                return;
+              }
+              if (parsed) {
+                openTargetUrl(parsed, '扫码大屏');
+                return;
+              }
+            }
+          } catch {}
+          scanRaf = setTimeout(tick, 260);
+        };
+        tick();
+      } else {
+        statusEl.textContent = '当前浏览器不支持实时识别二维码，请点下方「拍照/选图识别」或切换「4 位连接码」。';
+      }
+    } catch {
+      statusEl.textContent = '无法打开摄像头，请检查浏览器权限，或直接切换「4 位连接码」秒连大屏。';
+    }
+  }
+
+  function renderBody(prefillCode = '') {
+    stopCamera();
+    const body = overlay.querySelector('#cn-qc-body');
+    overlay.querySelectorAll('[data-qc-tab]').forEach((t) => {
+      t.classList.toggle('is-active', t.dataset.qcTab === currentTab);
+    });
+    if (currentTab === 'scan') {
+      body.innerHTML = `
+        <div class="cn-qc-scanner-box">
+          <video class="cn-qc-video" id="cn-qc-video" playsinline muted></video>
+          <div class="cn-qc-reticle" aria-hidden="true"></div>
+        </div>
+        <div class="cn-qc-scan-status" id="cn-qc-scan-status">正在启动摄像头…</div>
+        <div class="cn-qc-scan-actions">
+          <label class="button" style="cursor:pointer">
+            ${ic('image', 15)}<span>拍照 / 相册识码</span>
+            <input type="file" accept="image/*" capture="environment" id="cn-qc-file-input" hidden>
+          </label>
+          <button type="button" class="button button--primary" data-qc-switch="code">改用 4 位连接码</button>
+        </div>
+      `;
+      const videoEl = body.querySelector('#cn-qc-video');
+      const statusEl = body.querySelector('#cn-qc-scan-status');
+      const fileInput = body.querySelector('#cn-qc-file-input');
+      void startCameraScan(videoEl, statusEl);
+      fileInput?.addEventListener('change', async () => {
+        const file = fileInput.files?.[0];
+        if (!file) return;
+        if (!('BarcodeDetector' in window)) {
+          statusEl.textContent = '当前浏览器内核不支持本地识码，请直接使用大屏上的 4 位数字连接码。';
+          return;
+        }
+        try {
+          const bmp = await createImageBitmap(file);
+          const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+          const codes = await detector.detect(bmp);
+          bmp.close?.();
+          for (const item of codes) {
+            const parsed = parseTransferUrlFromQr(item.rawValue);
+            if (parsed && !parsed.startsWith('CODE:')) {
+              openTargetUrl(parsed, '扫码大屏');
+              return;
+            }
+          }
+          statusEl.textContent = '未在图片中识别到有效的大屏传输二维码，请重试或输入 4 位连接码。';
+        } catch {
+          statusEl.textContent = '图片解析失败，请改用 4 位连接码连接。';
+        }
+      });
+    } else {
+      const digits = String(prefillCode || '').replace(/\D/g, '').slice(0, 4);
+      body.innerHTML = `
+        <p class="cn-qc-scan-status" style="margin:0">输入教室大屏「文件传输助手」弹窗上显示的 <strong>4 位数字连接码</strong>，免绑定直接传输文件。</p>
+        <div class="cn-qc-code-grid" id="cn-qc-code-grid">
+          ${[0, 1, 2, 3].map((idx) => `<input type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" class="cn-qc-digit" data-digit-idx="${idx}" value="${attr(digits[idx] || '')}" aria-label="连接码第 ${idx + 1} 位">`).join('')}
+        </div>
+        <div class="cn-qc-error" id="cn-qc-error"></div>
+        <button type="button" class="button button--primary" id="cn-qc-submit" style="width:100%;height:42px">立即连接大屏</button>
+      `;
+      const inputs = Array.from(body.querySelectorAll('.cn-qc-digit'));
+      const errEl = body.querySelector('#cn-qc-error');
+      const submitBtn = body.querySelector('#cn-qc-submit');
+      const readCode = () => inputs.map((el) => el.value.replace(/\D/g, '')).join('');
+      inputs.forEach((inp, idx) => {
+        inp.addEventListener('input', () => {
+          const val = inp.value.replace(/\D/g, '');
+          if (val.length > 1) {
+            val.slice(0, 4).split('').forEach((ch, i) => { if (inputs[i]) inputs[i].value = ch; });
+            inputs[Math.min(3, val.length - 1)]?.focus();
+          } else {
+            inp.value = val;
+            if (val && idx < 3) inputs[idx + 1].focus();
+          }
+          if (readCode().length === 4) void submitFourDigitCode(readCode(), errEl, submitBtn);
+        });
+        inp.addEventListener('keydown', (e) => {
+          if (e.key === 'Backspace' && !inp.value && idx > 0) {
+            inputs[idx - 1].value = '';
+            inputs[idx - 1].focus();
+          } else if (e.key === 'Enter') {
+            void submitFourDigitCode(readCode(), errEl, submitBtn);
+          }
+        });
+        inp.addEventListener('paste', (e) => {
+          const pasted = (e.clipboardData?.getData('text') || '').replace(/\D/g, '').slice(0, 4);
+          if (!pasted) return;
+          e.preventDefault();
+          pasted.split('').forEach((ch, i) => { if (inputs[i]) inputs[i].value = ch; });
+          if (pasted.length === 4) void submitFourDigitCode(pasted, errEl, submitBtn);
+          else inputs[Math.min(3, pasted.length)]?.focus();
+        });
+      });
+      submitBtn?.addEventListener('click', () => void submitFourDigitCode(readCode(), errEl, submitBtn));
+      setTimeout(() => inputs[Math.min(3, digits.length)]?.focus(), 30);
+    }
+  }
+
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay || e.target.closest('[data-qc-close]')) { close(); return; }
+    const tabBtn = e.target.closest('[data-qc-tab]');
+    if (tabBtn) {
+      currentTab = tabBtn.dataset.qcTab;
+      renderBody();
+      return;
+    }
+    const swBtn = e.target.closest('[data-qc-switch]');
+    if (swBtn) {
+      currentTab = swBtn.dataset.qcSwitch;
+      renderBody();
+    }
+  });
+
+  renderBody();
+}
+
+function dismissLobbyToken(token) {
+  try {
+    const raw = sessionStorage.getItem('cn_dismissed_lobbies') || '[]';
+    const arr = JSON.parse(raw);
+    if (!arr.includes(token)) arr.push(token);
+    sessionStorage.setItem('cn_dismissed_lobbies', JSON.stringify(arr.slice(-20)));
+  } catch {}
+}
+
+function isLobbyDismissed(token) {
+  try {
+    const arr = JSON.parse(sessionStorage.getItem('cn_dismissed_lobbies') || '[]');
+    return arr.includes(token);
+  } catch { return false; }
+}
+
+function renderSmartLinkBanner(lobby, { toast } = {}) {
+  let banner = document.getElementById('cn-smart-link-banner');
+  if (!lobby) {
+    banner?.remove();
+    activeBannerToken = '';
+    return;
+  }
+  if (activeBannerToken === lobby.token && banner) return;
+  activeBannerToken = lobby.token;
+  if (!banner) {
+    banner = document.createElement('aside');
+    banner.id = 'cn-smart-link-banner';
+    banner.className = 'cn-smart-link-banner';
+    banner.setAttribute('role', 'status');
+    document.body.appendChild(banner);
+  }
+  const titleName = lobby.terminal_name || lobby.class_name || '教室大屏';
+  banner.innerHTML = `
+    <div class="cn-smart-link-head">
+      <div class="cn-smart-link-info">
+        <span class="cn-smart-link-badge">${ic('send', 16)}</span>
+        <div class="cn-smart-link-text">
+          <strong>检测到「${esc(titleName)}」已开启文件传输</strong>
+          <small>连接码 <span class="cn-smart-link-code-pill">${esc(lobby.pair_code)}</span> · 可扫码、输码或一键直传</small>
+        </div>
+      </div>
+      <button type="button" class="cn-smart-link-close" data-smart-dismiss aria-label="忽略提醒">${ic('x', 15)}</button>
+    </div>
+    <div class="cn-smart-link-actions">
+      <button type="button" class="cn-smart-link-btn cn-smart-link-btn--primary" data-smart-scan>${ic('qr-code', 14)}<span>打开扫码配对</span></button>
+      <button type="button" class="cn-smart-link-btn" data-smart-code>${ic('send', 14)}<span>输 4 位码</span></button>
+      <a class="cn-smart-link-btn" href="${attr(lobby.upload_url)}" target="_blank" rel="noopener" data-smart-direct>一键直传</a>
+    </div>
+  `;
+  banner.querySelector('[data-smart-dismiss]')?.addEventListener('click', () => {
+    dismissLobbyToken(lobby.token);
+    renderSmartLinkBanner(null);
+  });
+  banner.querySelector('[data-smart-scan]')?.addEventListener('click', () => {
+    dismissLobbyToken(lobby.token);
+    renderSmartLinkBanner(null);
+    openTransferConnectModal('scan', { toast });
+  });
+  banner.querySelector('[data-smart-code]')?.addEventListener('click', () => {
+    dismissLobbyToken(lobby.token);
+    renderSmartLinkBanner(null);
+    openTransferConnectModal('code', { toast });
+  });
+  banner.querySelector('[data-smart-direct]')?.addEventListener('click', () => {
+    dismissLobbyToken(lobby.token);
+    renderSmartLinkBanner(null);
+  });
+}
+
+export function installTransferQuickConnect({ toast } = {}) {
+  if (quickConnectInstalled) return;
+  quickConnectInstalled = true;
+  document.addEventListener('click', (e) => {
+    if (e.target.closest('#v7-topbar-scan-trigger')) {
+      e.preventDefault();
+      openTransferConnectModal('scan', { toast });
+    }
+  });
+
+  async function pollLobby() {
+    if (document.hidden) return;
+    try {
+      const data = await api('/api/admin/transfer/lobby');
+      const lobbies = Array.isArray(data?.active_lobbies) ? data.active_lobbies : [];
+      const firstActive = lobbies.find((item) => item?.token && !isLobbyDismissed(item.token)) || null;
+      renderSmartLinkBanner(firstActive, { toast });
+    } catch {}
+  }
+
+  void pollLobby();
+  if (lobbyWatcherTimer) clearInterval(lobbyWatcherTimer);
+  lobbyWatcherTimer = setInterval(pollLobby, 4000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) void pollLobby();
+  });
+}
