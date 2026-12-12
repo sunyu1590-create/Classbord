@@ -846,7 +846,7 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
       method: 'PUT', body: { settings: { display_transition_effect: 'flash' } }, cookie, csrf
     })).response.status, 400);
     assert.equal((await call('/api/admin/display/settings', {
-      method: 'PUT', body: { settings: { display_transition_duration: .8 } }, cookie, csrf
+      method: 'PUT', body: { settings: { display_transition_duration: .1 } }, cookie, csrf
     })).response.status, 400);
     assert.equal((await call('/api/admin/display/settings', {
       method: 'PUT', body: { settings: { display_motion_profile: 'unbounded' } }, cookie, csrf
@@ -1167,12 +1167,19 @@ test('ClassNote Worker API preserves publishing and data-management rules', asyn
     assert.equal(result.result.data.terminal.name, '课堂大屏');
     assert.equal(result.result.data.terminal.resolution, '1920x1080');
     assert.equal(result.result.data.terminal.latency_ms, 38);
-    assert.deepEqual(result.result.data.terminal.interaction_state, {
+    const interactionState = result.result.data.terminal.interaction_state;
+    // v7 起终端交互状态带 Display OS 的运行时字段，last_activity_at 是每次上报刷新的时间戳。
+    assert.equal(typeof interactionState.last_activity_at, 'string');
+    const { last_activity_at: _lastActivityAt, ...stableInteractionState } = interactionState;
+    assert.deepEqual(stableInteractionState, {
       active_tool: 'annotation', whiteboard_active: false, whiteboard_local_active: false, whiteboard_state: 'IDLE',
       whiteboard_remote_session_id: '', whiteboard_remote_expires_at: '', annotation_active: true, whiteboard_page: 3,
       whiteboard_pages: 5, whiteboard_sync: '已同步', timer_status: 'running', timer_type: 'countdown',
       timer_remaining_seconds: 241, image_zoom_active: true, image_zoom_scale: 1.75,
-      fullscreen: true, toolbar_visible: false, local_controls_enabled: true
+      fullscreen: true, toolbar_visible: false, local_controls_enabled: true,
+      active_app: 'home', display_os_window_state: null,
+      display_os_media_state: { count: 0, index: 0, kind: '', playing: false, current_time: 0, duration: 0 },
+      do_not_disturb: false, focus_mode: false, manual_scene_at: '', screen_capture_active: false, teaching_locked: false
     });
     assert.equal(result.result.data.sync_status, 'applied');
     assert.equal((await call('/api/admin/students', { anonymous: true })).response.status, 401);

@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>文件传输与遥控 · ClassNote</title>
+  <link rel="stylesheet" href="/assets/shared/media-viewer.css">
+  <link rel="stylesheet" href="/assets/shared/upload-transfer.css">
+</head>
+<body>
+  <div class="wx-app">
+    <header class="wx-header">
+      <div class="wx-header-top">
+        <div class="wx-header-left">
+          <div class="wx-avatar-main" id="wx-brand-icon" aria-hidden="true"></div>
+          <div class="wx-title-wrap">
+            <h1 class="wx-title" id="wx-class-title">课堂文件传输助手</h1>
+            <div class="wx-subtitle">
+              <span class="wx-dot" id="wx-dot"></span>
+              <span id="wx-status-text">正在连接临时媒体库…</span>
+            </div>
+          </div>
+        </div>
+        <span class="wx-pill" id="wx-mode-pill">免审核直传</span>
+      </div>
+
+      <div class="wx-seg-tabs" role="tablist" aria-label="功能切换">
+        <button type="button" class="wx-seg-btn is-active" role="tab" aria-selected="true" data-tab="transfer" id="wx-tab-transfer">
+          <span class="wx-seg-ic" data-icon="send"></span>
+          <span>文件传输</span>
+        </button>
+        <button type="button" class="wx-seg-btn" role="tab" aria-selected="false" data-tab="remote" id="wx-tab-remote">
+          <span class="wx-seg-ic" data-icon="smartphone"></span>
+          <span>大屏遥控</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="wx-present-bar" id="wx-present-bar">
+      <div class="wx-present-info">
+        <span class="wx-present-ic" data-icon="cast"></span>
+        <span id="wx-present-label">正在教室大屏展示中</span>
+      </div>
+      <button type="button" class="wx-present-close" id="wx-close-present">结束投屏</button>
+    </div>
+
+    <main class="wx-stream" id="wx-stream" aria-live="polite">
+      <div class="wx-empty">
+        <div class="wx-empty-ic" data-icon="upload"></div>
+        <strong>课堂文件传输助手</strong>
+        <span>发送文字、图片、Word、Excel、PPT、PDF 或视频，管理端与教室大屏实时同步，点击即可预览或投屏。</span>
+      </div>
+    </main>
+
+    <section class="wx-remote-panel" id="wx-remote-panel" hidden aria-label="教室大屏遥控器">
+      <div class="wx-remote-card">
+        <div class="wx-remote-head">
+          <span class="wx-remote-head-ic" data-icon="monitor"></span>
+          <div>
+            <strong>课件与翻页遥控</strong>
+            <span>远程控制大屏当前打开的文档、PPT 或图片</span>
+          </div>
+        </div>
+        <div class="wx-remote-grid">
+          <button type="button" class="wx-remote-btn" data-remote="prev_page">
+            <span class="wx-remote-ic" data-icon="chevron-left"></span>
+            <span>上一页</span>
+          </button>
+          <button type="button" class="wx-remote-btn is-primary" data-remote="next_page">
+            <span class="wx-remote-ic" data-icon="chevron-right"></span>
+            <span>下一页</span>
+          </button>
+          <button type="button" class="wx-remote-btn" data-remote="scroll_up">
+            <span class="wx-remote-ic" data-icon="chevron-up"></span>
+            <span>向上滚动</span>
+          </button>
+          <button type="button" class="wx-remote-btn" data-remote="scroll_down">
+            <span class="wx-remote-ic" data-icon="chevron-down"></span>
+            <span>向下滚动</span>
+          </button>
+          <button type="button" class="wx-remote-btn" data-remote="split_whiteboard">
+            <span class="wx-remote-ic" data-icon="columns"></span>
+            <span>分屏白板</span>
+          </button>
+          <button type="button" class="wx-remote-btn is-danger" data-remote="close_present">
+            <span class="wx-remote-ic" data-icon="x"></span>
+            <span>关闭投屏</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="wx-remote-card">
+        <div class="wx-remote-head">
+          <span class="wx-remote-head-ic" data-icon="sliders"></span>
+          <div>
+            <strong>课堂快捷面板</strong>
+            <span>一键唤起教室大屏常用教学工具</span>
+          </div>
+        </div>
+        <div class="wx-remote-grid">
+          <button type="button" class="wx-remote-btn" data-remote="mini_timer">
+            <span class="wx-remote-ic" data-icon="timer"></span>
+            <span>悬浮计时器</span>
+          </button>
+          <button type="button" class="wx-remote-btn" data-remote="open_board">
+            <span class="wx-remote-ic" data-icon="clipboard"></span>
+            <span>今日看板</span>
+          </button>
+          <button type="button" class="wx-remote-btn" data-remote="open_homework">
+            <span class="wx-remote-ic" data-icon="book-open"></span>
+            <span>作业黑板</span>
+          </button>
+          <button type="button" class="wx-remote-btn" data-remote="open_photo_wall">
+            <span class="wx-remote-ic" data-icon="image"></span>
+            <span>班级照片墙</span>
+          </button>
+          <button type="button" class="wx-remote-btn" data-remote="toggle_touch_lock">
+            <span class="wx-remote-ic" data-icon="lock"></span>
+            <span>切换防误触</span>
+          </button>
+          <button type="button" class="wx-remote-btn" data-remote="open_transfer">
+            <span class="wx-remote-ic" data-icon="folder"></span>
+            <span>媒体抽屉</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <footer class="wx-composer-wrap" id="wx-composer-wrap">
+      <div class="wx-composer">
+        <button type="button" class="wx-plus-btn" id="wx-plus-btn" aria-label="展开附件菜单" aria-expanded="false"></button>
+        <textarea id="wx-input" class="wx-input" rows="1" placeholder="输入文字、链接或题干…"></textarea>
+        <button type="button" class="wx-send-btn" id="wx-send-btn" aria-label="发送"></button>
+      </div>
+      <div class="wx-drawer" id="wx-drawer">
+        <button type="button" class="wx-tile" data-pick="image">
+          <span class="wx-tile-box is-blue" data-icon="image"></span>
+          <span>相册 / 拍照</span>
+        </button>
+        <button type="button" class="wx-tile" data-pick="doc">
+          <span class="wx-tile-box is-indigo" data-icon="file-text"></span>
+          <span>Word / PDF</span>
+        </button>
+        <button type="button" class="wx-tile" data-pick="office">
+          <span class="wx-tile-box is-green" data-icon="table"></span>
+          <span>表格 / PPT</span>
+        </button>
+        <button type="button" class="wx-tile" data-pick="video">
+          <span class="wx-tile-box is-orange" data-icon="video"></span>
+          <span>视频</span>
+        </button>
+        <button type="button" class="wx-tile" data-pick="all">
+          <span class="wx-tile-box is-neutral" data-icon="folder"></span>
+          <span>全部文件</span>
+        </button>
+      </div>
+      <input id="pick-image" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+      <input id="pick-doc" type="file" accept=".docx,.doc,.pdf,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,text/plain" multiple hidden>
+      <input id="pick-office" type="file" accept=".xlsx,.csv,.pptx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation,text/csv" multiple hidden>
+      <input id="pick-video" type="file" accept="video/mp4,video/webm,video/quicktime" hidden>
+      <input id="pick-all" type="file" accept="image/*,video/*,.pdf,.docx,.doc,.xlsx,.csv,.pptx,.txt,.md" multiple hidden>
+    </footer>
+  </div>
+
+  <div class="wx-toast" id="wx-toast" role="status"></div>
+
+  <script src="/assets/shared/lucide-icons.js"></script>
+  <script src="/assets/shared/media-viewer.js"></script>
+  <script src="/assets/shared/upload-transfer.js"></script>
+</body>
+</html>

@@ -1,9 +1,16 @@
+import { ScreenFrameStore } from '../shared/screen-frame-protocol.js';
+import { DISPLAY_OS_APP_IDS, validateDesktopAndDockConfig } from '../shared/display-feature-registry.js';
+import { runAdminSystemSwitch, isSystemSwitchInProgress } from './system-switch-motion.js';
 import { api, ApiError, getSession, login, logout, setTargetTerminalId } from './api.js';
 import { state, updateState, readStored, writeStored } from './state.js';
 import { routes, primaryTabs, navigate, parseLocation, back, featureGroups } from './routes.js';
 import { renderRoute, rowAction, option, dateToday, statusLabel, weekdays, errorPage, loadingState, emptyState, pageHeading, section, chip, list, stat, field, icon, $, esc, attr, button, iconButton, formatDate, shortText } from './views.js';
 import { openModal, closeModal, confirmAction, toast } from './components.js';
+import { installControlKit, enhanceControls, openColorPicker } from './control-kit.js';
+import { mountTransferWorkspace } from './classroom-suite-views.js';
+import { mountV7SuiteViews, installCommandPalette, openCommandPalette } from './v7-suite-views.js';
 
+const displayOSRunStatusLabel = value => ({ pending:'等待终端确认', received:'终端已接收', applied:'终端已执行', failed:'执行失败', skipped:'已跳过', expired:'已超时', cancelled:'已取消' }[String(value||'').toLowerCase()] || '状态未知');
 const primaryRouteNames = new Set(['overview','knowledge','display','features']);
 let renderEpoch = 0;
 let navigationListenerInstalled = false;
@@ -13,8 +20,14 @@ let whiteboardRevision = 0;
 let whiteboardDocument = null;
 let whiteboardDrawing = null;
 let whiteboardRenewTimer = 0;
+let whiteboardResizeObserver = null;
+let whiteboardPendingInsertion = null;
+const whiteboardImageCache = new Map();
 let appStarted = false;
 let displayPreviewResizeObserver = null;
+let displayPreviewPollTimer = 0;
+let displayPreviewObjectUrl = '';
+let displayPreviewFetchBusy = false;
 let clockPreviewTimer = 0;
 let clockMotionDemoTimer = 0;
 let clockMotionDemoTimeout = 0;
@@ -23,11 +36,44 @@ let clockPreviewRefresh = null;
 let clockPreviewFontId = '';
 const clockPreviewFontAttempts = new Set();
 let layoutPointerGesture = null;
+let motionPreviewRunning = false;
 
 function readTheme() { return localStorage.getItem('classnote.admin-v2.theme') || 'system'; }
 function readReducedMotion() { return localStorage.getItem('classnote.admin-v2.reduce-motion') === 'true'; }
 function applyMotionPreference(enabled = readReducedMotion()) {
   document.documentElement.dataset.reduceMotion = enabled ? 'true' : 'false';
+}
+function updateDisplayOSDesktopPreview(form) {
+  const preview=form?.querySelector('[data-display-os-desktop-preview]');
+  if(!preview)return;
+  const data=new FormData(form),number=(name,fallback,min,max)=>Math.max(min,Math.min(max,Number(data.get(name))||fallback));
+  preview.style.setProperty('--preview-columns',String(number('desktop_grid_columns',6,3,10)));
+  preview.style.setProperty('--preview-icon-size',`${number('desktop_icon_size',64,40,96)}px`);
+  preview.style.setProperty('--preview-gap',`${number('desktop_tile_gap',16,4,32)}px`);
+  preview.style.setProperty('--preview-dock-size',`${number('dock_item_size',52,40,76)}px`);
+  preview.style.setProperty('--preview-dock-icon',`${number('dock_icon_size',24,18,40)}px`);
+  preview.style.setProperty('--preview-dock-gap',`${number('dock_gap',6,0,18)}px`);
+  preview.style.setProperty('--preview-dock-strength',`${number('dock_background_strength',90,78,98)}%`);
+  const wallpaper=String(data.get('desktop_wallpaper_id')||'');
+  preview.style.setProperty('--preview-wallpaper',/^[A-Za-z0-9_-]{20,80}$/.test(wallpaper)?`url("/api/media/image/${wallpaper}")`:'none');
+  preview.dataset.theme=data.get('theme')==='dark'?'dark':'light';
+  preview.dataset.dockPosition=data.get('dock_position')==='left'?'left':'bottom';
+  preview.dataset.dockAlignment=['start','center','end'].includes(data.get('dock_alignment'))?data.get('dock_alignment'):'center';
+  preview.dataset.labelsVisible=String(data.has('desktop_labels_visible'));
+  preview.dataset.dockVisible=String(data.has('show_dock'));
+  const groups=form.querySelectorAll('.display-os-order-group');
+  const updateItems=(group,name,items,checkboxSelector)=>{
+    if(!group)return;
+    const selected=[...group.querySelectorAll(`input[name="${name}"]:checked`)].map(input=>input.value);
+    const order=new Map(selected.map((id,index)=>[id,index]));
+    items.forEach(item=>{
+      const id=item.dataset[checkboxSelector];
+      item.hidden=!order.has(id);
+      item.style.order=String(order.get(id)??999);
+    });
+  };
+  updateItems(groups[0],'desktop_app_ids',preview.querySelectorAll('[data-preview-app-id]'),'previewAppId');
+  updateItems(groups[1],'dock_app_ids',preview.querySelectorAll('[data-preview-dock-id]'),'previewDockId');
 }
 function applyTheme(mode = readTheme()) {
   const isDark = mode === 'dark' || (mode === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
@@ -50,7 +96,7 @@ function navStyle() {
 function selectedPrimaryTab(route) {
   if (route === 'overview') return 'overview';
   if (['knowledge','editor','drafts','scheduled','trash','search'].includes(route)) return 'knowledge';
-  if (['display','whiteboard','layouts','layout-editor','clock','queue','timers','plans','scenarios'].includes(route)) return 'display';
+  if (['display','whiteboard','layouts','layout-editor','clock','queue','timers','plans','scenarios','motion'].includes(route)) return 'display';
   return 'features';
 }
 
@@ -68,8 +114,52 @@ function renderNavigation(route) {
   nav.hidden = level === 'immersive';
 }
 
-function renderTopbar(route) {
-  const title = routes[route]?.title || 'ClassNote';
+const DYNAMIC_SETTINGS_TITLES = {
+  appearance: '外观与排版',
+  playback: '播放与翻页',
+  controls: '交互与工具栏',
+  desktop: '桌面与壁纸编排',
+  dock: 'Dock 悬浮栏',
+  modules: '展示模块设置',
+  motion: '转场动效',
+  eyecare: '护眼与节能',
+  sync: '终端与连接回传',
+  advanced: '高级与历史预设',
+  policy: '回传与系统策略',
+  information: '综合总览设置',
+  overview: '综合总览设置',
+  knowledge: '知识展示设置',
+  courses: '课程表设置',
+  media: '媒体展示设置',
+  clock: '桌面时钟设置',
+  timer: '课堂计时设置',
+  announcements: '班级公告设置',
+  whiteboard: '电子白板设置',
+  scenes: '教学场景设置',
+  diagnostics: '运行诊断设置',
+  settings: '本地系统设置'
+};
+const DYNAMIC_APP_PANEL_TITLES = {
+  home: '大屏桌面',
+  overview: '综合信息总览',
+  knowledge: '知识展示控制',
+  courses: '课程表控制',
+  media: '媒体中心控制',
+  clock: '桌面时钟控制',
+  timer: '课堂计时控制',
+  announcements: '班级公告控制',
+  whiteboard: '电子白板控制'
+};
+function renderTopbar(route, routeParams = null) {
+  const activeParams = routeParams || parseLocation().params || {};
+  let title = routes[route]?.title || 'ClassNote';
+  if (route === 'display-settings-group' && activeParams.group) {
+    title = DYNAMIC_SETTINGS_TITLES[activeParams.group] || title;
+  } else if (route === 'display-module-settings' && activeParams.module) {
+    title = DYNAMIC_SETTINGS_TITLES[activeParams.module] || title;
+  } else if (route === 'display-app-panel' && activeParams.app) {
+    title = DYNAMIC_APP_PANEL_TITLES[activeParams.app] || title;
+  }
   const primary = primaryRouteNames.has(route) && routes[route]?.level === 'primary';
   const left = primary
     ? `<span class="topbar__brand" aria-label="ClassNote">classnote</span>`
@@ -84,7 +174,7 @@ function renderTopbar(route) {
   const shell = $('#app-shell');
   shell.dataset.route = route;
   shell.dataset.level = routes[route]?.level || 'primary';
-  $('#topbar-root').innerHTML = `<div class="topbar glass ${primary?'topbar--primary':'topbar--secondary'}"><div class="topbar__leading">${left}</div>${titleNode}<div class="topbar__trailing">${right}</div></div>`;
+  $('#topbar-root').innerHTML = `<div class="topbar glass ${primary?'topbar--primary':'topbar--secondary'}"><div class="topbar__leading">${left}</div>${titleNode}<div class="topbar__trailing"><button type="button" class="v7-topbar-cmd-btn" id="v7-topbar-cmd-trigger" title="快捷命令面板 (Ctrl+K)">${icon('search')}<kbd>⌘K</kbd></button>${right}</div></div>`;
 }
 
 function mountDisplayPreviewFrame(route) {
@@ -115,6 +205,114 @@ function mountDisplayPreviewFrame(route) {
   requestAnimationFrame(fit);
 }
 
+const screenFrameStore = new ScreenFrameStore();
+let frameAbortController = null;
+let frameZoomScale = 1;
+
+async function fetchDisplayScreenFrame() {
+  const image = $('[data-live-frame-image]');
+  const statusEl = $('[data-display-frame-status]');
+  const sourceMeta = $('[data-frame-source-meta]');
+  const freshnessMeta = $('[data-frame-freshness-meta]');
+  if (!image || document.hidden || !state.targetId) return;
+
+  const requestTargetId = state.targetId;
+  const mode = state.data.get('display-preview-mode') || 'config';
+  if (mode === 'config') return;
+
+  if (frameAbortController) frameAbortController.abort();
+  frameAbortController = new AbortController();
+  displayPreviewFetchBusy = true;
+
+  try {
+    const query = mode === 'last' ? '?source=last' : '?source=live';
+    const response = await fetch(`/api/admin/display-os/screen-frame${query}`, {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { Accept: 'image/jpeg', 'X-ClassNote-Target-Terminal': requestTargetId },
+      signal: frameAbortController.signal
+    });
+    if (state.targetId !== requestTargetId) return; // Terminal switched while in-flight
+
+    if (!response.ok) {
+      const envelope = await response.json().catch(() => null);
+      if (statusEl) {
+        statusEl.hidden = false;
+        statusEl.textContent = envelope?.message || `终端画面暂不可用（HTTP ${response.status}）`;
+      }
+      image.hidden = true;
+      image.parentElement?.setAttribute('data-empty', 'true');
+      return;
+    }
+
+    const blob = await response.blob();
+    if (state.targetId !== requestTargetId) return;
+    const nextUrl = URL.createObjectURL(blob);
+    const terminalId = response.headers.get('X-Frame-Terminal-Id') || requestTargetId;
+    const sessionId = response.headers.get('X-Frame-Session-Id') || '';
+    const frameId = Number(response.headers.get('X-Frame-Id') || 0);
+    const capturedAt = response.headers.get('X-Frame-Captured-At') || '';
+    const width = Number(response.headers.get('X-Frame-Width') || 0);
+    const height = Number(response.headers.get('X-Frame-Height') || 0);
+    const osType = response.headers.get('X-Frame-Os-Type') || '';
+    const routeId = response.headers.get('X-Frame-Route-Id') || '';
+    const configVersion = Number(response.headers.get('X-Frame-Config-Version') || 0);
+    const commandId = response.headers.get('X-Frame-Command-Id') || '';
+    const online = response.headers.get('X-Frame-Online') === 'true';
+
+    const accepted = screenFrameStore.acceptFrame({
+      selectedTerminalId: state.targetId,
+      terminalId, sessionId, frameId, capturedAt, width, height,
+      osType, routeId, configVersion, commandId, objectUrl: nextUrl
+    });
+
+    if (!accepted.accepted) {
+      URL.revokeObjectURL(nextUrl);
+      return;
+    }
+
+    // Atomic decode before swap to avoid white flash
+    const preloader = new Image();
+    preloader.src = nextUrl;
+    try { await preloader.decode(); } catch {}
+    if (state.targetId !== requestTargetId) { URL.revokeObjectURL(nextUrl); return; }
+
+    image.src = nextUrl;
+    image.hidden = false;
+    image.style.transform = `scale(${frameZoomScale})`;
+    if (statusEl) statusEl.hidden = true;
+    image.parentElement?.setAttribute('data-empty', 'false');
+    if (accepted.previousUrl && accepted.previousUrl !== nextUrl) {
+      URL.revokeObjectURL(accepted.previousUrl);
+    }
+
+    const fresh = screenFrameStore.evaluateFreshness(requestTargetId, { online });
+    if (sourceMeta) {
+      sourceMeta.textContent = `来源：${fresh.status === 'live' ? '实际终端实时画面' : '最近成功回传画面'} · ${width || '?'}×${height || '?'} · ${osType || 'Display OS'}${routeId ? ` · ${routeId}` : ''}`;
+    }
+    if (freshnessMeta) freshnessMeta.textContent = fresh.label;
+  } catch (error) {
+    if (error?.name === 'AbortError') return;
+    if (statusEl) {
+      statusEl.hidden = false;
+      statusEl.textContent = `读取终端画面失败：${error.message}`;
+    }
+  } finally {
+    displayPreviewFetchBusy = false;
+  }
+}
+
+function mountDisplayScreenPreview(route) {
+  window.clearInterval(displayPreviewPollTimer);
+  displayPreviewPollTimer = 0;
+  frameZoomScale = 1;
+  if (frameAbortController) { frameAbortController.abort(); frameAbortController = null; }
+  if (route !== 'display') return;
+  const mode = state.data.get('display-preview-mode') || 'config';
+  if (mode !== 'last') return;
+  void fetchDisplayScreenFrame();
+}
+
 function hexLuminance(value) {
   const match=/^#([0-9a-f]{6})$/i.exec(String(value||''));if(!match)return 0;
   const channels=[0,2,4].map(offset=>parseInt(match[1].slice(offset,offset+2),16)/255).map(channel=>channel<=.04045?channel/12.92:((channel+.055)/1.055)**2.4);
@@ -131,6 +329,7 @@ function mountClockPreview(route) {
       clockForm.dataset.clockActiveTab=tab;
       clockForm.querySelectorAll('[data-clock-tab-panel]').forEach(panel=>{panel.hidden=panel.dataset.clockTabPanel!==tab;});
       tabs.forEach(button=>button.setAttribute('aria-selected',String(button.dataset.clockTab===tab)));
+      enhanceControls(clockForm);
     };
     applyTab(clockForm.dataset.clockActiveTab||'style');
   }
@@ -224,9 +423,14 @@ async function renderCurrent({ preserveScroll = false } = {}) {
     const html = await renderRoute(route, params);
     if (epoch !== renderEpoch) return;
     root.innerHTML = html;
+    enhanceControls(root);
     renderTopbar(route);
     mountDisplayPreviewFrame(route);
+    mountDisplayScreenPreview(route);
     mountClockPreview(route);
+    mountTransferWorkspace(route, { toast });
+    mountV7SuiteViews(route, { toast, reload: () => render() });
+    installCommandPalette({ navigate, routes, featureGroups });
     if (activeId) {
       const replacement = document.getElementById(activeId);
       if (replacement) {
@@ -239,7 +443,7 @@ async function renderCurrent({ preserveScroll = false } = {}) {
       $('#content-scroll').scrollTop = Number.isFinite(saved) ? saved : 0;
     }
     if (route === 'whiteboard') { await enterWhiteboard(); }
-    else if (whiteboardSessionId) void endWhiteboardSession();
+    else { releaseWhiteboardCanvas(); if (whiteboardSessionId) void endWhiteboardSession(); }
     if (route === 'settings') {
       const theme = $('#theme-select'); if (theme) theme.value = readTheme();
       const reducedMotion = $('#reduce-motion-select'); if (reducedMotion) reducedMotion.checked = readReducedMotion();
@@ -282,6 +486,23 @@ async function activateSession(session) {
     window.addEventListener('cn-state-change', () => { if (state.session) { renderNavigation(state.route); renderTopbar(state.route); } });
   }
   await renderCurrent();
+  void checkNewReleaseNotice();
+}
+
+async function checkNewReleaseNotice() {
+  const currentVersion=document.querySelector('meta[name="classnote-version"]')?.content||'';
+  if(!currentVersion)return;
+  try{
+    const response=await fetch('/assets/releases.json',{cache:'no-cache'});if(!response.ok)return;
+    const releases=await response.json(),current=releases.find(item=>item.version===currentVersion);if(!current?.releaseId)return;
+    const key='classnote.release.seen',previous=localStorage.getItem(key)||'';
+    if(!previous||previous===current.releaseId||previous===currentVersion)return;
+    const oldRelease=releases.find(item=>item.version===previous||item.releaseId===previous);
+    if(oldRelease?.releaseId===current.releaseId)return;
+    localStorage.setItem(key,current.releaseId);
+    const root=$('#release-notice-root');if(!root)return;
+    root.innerHTML=`<aside class="release-notice glass" role="status"><span>${icon('sparkles')}</span><div><strong>ClassNote ${esc(currentVersion)} 已更新</strong><small>${esc(current.summary||'查看本次版本记录。')}</small></div><button type="button" class="button button--quiet" data-action="release-notice-view">查看记录</button><button type="button" class="icon-button" data-action="release-notice-dismiss" aria-label="关闭更新提示">${icon('close')}</button></aside>`;
+  }catch{/* A release-notice network error must not interrupt login or page rendering. */}
 }
 
 function formBody(fields) { return `<div class="form-grid">${fields.join('')}</div>`; }
@@ -341,11 +562,40 @@ function editClass(id) {
 }
 
 function newCourse(day = 1, course = null) {
-  const id=course?.id||'';
-  openForm(course?'编辑课程':'添加课程',[
-    field('星期','weekday',course?.weekday||day,{type:'select',choices:weekdays.map((d,i)=>({value:i+1,label:`星期${d}`}))}),
-    field('课程名称','title',course?.title||'',{required:true}),field('开始时间','start_time',course?.start_time||'08:00',{type:'time',required:true}),field('结束时间','end_time',course?.end_time||'08:45',{type:'time',required:true}),field('备注','notes',course?.notes||'',{type:'textarea',rows:2,full:true}),field('id','id',id,{type:'hidden'})
-  ],async d=>{if(d.end_time<=d.start_time)throw new Error('结束时间必须晚于开始时间。');const body={weekday:Number(d.weekday),title:d.title,start_time:d.start_time,end_time:d.end_time,notes:d.notes||''};await api(id?`/api/admin/courses/${id}`:'/api/admin/courses',{method:id?'PUT':'POST',body});toast('课程已保存。');await renderCurrent({preserveScroll:true});});
+  const id = course?.id || '';
+  const weekdayField = id
+    ? field('星期', 'weekday', course?.weekday || day, { type: 'select', choices: weekdays.map((d, i) => ({ value: i + 1, label: `星期${d}` })) })
+    : field('适用星期（可多选）', 'weekdays', [String(day)], { type: 'select', multiple: true, choices: weekdays.map((d, i) => ({ value: i + 1, label: `星期${d}` })) });
+  openForm(course ? '编辑课程' : '添加课程', [
+    weekdayField,
+    field('课程名称', 'title', course?.title || '', { required: true }),
+    field('开始时间', 'start_time', course?.start_time || '08:00', { type: 'time', required: true }),
+    field('结束时间', 'end_time', course?.end_time || '08:45', { type: 'time', required: true }),
+    field('备注', 'notes', course?.notes || '', { type: 'textarea', rows: 2, full: true }),
+    field('id', 'id', id, { type: 'hidden' })
+  ], async (d, formEl) => {
+    if (d.end_time <= d.start_time) throw new Error('结束时间必须晚于开始时间。');
+    if (id) {
+      const body = { weekday: Number(d.weekday), title: d.title, start_time: d.start_time, end_time: d.end_time, notes: d.notes || '' };
+      await api(`/api/admin/courses/${id}`, { method: 'PUT', body });
+      toast('课程已更新。');
+    } else {
+      const rawDays = Array.isArray(d.weekdays)
+        ? d.weekdays
+        : (typeof formEl?.getAll === 'function' ? formEl.getAll('weekdays') : [d.weekdays ?? day]);
+      const selectedDays = rawDays.map(v => Number(v)).filter(n => n >= 1 && n <= 7);
+      const uniqueDays = [...new Set(selectedDays)];
+      if (!uniqueDays.length) throw new Error('请至少选择一个上课星期。');
+      for (const wd of uniqueDays) {
+        await api('/api/admin/courses', {
+          method: 'POST',
+          body: { weekday: wd, title: d.title, start_time: d.start_time, end_time: d.end_time, notes: d.notes || '' }
+        });
+      }
+      toast(`已成功添加 ${uniqueDays.length} 天课程。`);
+    }
+    await renderCurrent({ preserveScroll: true });
+  });
 }
 
 function newTask(task=null) {
@@ -450,9 +700,54 @@ async function manageKnowledgeTaxonomy() {
 }
 
 function currentBoardPage() { return whiteboardDocument?.pages?.find(p=>p.id===whiteboardDocument.active_page_id)||whiteboardDocument?.pages?.[0]||null; }
+function loadWhiteboardImage(mediaId){
+  if(!mediaId)return null;
+  if(whiteboardImageCache.has(mediaId))return whiteboardImageCache.get(mediaId);
+  const image=new Image();whiteboardImageCache.set(mediaId,image);
+  image.onload=()=>paintBoard();image.onerror=()=>{whiteboardImageCache.delete(mediaId);toast('白板图片暂时无法读取，请确认资源仍在当前班级媒体库。','error',4500);};
+  image.src=`/api/media/image/${encodeURIComponent(mediaId)}`;return image;
+}
+function drawBoardGeometry(ctx,stroke,width,height){
+  const points=stroke.points||[];if(points.length<2)return false;
+  const a={x:points[0].x*width,y:points[0].y*height},b={x:points[1].x*width,y:points[1].y*height};
+  const left=Math.min(a.x,b.x),right=Math.max(a.x,b.x),top=Math.min(a.y,b.y),bottom=Math.max(a.y,b.y),w=Math.max(1,right-left),h=Math.max(1,bottom-top),cx=(left+right)/2,cy=(top+bottom)/2;
+  const line=(x1,y1,x2,y2)=>{ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);};
+  ctx.beginPath();
+  if(stroke.tool==='line')line(a.x,a.y,b.x,b.y);
+  else if(stroke.tool==='arrow'){
+    line(a.x,a.y,b.x,b.y);const angle=Math.atan2(b.y-a.y,b.x-a.x),head=Math.max(10,Math.min(24,Number(stroke.width||4)*4));
+    line(b.x,b.y,b.x-head*Math.cos(angle-.48),b.y-head*Math.sin(angle-.48));line(b.x,b.y,b.x-head*Math.cos(angle+.48),b.y-head*Math.sin(angle+.48));
+  }else if(stroke.tool==='rect')ctx.rect(left,top,w,h);
+  else if(stroke.tool==='ellipse')ctx.ellipse(cx,cy,w/2,h/2,0,0,Math.PI*2);
+  else if(stroke.tool==='triangle'){line(cx,top,right,bottom);line(right,bottom,left,bottom);line(left,bottom,cx,top);}
+  else if(stroke.tool==='compass')ctx.ellipse(cx,cy,Math.min(w,h)/2,Math.min(w,h)/2,0,0,Math.PI*2);
+  else if(stroke.tool==='protractor'){
+    const radius=Math.min(w,h)/2;ctx.ellipse(cx,cy,radius,radius,Math.PI,Math.PI*2);line(cx-radius,cy,cx+radius,cy);
+    for(let degree=0;degree<=180;degree+=10){const angle=Math.PI+degree*Math.PI/180,inner=radius*(degree%30===0?.82:.9);line(cx+Math.cos(angle)*inner,cy+Math.sin(angle)*inner,cx+Math.cos(angle)*radius,cy+Math.sin(angle)*radius);}
+  }else if(stroke.tool==='ruler'){
+    const dx=b.x-a.x,dy=b.y-a.y,length=Math.hypot(dx,dy)||1,nx=-dy/length,ny=dx/length;line(a.x,a.y,b.x,b.y);
+    for(let index=0;index<=20;index++){const t=index/20,x=a.x+dx*t,y=a.y+dy*t,mark=index%5===0?12:6;line(x,y,x+nx*mark,y+ny*mark);}
+  }else if(stroke.tool==='axes'){
+    line(left,cy,right,cy);line(cx,bottom,cx,top);
+    line(right,cy,right-10,cy-5);line(right,cy,right-10,cy+5);line(cx,top,cx-5,top+10);line(cx,top,cx+5,top+10);
+    for(let x=left+12;x<right;x+=12){line(x,cy-3,x,cy+3);}for(let y=top+12;y<bottom;y+=12){line(cx-3,y,cx+3,y);}
+  }else return false;
+  ctx.stroke();return true;
+}
 function drawBoardStroke(ctx, stroke, width, height) {
   const points=stroke.points||[];if(!points.length)return;
-  ctx.save();ctx.globalCompositeOperation=stroke.tool==='eraser'?'destination-out':'source-over';ctx.strokeStyle=stroke.color||'#111111';ctx.fillStyle=stroke.color||'#111111';ctx.lineWidth=Math.max(1,Number(stroke.width)||4);ctx.lineCap='round';ctx.lineJoin='round';
+  if(stroke.tool==='image'){
+    const image=loadWhiteboardImage(stroke.media_id);if(!image?.complete||!image.naturalWidth||points.length<2)return;
+    const x1=points[0].x*width,y1=points[0].y*height,x2=points[1].x*width,y2=points[1].y*height;ctx.drawImage(image,Math.min(x1,x2),Math.min(y1,y2),Math.max(1,Math.abs(x2-x1)),Math.max(1,Math.abs(y2-y1)));return;
+  }
+  ctx.save();ctx.globalCompositeOperation=stroke.tool==='eraser'?'destination-out':'source-over';ctx.globalAlpha=Math.max(.1,Math.min(1,Number(stroke.opacity)||1));ctx.strokeStyle=stroke.color||'#111111';ctx.fillStyle=stroke.color||'#111111';ctx.lineWidth=Math.max(1,Number(stroke.width)||4);ctx.lineCap='round';ctx.lineJoin='round';
+  if(stroke.tool==='text'){
+    const fontSize=Math.max(10,Math.min(128,Number(stroke.font_size)||32))*Math.max(.35,width/1920);
+    ctx.font=`${fontSize}px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif`;ctx.textBaseline='top';
+    String(stroke.text||'').split('\n').slice(0,8).forEach((line,index)=>ctx.fillText(line.slice(0,200),points[0].x*width,points[0].y*height+index*fontSize*1.25,Math.max(fontSize,width*.6)));
+    ctx.restore();return;
+  }
+  if(drawBoardGeometry(ctx,stroke,width,height)){ctx.restore();return;}
   if(points.length===1){ctx.beginPath();ctx.arc(points[0].x*width,points[0].y*height,Math.max(1,ctx.lineWidth/2),0,Math.PI*2);ctx.fill();}
   else {ctx.beginPath();ctx.moveTo(points[0].x*width,points[0].y*height);for(let i=1;i<points.length;i++)ctx.lineTo(points[i].x*width,points[i].y*height);ctx.stroke();}
   ctx.restore();
@@ -477,11 +772,42 @@ function paintBoard() {
 function attachBoardInput() {
   const canvas=$('#whiteboard-canvas');if(!canvas)return;
   const pointerPoint=event=>{const rect=canvas.getBoundingClientRect();return{x:Math.max(0,Math.min(1,(event.clientX-rect.left)/rect.width)),y:Math.max(0,Math.min(1,(event.clientY-rect.top)/rect.height)),...(event.pressure>0?{p:Math.max(0,Math.min(1,event.pressure))}:{})};};
-  canvas.addEventListener('pointerdown',event=>{if(!whiteboardSessionId||!['REMOTE_ACTIVE'].includes(state.data.get('whiteboard')?.ownership?.state)){const host=canvas.closest('.whiteboard-canvas-wrap');if(host)host.dataset.error=!state.targetId?'选择一台在线大屏后才能远程书写。':state.data.get('whiteboard')?.ownership?.local_active?'大屏正在本地使用白板，远程书写暂不可用。':'终端尚未确认白板连接，暂不能书写。';return;}if(canvas.closest('.whiteboard-canvas-wrap')?.hasAttribute('data-error'))delete canvas.closest('.whiteboard-canvas-wrap').dataset.error;event.preventDefault();canvas.setPointerCapture(event.pointerId);const point=pointerPoint(event);whiteboardDrawing={tool:$('#whiteboard-tool')?.value||'ballpoint',color:$('#whiteboard-color')?.value||'#111111',width:Number($('#whiteboard-width')?.value)||4,points:[point],pointerId:event.pointerId};paintBoard();});
-  canvas.addEventListener('pointermove',event=>{if(!whiteboardDrawing||event.pointerId!==whiteboardDrawing.pointerId)return;const rect=canvas.getBoundingClientRect();if(rect.width<1||rect.height<1)return;event.preventDefault();const point=pointerPoint(event),previous=whiteboardDrawing.points.at(-1);whiteboardDrawing.points.push(point);if(whiteboardDrawing.points.length>2000)whiteboardDrawing.points=whiteboardDrawing.points.filter((_,i)=>i%2===0);const ctx=canvas.getContext('2d');ctx.save();ctx.globalCompositeOperation=whiteboardDrawing.tool==='eraser'?'destination-out':'source-over';ctx.strokeStyle=whiteboardDrawing.color;ctx.fillStyle=whiteboardDrawing.color;ctx.lineWidth=whiteboardDrawing.width;ctx.lineCap='round';ctx.lineJoin='round';if(previous){ctx.beginPath();ctx.moveTo(previous.x*rect.width,previous.y*rect.height);ctx.lineTo(point.x*rect.width,point.y*rect.height);ctx.stroke();}else{ctx.beginPath();ctx.arc(point.x*rect.width,point.y*rect.height,whiteboardDrawing.width/2,0,Math.PI*2);ctx.fill();}ctx.restore();});
+  canvas.addEventListener('pointerdown',event=>{
+    if(!whiteboardSessionId||!['REMOTE_ACTIVE'].includes(state.data.get('whiteboard')?.ownership?.state)){const host=canvas.closest('.whiteboard-canvas-wrap');if(host)host.dataset.error=!state.targetId?'选择一台在线大屏后才能远程书写。':state.data.get('whiteboard')?.ownership?.local_active?'大屏正在本地使用白板，远程书写暂不可用。':'终端尚未确认白板连接，暂不能书写。';return;}
+    if(canvas.closest('.whiteboard-canvas-wrap')?.hasAttribute('data-error'))delete canvas.closest('.whiteboard-canvas-wrap').dataset.error;
+    event.preventDefault();const point=pointerPoint(event),pending=whiteboardPendingInsertion;
+    if(pending){
+      whiteboardPendingInsertion=null;let stroke;
+      if(pending.tool==='image'){
+        const rect=canvas.getBoundingClientRect(),widthFraction=Math.min(.32,Math.max(.14,pending.widthFraction||.26)),aspect=Math.max(.2,Math.min(5,Number(pending.aspect)||1.5));
+        const heightFraction=Math.min(.72,widthFraction*rect.width/Math.max(1,rect.height)/aspect),x=Math.min(point.x,1-widthFraction),y=Math.min(point.y,1-heightFraction);
+        stroke={tool:'image',media_id:pending.media_id,color:'#FFFFFF',width:1,opacity:1,points:[{x,y},{x:x+widthFraction,y:y+heightFraction}]};
+      }else stroke={tool:'text',text:pending.text,font_size:pending.font_size,color:pending.color||$('#whiteboard-color')?.value||'#111111',width:1,opacity:1,points:[point]};
+      void whiteboardOperation('push',{stroke}).catch(error=>toast(`插入内容失败：${error.message}`,'error',5000));return;
+    }
+    canvas.setPointerCapture(event.pointerId);const selectedTool=$('#whiteboard-tool')?.value||'ballpoint';
+    whiteboardDrawing={tool:selectedTool,color:$('#whiteboard-color')?.value||'#111111',width:Number($('#whiteboard-width')?.value)||4,opacity:selectedTool==='highlighter'?.28:1,points:[point],pointerId:event.pointerId};paintBoard();
+  });
+  canvas.addEventListener('pointermove',event=>{
+    if(!whiteboardDrawing||event.pointerId!==whiteboardDrawing.pointerId)return;
+    const rect=canvas.getBoundingClientRect();if(rect.width<1||rect.height<1)return;
+    event.preventDefault();const point=pointerPoint(event),previous=whiteboardDrawing.points.at(-1);whiteboardDrawing.points.push(point);
+    if(whiteboardDrawing.points.length>2000)whiteboardDrawing.points=whiteboardDrawing.points.filter((_,i)=>i%2===0);
+    if(['line','arrow','rect','ellipse','ruler','triangle','protractor','compass','axes'].includes(whiteboardDrawing.tool)){
+      whiteboardDrawing.points=[whiteboardDrawing.points[0],point];paintBoard();return;
+    }
+    const ctx=canvas.getContext('2d');ctx.save();ctx.globalCompositeOperation=whiteboardDrawing.tool==='eraser'?'destination-out':'source-over';ctx.globalAlpha=whiteboardDrawing.opacity??1;ctx.strokeStyle=whiteboardDrawing.color;ctx.fillStyle=whiteboardDrawing.color;ctx.lineWidth=whiteboardDrawing.width;ctx.lineCap='round';ctx.lineJoin='round';
+    if(previous){ctx.beginPath();ctx.moveTo(previous.x*rect.width,previous.y*rect.height);ctx.lineTo(point.x*rect.width,point.y*rect.height);ctx.stroke();}else{ctx.beginPath();ctx.arc(point.x*rect.width,point.y*rect.height,whiteboardDrawing.width/2,0,Math.PI*2);ctx.fill();}ctx.restore();
+  });
   const finish=async event=>{if(!whiteboardDrawing)return;if(event?.pointerId!=null&&whiteboardDrawing.pointerId!=null&&event.pointerId!==whiteboardDrawing.pointerId)return;const stroke=whiteboardDrawing;whiteboardDrawing=null;paintBoard();try{await whiteboardOperation('push',{stroke});}catch(error){toast(`笔迹未能同步：${error.message}`,'error',5000);}};
   canvas.addEventListener('pointerup',event=>void finish(event));canvas.addEventListener('pointercancel',event=>void finish(event));canvas.addEventListener('lostpointercapture',event=>{if(whiteboardDrawing)void finish(event);});
-  const resize=new ResizeObserver(()=>paintBoard());resize.observe(canvas);
+  whiteboardResizeObserver?.disconnect();whiteboardResizeObserver=new ResizeObserver(()=>paintBoard());whiteboardResizeObserver.observe(canvas);
+}
+
+function releaseWhiteboardCanvas(){
+  whiteboardResizeObserver?.disconnect();whiteboardResizeObserver=null;
+  whiteboardDrawing=null;whiteboardPendingInsertion=null;whiteboardDocument=null;
+  whiteboardImageCache.clear();
 }
 
 async function enterWhiteboard() {
@@ -495,9 +821,20 @@ async function enterWhiteboard() {
   }
   const key=`classnote.admin-v2.whiteboard.${state.classId}.${state.targetId}`;
   try {
+    let targetSystem=null;
+    try{targetSystem=await api('/api/admin/display-os/system');}catch{}
     const stored=sessionStorage.getItem(key)||'';
     const result=await api('/api/admin/whiteboard/session',{method:'POST',body:{action:'begin',...(stored?{session_id:stored}:{})}});
     whiteboardSessionId=result.session_id;sessionStorage.setItem(key,whiteboardSessionId);
+    if(targetSystem?.active_system==='display-os'){
+      try{
+        const apps=await api('/api/admin/display-os/apps');
+        if(apps.current_app!=='whiteboard'){
+          const opened=await api('/api/admin/display-os/apps',{method:'POST',body:{app_id:'whiteboard',request_id:crypto.randomUUID().replaceAll('-','')}});
+          if(opened.execution_id)void monitorDisplayOSAppExecution(opened.execution_id,state.targetId,state.classId,'电子白板');
+        }
+      }catch(error){await api('/api/admin/whiteboard/session',{method:'POST',body:{action:'end',session_id:result.session_id}}).catch(()=>{});whiteboardSessionId='';sessionStorage.removeItem(key);throw new Error(`远程会话已建立，但无法打开 Display OS 白板：${error.message}`);}
+    }
     if(result.document){whiteboardDocument=result.document;whiteboardRevision=Number(result.revision)||0;const info=state.data.get('whiteboard')||{};state.data.set('whiteboard',{...info,document:whiteboardDocument,revision:whiteboardRevision,ownership:{state:'REMOTE_ACTIVE',remote_active:true}});const host=canvas.closest('.whiteboard-canvas-wrap');if(host)host.dataset.ownership='管理端已连接';delete canvas.dataset.readonly;paintBoard();}
     window.clearInterval(whiteboardRenewTimer);whiteboardRenewTimer=window.setInterval(async()=>{if(!whiteboardSessionId)return;try{await api('/api/admin/whiteboard/session',{method:'POST',body:{action:'renew',session_id:whiteboardSessionId}});}catch(error){toast(`白板连接中断：${error.message}`,'error',5000);whiteboardSessionId='';window.clearInterval(whiteboardRenewTimer);}},10000);
   } catch(error) { canvas.dataset.readonly='true';const host=canvas.closest('.whiteboard-canvas-wrap');if(host)host.dataset.error=error.message;toast(error.message,'error',5000); }
@@ -506,8 +843,8 @@ async function enterWhiteboard() {
 async function endWhiteboardSession() {
   window.clearInterval(whiteboardRenewTimer);whiteboardRenewTimer=0;
   const id=whiteboardSessionId;whiteboardSessionId='';
-  if(!id)return;
   const key=`classnote.admin-v2.whiteboard.${state.classId}.${state.targetId}`;try{sessionStorage.removeItem(key);}catch{}
+  if(!id)return;
   try{await api('/api/admin/whiteboard/session',{method:'POST',body:{action:'end',session_id:id}});}catch{}
 }
 
@@ -536,6 +873,7 @@ function bindGlobalEvents() {
         form.dataset.clockActiveTab=tab;
         form.querySelectorAll('[data-clock-tab-panel]').forEach(panel=>{panel.hidden=panel.dataset.clockTabPanel!==tab;});
         document.querySelectorAll('[data-clock-tab]').forEach(button=>button.setAttribute('aria-selected',String(button===clockTab)));
+        enhanceControls(form);
       }
       return;
     }
@@ -547,11 +885,19 @@ function bindGlobalEvents() {
     event.preventDefault();if(trigger.closest('#layer-root'))closeModal(null);
     void handleAction(trigger.dataset.action,trigger);
   });
-  document.addEventListener('submit',event=>{
+  document.addEventListener('submit',async event=>{
     const form=event.target;
     const formId=form.getAttribute('id')||'';
     if(formId==='login-form'){event.preventDefault();const password=new FormData(form).get('password');const submit=form.querySelector('button[type="submit"]');submit.disabled=true;void login(password).then(activateSession).catch(error=>{const target=$('#auth-error');if(target)target.textContent=error.message;submit.disabled=false;});return;}
     if(formId==='knowledge-form'){event.preventDefault();void doKnowledgePublish(form).catch(error=>toast(error.message,'error',5000));return;}
+    if(formId==='motion-settings-form'){
+      event.preventDefault();
+      const data=new FormData(form),slider=form.querySelector('[name="display_transition_duration"]');
+      const initial=Number(form.dataset.originalDuration||slider?.value||1.1);
+      const duration=slider?.dataset.userChanged==='true'?Number(slider.value):initial;
+      if(!window.ClassNoteDisplayMotion?.definitions.some(item=>item.id===data.get('display_transition_effect'))){toast('请选择一个有效的大屏转场效果。','error');return;}
+      await saveDisplayPatch({display_transition_effect:data.get('display_transition_effect'),display_motion_profile:data.get('display_motion_profile'),display_transition_duration:duration},'动效配置已保存；在线终端仍需返回应用回执。');return;
+    }
     if(formId==='display-settings-form'){
       event.preventDefault();
       if(!form.reportValidity())return;
@@ -559,11 +905,252 @@ function bindGlobalEvents() {
       void saveDisplayPatch({theme:data.get('theme'),display_transition_effect:data.get('display_transition_effect'),display_motion_profile:data.get('display_motion_profile'),display_transition_duration:Number(data.get('display_transition_duration')),title_size:Number(data.get('title_size')),body_size:Number(data.get('body_size')),page_interval:data.has('page_interval')?Number(data.get('page_interval')):Number(current.page_interval)||12,show_clock:data.has('show_clock'),auto_page_turn:data.has('auto_page_turn')});
       return;
     }
+    if(formId==='fleet-batch-form'){
+      event.preventDefault();
+      const data = new FormData(form);
+      const terminal_ids = data.getAll('terminal_ids').map(String).filter(Boolean);
+      const batchAction = String(data.get('action') || '');
+      const payload = batchAction === 'switch_system'
+        ? { system_id: String(data.get('system_id') || 'display-os') }
+        : batchAction === 'urgent_notice'
+          ? { title: String(data.get('notice_title') || '紧急通知'), duration_seconds: 180 }
+          : {};
+      void api('/api/admin/devices/batch-action', { method: 'POST', body: { terminal_ids, action: batchAction, payload } })
+        .then(res => { toast(`批量操作完成：${res.ok_count}/${res.total} 台成功。`, 'success', 4500); return renderCurrent({ preserveScroll: true }); })
+        .catch(err => toast(err.message, 'error', 5000));
+      return;
+    }
+    if(formId==='classic-partial-form'){
+      event.preventDefault();
+      if(!form.reportValidity())return;
+      const group = form.dataset.classicGroup || '';
+      const data = new FormData(form);
+      const patch = {};
+      if (group === 'appearance') {
+        patch.theme = data.get('theme') || 'dark';
+        patch.display_style = data.get('display_style') || 'classic';
+        patch.title_size = Number(data.get('title_size')) || 58;
+        patch.body_size = Number(data.get('body_size')) || 30;
+        patch.line_height = Number(data.get('line_height')) || 1.7;
+        patch.library_width = Number(data.get('library_width')) || 23;
+        patch.show_clock = data.has('show_clock');
+        patch.show_brand = data.has('show_brand');
+        patch.library_visible = data.has('library_visible');
+        patch.hide_header_in_immersive = data.has('hide_header_in_immersive');
+      } else if (group === 'playback') {
+        patch.mode = data.get('mode') || 'standard';
+        patch.empty_strategy = data.get('empty_strategy') || 'latest';
+        patch.page_interval = Number(data.get('page_interval')) || 12;
+        patch.switch_interval = Number(data.get('switch_interval')) || 30;
+        patch.time_zone = String(data.get('time_zone') || 'Asia/Shanghai').trim() || 'Asia/Shanghai';
+        patch.auto_page_turn = data.has('auto_page_turn');
+        patch.auto_play = data.has('auto_play');
+        patch.loop_playback = data.has('loop_playback');
+        patch.wake_on_publish = data.has('wake_on_publish');
+      } else if (group === 'controls') {
+        patch.local_controls_enabled = data.has('local_controls_enabled');
+        patch.toolbar_fixed_visible = data.has('toolbar_fixed_visible');
+        patch.toolbar_auto_hide_seconds = Number(data.get('toolbar_auto_hide_seconds')) || 4;
+        patch.image_default_fit = data.get('image_default_fit') || 'contain';
+        patch.image_zoom_enabled = data.has('image_zoom_enabled');
+        patch.image_double_tap_zoom = data.has('image_double_tap_zoom');
+        patch.image_zoom_max = Number(data.get('image_zoom_max')) || 3;
+        patch.whiteboard_smoothing = data.get('whiteboard_smoothing') || 'standard';
+        patch.whiteboard_stylus_priority = data.has('whiteboard_stylus_priority');
+        patch.whiteboard_finger_writing = data.has('whiteboard_finger_writing');
+      } else if (group === 'eyecare') {
+        patch.eyecare = {
+          enabled: data.has('eyecare_enabled'),
+          warm_filter_percent: Number(data.get('eyecare_warm_filter_percent')) || 0,
+          dim_percent: Number(data.get('eyecare_dim_percent')) || 0,
+          pixel_shift_enabled: data.has('eyecare_pixel_shift_enabled'),
+          auto_night_enabled: data.has('eyecare_auto_night_enabled'),
+          auto_night_start: String(data.get('eyecare_auto_night_start') || '19:00'),
+          auto_night_end: String(data.get('eyecare_auto_night_end') || '07:00'),
+          sleep_enabled: data.has('eyecare_sleep_enabled'),
+          sleep_start: String(data.get('eyecare_sleep_start') || '22:30'),
+          sleep_end: String(data.get('eyecare_sleep_end') || '06:30')
+        };
+      } else if (group === 'motion') {
+        patch.display_transition_effect = data.get('display_transition_effect') || 'spatial-reflow';
+        patch.display_motion_profile = data.get('display_motion_profile') || 'adaptive';
+        patch.display_transition_duration = Number(data.get('display_transition_duration')) || 1.1;
+      } else if (group === 'module:overview') {
+        patch.information_layout = data.get('information_layout') || 'main-aside';
+        patch.information_dynamic_mode = data.get('information_dynamic_mode') || 'smart';
+        patch.information_priority_profile = data.get('information_priority_profile') || 'balanced';
+        patch.information_clock = data.has('information_clock');
+        patch.information_today = data.has('information_today');
+        patch.information_latest = data.has('information_latest');
+        patch.information_show_courses = data.has('information_show_courses');
+        patch.information_show_tasks = data.has('information_show_tasks');
+        patch.information_show_announcements = data.has('information_show_announcements');
+        patch.information_show_events = data.has('information_show_events');
+      } else if (group === 'module:knowledge') {
+        patch.title_size = Number(data.get('title_size')) || 58;
+        patch.body_size = Number(data.get('body_size')) || 30;
+        patch.line_height = Number(data.get('line_height')) || 1.7;
+        patch.empty_strategy = data.get('empty_strategy') || 'latest';
+        patch.page_interval = Number(data.get('page_interval')) || 12;
+        patch.auto_page_turn = data.has('auto_page_turn');
+        patch.library_visible = data.has('library_visible');
+        patch.wake_on_publish = data.has('wake_on_publish');
+      } else if (group === 'module:courses') {
+        patch.information_show_courses = data.has('information_show_courses');
+        patch.time_zone = String(data.get('time_zone') || 'Asia/Shanghai').trim() || 'Asia/Shanghai';
+      } else if (group === 'module:media') {
+        patch.image_default_fit = data.get('image_default_fit') || 'contain';
+        patch.image_zoom_max = Number(data.get('image_zoom_max')) || 3;
+        patch.switch_interval = Number(data.get('switch_interval')) || 30;
+        patch.image_zoom_enabled = data.has('image_zoom_enabled');
+        patch.image_double_tap_zoom = data.has('image_double_tap_zoom');
+        patch.auto_play = data.has('auto_play');
+        patch.loop_playback = data.has('loop_playback');
+      }
+      void saveDisplayPatch(patch, 'Classic OS 设置已保存；不影响 Display OS。');
+      return;
+    }
+    if(formId==='display-os-partial-form'){
+      event.preventDefault();
+      if(!form.reportValidity())return;
+      const group = form.dataset.partialGroup || '';
+      const data = new FormData(form);
+      const current = state.data.get('display-os-config') || {};
+      const base = structuredClone(current.settings || {});
+      if (group === 'appearance') {
+        base.theme = data.get('theme') || base.theme || 'light';
+        base.topbar_style = data.get('topbar_style') || base.topbar_style || 'minimal';
+        base.show_topbar = data.has('show_topbar');
+        base.show_clock = data.has('show_clock');
+        base.show_class = data.has('show_class');
+      } else if (group === 'dock') {
+        base.dock_position = data.get('dock_position') || 'bottom';
+        base.dock_alignment = data.get('dock_alignment') || 'center';
+        base.dock_item_size = Number(data.get('dock_item_size')) || 52;
+        base.dock_icon_size = Number(data.get('dock_icon_size')) || 24;
+        base.dock_gap = data.has('dock_gap') ? Number(data.get('dock_gap')) : 6;
+        base.dock_background_strength = Number(data.get('dock_background_strength')) || 90;
+        base.show_dock = data.has('show_dock');
+        base.dock_auto_hide = data.has('dock_auto_hide');
+      } else if (group === 'eyecare') {
+        base.eyecare = {
+          enabled: data.has('eyecare_enabled'),
+          warm_filter_percent: Number(data.get('eyecare_warm_filter_percent')) || 0,
+          dim_percent: Number(data.get('eyecare_dim_percent')) || 0,
+          pixel_shift_enabled: data.has('eyecare_pixel_shift_enabled'),
+          auto_night_enabled: data.has('eyecare_auto_night_enabled'),
+          auto_night_start: String(data.get('eyecare_auto_night_start') || '19:00'),
+          auto_night_end: String(data.get('eyecare_auto_night_end') || '07:00'),
+          sleep_enabled: data.has('eyecare_sleep_enabled'),
+          sleep_start: String(data.get('eyecare_sleep_start') || '22:30'),
+          sleep_end: String(data.get('eyecare_sleep_end') || '06:30')
+        };
+      } else if (group === 'motion') {
+        base.motion = {
+          ...(base.motion || {}),
+          enabled: data.has('motion_enabled'),
+          effect: data.get('motion_effect') || 'spatial-focus',
+          profile: data.get('motion_profile') || 'balanced',
+          duration_ms: Number(data.get('motion_duration_ms')) || 850,
+          intensity: Number(data.get('motion_intensity')) || 65,
+          respect_reduced_motion: data.has('respect_reduced_motion')
+        };
+      } else if (group === 'desktop-editor') {
+        const nextDesktop = data.getAll('desktop_app_ids');
+        const nextDock = data.getAll('dock_app_ids');
+        const nextStartup = data.get('startup_app') || 'home';
+        const validation = validateDesktopAndDockConfig({
+          desktop_app_ids: nextDesktop,
+          dock_app_ids: nextDock,
+          startup_app: nextStartup,
+          show_topbar: base.show_topbar !== false,
+          show_dock: base.show_dock !== false
+        });
+        if (!validation.valid) { toast(validation.errors[0], 'error', 5000); return; }
+        base.desktop_app_ids = validation.desktop_app_ids;
+        base.dock_app_ids = validation.dock_app_ids;
+        base.startup_app = nextStartup;
+        base.desktop_wallpaper_id = data.get('desktop_wallpaper_id') || '';
+        base.desktop_grid_columns = Number(data.get('desktop_grid_columns')) || 6;
+        base.desktop_icon_size = Number(data.get('desktop_icon_size')) || 64;
+        if (data.has('desktop_tile_gap')) base.desktop_tile_gap = Number(data.get('desktop_tile_gap')) || 16;
+        if (data.has('desktop_wallpaper_cycle_seconds')) base.desktop_wallpaper_cycle_seconds = Number(data.get('desktop_wallpaper_cycle_seconds')) || 0;
+        base.desktop_labels_visible = data.has('desktop_labels_visible');
+      } else if (group === 'module:overview') {
+        base.overview = {
+          ...(base.overview || {}),
+          preset: data.get('overview_preset') || 'adaptive',
+          hide_empty: data.has('overview_hide_empty'),
+          show_seconds: data.has('overview_show_seconds'),
+          show_date: data.has('overview_show_date'),
+          show_weekday: data.has('overview_show_weekday')
+        };
+      } else if (group === 'module:knowledge') {
+        base.title_size = Number(data.get('title_size')) || 64;
+        base.body_size = Number(data.get('body_size')) || 38;
+        if (data.has('reading_layout')) base.reading_layout = data.get('reading_layout') || 'editorial';
+        base.knowledge = {
+          ...(base.knowledge || {}),
+          default_mode: data.get('knowledge_default_mode') || 'standard',
+          font_scale: data.get('knowledge_font_scale') || 'standard',
+          show_date: data.has('knowledge_show_date'),
+          carousel_enabled: data.has('knowledge_carousel_enabled'),
+          carousel_interval_seconds: Number(data.get('knowledge_carousel_interval_seconds')) || 20
+        };
+      } else if (group === 'module:courses') {
+        base.course_default_view = data.get('course_default_view') || 'today';
+      } else if (group === 'module:media') {
+        base.media = {
+          ...(base.media || {}),
+          default_view: data.get('media_default_view') || 'single',
+          default_fit: data.get('media_default_fit') || 'contain',
+          capsule_auto_hide: data.has('media_capsule_auto_hide'),
+          slideshow_enabled: data.has('media_slideshow_enabled'),
+          slideshow_interval_seconds: Number(data.get('media_slideshow_interval_seconds')) || 12
+        };
+      }
+      void api('/api/admin/display-os/config', { method: 'PUT', body: { settings: base, base_revision: Number(current.revision || 0) } })
+        .then(result => {
+          state.data.set('display-os-config', result);
+          toast(result.scope === 'terminal' ? 'Display OS 设置已保存；不影响 Classic OS。' : 'Display OS 班级默认设置已保存；不影响 Classic OS。');
+          return renderCurrent({ preserveScroll: true });
+        }).catch(error => toast(error.message, 'error', 5000));
+      return;
+    }
+    if(formId==='display-os-config-form'){
+      event.preventDefault();
+      if(!form.reportValidity())return;
+      const data=new FormData(form),current=state.data.get('display-os-config')||{};
+      const settings={theme:data.get('theme'),topbar_style:data.get('topbar_style'),dock_position:data.get('dock_position'),dock_alignment:data.get('dock_alignment'),dock_item_size:Number(data.get('dock_item_size')),dock_icon_size:Number(data.get('dock_icon_size')),dock_gap:Number(data.get('dock_gap')),dock_background_strength:Number(data.get('dock_background_strength')),startup_app:data.get('startup_app'),title_size:Number(data.get('title_size')),body_size:Number(data.get('body_size')),show_clock:data.has('show_clock'),show_class:data.has('show_class'),show_topbar:data.has('show_topbar'),show_dock:data.has('show_dock'),dock_auto_hide:data.has('dock_auto_hide'),desktop_grid_columns:Number(data.get('desktop_grid_columns')),desktop_icon_size:Number(data.get('desktop_icon_size')),desktop_tile_gap:Number(data.get('desktop_tile_gap')),desktop_labels_visible:data.has('desktop_labels_visible'),desktop_wallpaper_id:data.get('desktop_wallpaper_id')||'',desktop_wallpaper_cycle_ids:data.getAll('desktop_wallpaper_cycle_ids'),desktop_wallpaper_cycle_seconds:Number(data.get('desktop_wallpaper_cycle_seconds')),desktop_app_ids:data.getAll('desktop_app_ids'),dock_app_ids:data.getAll('dock_app_ids'),
+  course_default_view:data.get('course_default_view')||'today',
+  overview:{preset:data.get('overview_preset')||'adaptive',hide_empty:data.has('overview_hide_empty'),show_seconds:data.has('overview_show_seconds'),show_date:true,show_weekday:true},
+  knowledge:{default_mode:data.get('knowledge_default_mode')||'standard',font_scale:data.get('knowledge_font_scale')||'standard',show_date:true,carousel_enabled:data.has('knowledge_carousel_enabled'),carousel_interval_seconds:20},
+  media:{default_view:data.get('media_default_view')||'single',default_fit:data.get('media_default_fit')||'contain',capsule_auto_hide:data.has('media_capsule_auto_hide'),slideshow_enabled:data.has('media_slideshow_enabled'),slideshow_interval_seconds:12}};
+      void api('/api/admin/display-os/config',{method:'PUT',body:{settings,base_revision:Number(current.revision||0)}}).then(result=>{state.data.set('display-os-config',result);state.data.delete('display-os-wallpaper-pending');toast(result.scope==='terminal'?'Display OS 设置已保存；等待该终端应用。':'Display OS 班级默认设置已保存。');return renderCurrent({preserveScroll:true});}).catch(error=>toast(error.message,'error',5000));
+      return;
+    }
     if(formId==='clock-settings-form'){event.preventDefault();void persistClockEditor().catch(error=>toast(error.message,'error',5000));return;}
     if(formId==='timer-form'){event.preventDefault();const data=new FormData(form),seconds=Math.max(30,Number(data.get('duration_minutes')||45)*60);void api('/api/admin/display/timer',{method:'POST',body:{action:'start',timer_type:data.get('timer_type'),display_mode:data.get('timer_display_mode'),title:data.get('timer_title')||'',duration_seconds:seconds}}).then(result=>{toast(result.command?'计时命令已提交，等待目标终端回执。':'计时配置已保存到班级默认设置。','info');return renderCurrent({preserveScroll:true});}).catch(error=>toast(error.message,'error'));return;}
   });
   document.addEventListener('change',async event=>{
     const target=event.target;
+    if(target.matches('[data-settings-search]')){
+      const val = target.value;
+      const sys = target.dataset.settingsSys || state.data.get('settings-system-scope') || '';
+      clearTimeout(window.__cnSettingsSearchTimer);
+      window.__cnSettingsSearchTimer = setTimeout(() => {
+        const nextParams = {};
+        if (sys) nextParams.sys = sys;
+        if (val) nextParams.q = val;
+        navigate('display-settings', nextParams, { replace: true });
+        requestAnimationFrame(() => {
+          const next = $('[data-settings-search]');
+          if (next) { next.focus(); next.setSelectionRange(val.length, val.length); }
+        });
+      }, 180);
+      return;
+    }
+    if(target.form?.id==='display-os-config-form'||target.form?.id==='display-os-partial-form')updateDisplayOSDesktopPreview(target.form);
     if(target.id==='editor-media-file'){
       const file=target.files?.[0];target.value='';
       if(file)void uploadEditorMedia(file);
@@ -581,6 +1168,11 @@ function bindGlobalEvents() {
     if(target.id==='layout-preview-device'){const editor=state.data.get('layout-editor');if(editor){editor.previewRatio=target.value;state.data.set('layout-editor',editor);const canvas=$('[data-layout-editor-canvas]');if(canvas)canvas.style.aspectRatio=target.value.replace(':',' / ');}return;}
     if(target.dataset.layoutField){updateInformationWidgetField(target);const editor=state.data.get('layout-editor');const widget=editor?.layout.widgets?.find(item=>item.id===editor.selectedId);if(widget)syncLayoutWidgetPreview(widget);void renderCurrent({preserveScroll:true});return;}
     if(target.id==='layout-preset'){const editor=state.data.get('layout-editor');if(editor){editor.layout.preset=target.value;editor.dirty=true;state.data.set('layout-editor',editor);}return;}
+    if(target.id==='display-os-wallpaper-upload'){
+      const file=target.files?.[0];target.value='';if(!file)return;
+      if(!['image/png','image/jpeg','image/webp'].includes(file.type)||file.size>10*1024*1024){toast('桌面壁纸仅支持 PNG、JPEG 或 WebP，且不超过 10 MB。','error');return;}
+      try{const created=await api('/api/admin/desktop-clock/wallpapers',{method:'POST',headers:{'Content-Type':file.type,'X-Filename':encodeURIComponent(file.name),'X-Asset-Name':encodeURIComponent(file.name.replace(/\.[^.]+$/,''))},body:file,timeoutMs:120000});const form=$('#display-os-config-form'),select=form?.elements.namedItem('desktop_wallpaper_id');if(!form||!select){toast('壁纸已上传到当前班级资源库；重新打开 Display OS 设置后即可选择。','info',4500);return;}if(![...select.options].some(option=>option.value===created.id)){const option=document.createElement('option');option.value=created.id;option.textContent=created.name||file.name.replace(/\.[^.]+$/,'');select.add(option);}select.value=created.id;const list=form.querySelector('.display-os-wallpaper-list');if(list){list.querySelector('small')?.remove();if(![...list.querySelectorAll('input')].some(input=>input.value===created.id)){const label=document.createElement('label'),checkbox=document.createElement('input'),name=document.createElement('span');checkbox.type='checkbox';checkbox.name='desktop_wallpaper_cycle_ids';checkbox.value=created.id;name.textContent=created.name||file.name.replace(/\.[^.]+$/,'');label.append(checkbox,name);list.prepend(label);}}updateDisplayOSDesktopPreview(form);toast('壁纸已上传并选中；其他未保存设置仍保留。保存 Display OS 设置后应用到当前终端。','success',4500);}catch(error){toast(error.message,'error',5000);}return;
+    }
     if(target.id==='clock-wallpaper-upload'){
       const file=target.files?.[0];target.value='';if(!file)return;
       if(file.size>10*1024*1024){toast('壁纸文件不能超过 10 MB。','error');return;}
@@ -601,6 +1193,7 @@ function bindGlobalEvents() {
   });
   document.addEventListener('input',event=>{
     const target=event.target;
+    if(target.form?.id==='display-os-config-form')updateDisplayOSDesktopPreview(target.form);
     if(target.id==='layout-name'){const editor=state.data.get('layout-editor');if(editor){editor.layout.name=target.value;editor.dirty=true;state.data.set('layout-editor',editor);}return;}
     if(target.dataset.clockField){markClockEditorDirty();clockPreviewRefresh?.();return;}
     if(target.dataset.layoutField){updateInformationWidgetField(target);const editor=state.data.get('layout-editor');const widget=editor?.layout.widgets?.find(item=>item.id===editor.selectedId);if(widget)syncLayoutWidgetPreview(widget);return;}
@@ -611,6 +1204,11 @@ function bindGlobalEvents() {
     if(target.id==='global-query'){
       window.clearTimeout(searchTimer);searchTimer=window.setTimeout(()=>navigate('search',{q:target.value},{replace:true}),320);return;
     }
+    if(target.id==='release-query'){
+      const query=target.value.trim().toLocaleLowerCase();let visible=0;document.querySelectorAll('.release-record').forEach(record=>{record.hidden=Boolean(query&&!record.textContent.toLocaleLowerCase().includes(query));if(!record.hidden)visible++;});const empty=$('[data-release-empty]');if(empty)empty.hidden=visible>0;return;
+    }
+    if(target.matches('[data-motion-duration]')){target.dataset.userChanged='true';const label=$('#motion-duration-value');if(label)label.textContent=`${Number(target.value).toFixed(2)} 秒`;return;}
+    if(target.matches('[data-studio-range]')){const output=$('[data-studio-range-value]');if(output)output.textContent=target.value;return;}
     if(target.id==='feature-query'){
       const query=target.value.trim().toLocaleLowerCase();document.querySelectorAll('.feature-row').forEach(row=>{row.hidden=Boolean(query&&!row.dataset.search.toLocaleLowerCase().includes(query));});document.querySelectorAll('[data-feature-group]').forEach(group=>{group.hidden=Boolean(query&&!group.querySelector('.feature-row:not([hidden])'));});return;
     }
@@ -644,7 +1242,7 @@ function bindGlobalEvents() {
 }
 
 async function start() {
-  applyTheme();bindGlobalEvents();
+  applyTheme();installControlKit();bindGlobalEvents();
   try { const session=await getSession(); await activateSession(session); }
   catch(error) { if(error.status===401)renderLogin(''); else {renderLogin(`连接服务失败：${error.message}`);const card=$('#login-form');if(card){const button=card.querySelector('button');button.textContent='重试连接';button.type='button';button.addEventListener('click',()=>void start(),{once:true});}} }
 }
@@ -653,13 +1251,56 @@ window.addEventListener('storage',event=>{if(event.key==='classnote.admin-v2.the
 void start();
 
 async function saveDisplayPatch(patch, message='展示设置已保存；在线终端将返回执行状态。') {
-  const current=state.data.get('display-settings')||{};
+  const raw = state.data.get('display-settings') || {};
+  const current = raw.settings && typeof raw.settings === 'object' ? raw.settings : raw;
   try {
-    const result=await api('/api/admin/display/settings',{method:'PUT',body:{settings:{...current,...patch}}});
-    state.data.set('display-settings',result.settings||{...current,...patch});
-    toast(result.command?message:'默认设置已保存；未选择终端，本次没有下发命令。',result.command?'info':'success');
-    await renderCurrent({preserveScroll:true});
-  } catch(error) { toast(error.message,'error',5000); }
+    const result = await api('/api/admin/display/settings', { method: 'PUT', body: { settings: { ...current, ...patch } } });
+    state.data.set('display-settings', result.settings || { ...current, ...patch });
+    state.data.set('display-settings-envelope', result);
+    toast(result.command ? message : 'Classic OS 默认设置已保存；不影响 Display OS。', result.command ? 'info' : 'success');
+    await renderCurrent({ preserveScroll: true });
+  } catch (error) { toast(error.message, 'error', 5000); }
+}
+
+async function playMotionPreview(effect = $('#motion-effect-value')?.value, direction = $('#motion-direction')?.value || 'toggle') {
+  const frame=$('#motion-preview-frame'),status=$('#motion-preview-status'),duration=Math.max(.5,Math.min(1.8,Number($('#motion-settings-form [name="display_transition_duration"]')?.value)||1.1));
+  if(!frame){toast('大屏预览尚未打开。','error');return;}
+  if(motionPreviewRunning)return;
+  const demo=frame.contentWindow?.ClassNoteDisplayMotionDemo;
+  if(!demo){if(status)status.textContent='真实大屏预览仍在加载，请稍后重试。';return;}
+  const sequence=direction==='toggle'?['classic-to-apple','apple-to-classic']:[direction];
+  const playButton=$('[data-action="motion-play"]'),directionSelect=$('#motion-direction');
+  const controls=[playButton,directionSelect,...document.querySelectorAll('[data-motion-effect-card]'),directionSelect?.nextElementSibling].filter(Boolean);
+  motionPreviewRunning=true;controls.forEach(control=>{control.disabled=true;});
+  try{
+    const source=sequence[0]==='apple-to-classic'?'apple':'classic';
+    const profile=$('#motion-settings-form [name="display_motion_profile"]')?.value||'adaptive';
+    const prepared=await demo.prepare(source,profile);
+    if(prepared?.style!==source)throw new Error('真实大屏预览未能准备目标风格。');
+    let result=null,degraded=false;
+    for(const step of sequence){
+      if(status){status.dataset.state='playing';status.textContent=`正在预览：${effect} · ${step==='classic-to-apple'?'经典 → Apple':'Apple → 经典'}`;}
+      result=await demo.play(effect,duration,step);
+      const actual=result?.result?.status;
+      if(actual==='degraded')degraded=true;
+      if(!['finished','degraded'].includes(actual)){
+        const message=actual==='reduced-motion'?'系统启用了减少动态效果，本次按系统设置未播放。':actual==='cancelled'?'预览被中断，请重试。':actual==='disabled'?'当前终端配置已关闭动效。':`大屏渲染器未完成该动效（${actual||'无回执'}）。`;
+        if(status){status.dataset.state='unavailable';status.textContent=message;}
+        return;
+      }
+      const stage=$(`[data-motion-thumbnail="${CSS.escape(effect)}"]`);
+      if(stage&&window.ClassNoteDisplayMotion){const from=window.ClassNoteDisplayMotion.capture(stage);stage.dataset.layout=stage.dataset.layout==='apple'?'classic':'apple';await window.ClassNoteDisplayMotion.play(stage,effect,.65,{before:from,direction:step==='classic-to-apple'?1:-1,performance:'enhanced'});}
+    }
+    const completed=sequence.length===2?'双向真实预览完成':`${sequence[0]==='classic-to-apple'?'经典 → Apple':'Apple → 经典'}预览完成`;
+    if(status){status.dataset.state=degraded?'degraded':'finished';status.textContent=`${degraded?'性能优先':'真实'}${completed}（${result.effect}）${degraded?'；已缩短时长并降低昂贵效果':'；未发送终端命令，也未保存配置。'}`;}
+  }catch(error){if(status){status.dataset.state='error';status.textContent=`预览失败：${error.message||'大屏页面未就绪'}`;}toast(`预览失败：${error.message||'无法执行动效'}`,'error',4500);}
+  finally{motionPreviewRunning=false;controls.forEach(control=>{if(control.isConnected)control.disabled=false;});}
+}
+
+function chooseMotionEffect(effect){
+  const input=$('#motion-effect-value');if(!input)return;
+  input.value=effect;
+  document.querySelectorAll('[data-motion-effect-card]').forEach(card=>{const selected=card.dataset.motionEffectCard===effect;card.classList.toggle('is-selected',selected);card.setAttribute('aria-pressed',String(selected));const check=card.querySelector('.motion-effect-check');if(check)check.innerHTML=selected?icon('check'):'';});
 }
 
 const CLOCK_BOOLEAN_FIELDS=new Set(['desktop_clock_hour12','desktop_clock_seconds','desktop_clock_ampm','desktop_clock_date','desktop_clock_weekday','desktop_clock_flip_animation','desktop_clock_number_particles','desktop_clock_background_particles']);
@@ -816,7 +1457,7 @@ function batchDisplayStyle(style) {
 
 async function doKnowledgePublish(form) {
   const data=new FormData(form);
-  const body={date:data.get('date'),title:String(data.get('title')||'').trim(),content:String(data.get('content')||''),subject_id:data.get('subject_id')||'',tag_ids:data.getAll('tag_ids')};
+  const body={date:data.get('date'),title:String(data.get('title')||'').trim(),content:String(data.get('content')||''),tag_ids:data.getAll('tag_ids')};
   const id=data.get('id');
   if(!body.title)throw new Error('请输入知识点标题。');
   const scheduledId=data.get('scheduled_id');
@@ -828,7 +1469,7 @@ async function doKnowledgePublish(form) {
     catch(error){toast(`知识点已发布，但草稿清理失败：${error.message}`,'error',6000);}
   }
   toast(id?'知识点已保存。':'知识点已发布。');
-  navigate('knowledge');
+  navigate('knowledge',{view:'published'});
   return result;
 }
 
@@ -876,7 +1517,7 @@ function renderMarkdownPreview() {
 function previewEditorEntry() {
   const form=$('#knowledge-form');if(!form)return;
   const data=new FormData(form),title=String(data.get('title')||'').trim()||'未命名知识点',date=String(data.get('date')||'');
-  openModal({title:'知识点预览',body:`<div class="surface surface-pad"><div class="inline-meta"><span>${esc(date||'未设置日期')}</span><span>${esc(form.elements.subject_id?.selectedOptions?.[0]?.textContent||'未分类')}</span></div><h2 id="editor-preview-title">${esc(title)}</h2><div class="markdown-preview"></div></div>`,actions:`<button type="button" class="button" data-modal-close>返回编辑</button>`,wide:true,label:'知识点内容预览'});
+  openModal({title:'知识点预览',body:`<div class="surface surface-pad"><div class="inline-meta"><span>${esc(date||'未设置日期')}</span></div><h2 id="editor-preview-title">${esc(title)}</h2><div class="markdown-preview"></div></div>`,actions:`<button type="button" class="button" data-modal-close>返回编辑</button>`,wide:true,label:'知识点内容预览'});
   renderMarkdownPreview();
 }
 
@@ -906,7 +1547,7 @@ async function saveDraftFromEditor() {
   const form=$('#knowledge-form'); if(!form)return;
   const data=new FormData(form); const date=String(data.get('date')||'');
   if(!date){toast('请先选择记录日期。','error');return;}
-  try { await api(`/api/admin/drafts/${encodeURIComponent(date)}`,{method:'PUT',body:{title:String(data.get('title')||''),content:String(data.get('content')||''),subject_id:data.get('subject_id')||'',tag_ids:data.getAll('tag_ids')}}); toast('草稿已保存。'); }
+  try { await api(`/api/admin/drafts/${encodeURIComponent(date)}`,{method:'PUT',body:{title:String(data.get('title')||''),content:String(data.get('content')||''),tag_ids:data.getAll('tag_ids')}}); toast('草稿已保存。'); }
   catch(error){toast(error.message,'error',5000);}
 }
 
@@ -916,18 +1557,53 @@ function scheduleEditorEntry() {
   const scheduledId=content.get('scheduled_id');const existing=state.data.get('editing-entry');
   openForm('设置定时发布',[field('发布时间','publish_at',scheduledId&&existing?.publish_at?new Date(existing.publish_at).toISOString().slice(0,16):'',{type:'datetime-local',required:true}),field('记录日期','date',content.get('date')||dateToday(),{type:'hidden'})],async data=>{
     const publishAt=toIso(data.publish_at);if(!publishAt||Date.parse(publishAt)<=Date.now())throw new Error('请选择未来的发布时间。');
-    const body={date:String(content.get('date')||''),title:String(content.get('title')||'').trim(),content:String(content.get('content')||''),subject_id:content.get('subject_id')||'',tag_ids:content.getAll('tag_ids'),publish_at:publishAt};
+    const body={date:String(content.get('date')||''),title:String(content.get('title')||'').trim(),content:String(content.get('content')||''),tag_ids:content.getAll('tag_ids'),publish_at:publishAt};
     await api(scheduledId?`/api/admin/scheduled/${encodeURIComponent(scheduledId)}`:'/api/admin/scheduled',{method:scheduledId?'PUT':'POST',body});
     toast('已加入定时发布。');navigate('scheduled');
   },'安排发布');
+}
+
+async function monitorDisplayOSAppExecution(executionId, terminalId, classId, appName) {
+  for(let attempt=0;attempt<6;attempt++){
+    await new Promise(resolve=>window.setTimeout(resolve,1500));
+    if(state.targetId!==terminalId||state.classId!==classId)return;
+    try{
+      const result=await api(`/api/admin/display-os/apps?execution_id=${encodeURIComponent(executionId)}`,{headers:{'X-ClassNote-Target-Terminal':terminalId}});
+      const execution=result.execution;
+      if(!execution)break;
+      if(['applied','failed','expired','cancelled'].includes(execution.status)){
+        if(execution.status==='applied')toast(`终端已确认${appName}操作。`);
+        else toast(`${appName}操作${displayOSRunStatusLabel(execution.status)}${execution.detail?`：${execution.detail}`:''}`,'error',5000);
+        if(state.route==='display')await renderCurrent({preserveScroll:true});
+        return;
+      }
+    }catch(error){
+      if(attempt===5)toast(`未能读取${appName}的终端回执：${error.message}`,'error',5000);
+      return;
+    }
+  }
+  if(state.targetId===terminalId&&state.classId===classId){
+    toast(`${appName}命令仍在等待终端执行确认；没有把服务端接收误报为成功。`,'info',5000);
+    if(state.route==='display')await renderCurrent({preserveScroll:true});
+  }
 }
 
 async function handleAction(action, target) {
   const id=target?.dataset.id||'';
   if (routes[action]) { navigate(action); return; }
   switch(action) {
+    case 'display-os-order-move': {
+      const row=target?.closest('[data-order-row]'),list=row?.parentElement,direction=target.dataset.direction;
+      const sibling=direction==='up'?row?.previousElementSibling:row?.nextElementSibling;
+      if(row&&sibling?.matches('[data-order-row]')){
+        if(direction==='up')list.insertBefore(row,sibling);else list.insertBefore(sibling,row);
+        list.querySelectorAll('[data-order-row]').forEach((item,index)=>item.querySelectorAll('[data-direction]').forEach(button=>button.disabled=button.dataset.direction==='up'?index===0:index===list.children.length-1));
+        updateDisplayOSDesktopPreview(row.closest('form'));
+      }
+      break;
+    }
     case 'back': back(); break;
-    case 'go-knowledge': navigate('knowledge'); break;
+    case 'go-knowledge': navigate('knowledge',{view:'published'}); break;
     case 'go-display': navigate('display'); break;
     case 'open-search': navigate('search'); setTimeout(()=>$('#global-query')?.focus(),80); break;
     case 'quick-create': quickCreate(); break;
@@ -936,9 +1612,19 @@ async function handleAction(action, target) {
     case 'logout': if(await confirmAction('退出管理端','确定退出当前管理员会话？')){try{await logout();state.session=null;state.data.clear();renderLogin('已安全退出。');}catch(error){toast(error.message,'error');}} break;
     case 'cycle-theme': {const next=readTheme()==='dark'?'light':readTheme()==='light'?'system':'dark';applyTheme(next);renderTopbar(state.route);break;}
     case 'open-settings': navigate('settings');break;
+    case 'motion-effect-select': chooseMotionEffect(target.dataset.value); await playMotionPreview(target.dataset.value); break;
+    case 'motion-play': await playMotionPreview(); break;
+    case 'motion-fullscreen': {const frame=$('#motion-preview-frame');try{if(!document.fullscreenElement)await frame?.requestFullscreen?.();else await document.exitFullscreen();}catch(error){toast(`全屏预览无法启动：${error.message}`,'error',4500);}break;}
+    case 'motion-reset': {chooseMotionEffect('spatial-reflow');const form=$('#motion-settings-form'),slider=form?.querySelector('[name="display_transition_duration"]'),profile=form?.querySelector('[name="display_motion_profile"]');if(slider){slider.value='1.1';slider.dataset.userChanged='true';$('#motion-duration-value').textContent='1.10 秒';}if(profile)profile.value='adaptive';toast('已恢复推荐值；点击保存后才会应用。','info');await playMotionPreview('spatial-reflow');break;}
+    case 'release-notice-dismiss': $('#release-notice-root')?.replaceChildren(); break;
+    case 'release-notice-view': $('#release-notice-root')?.replaceChildren(); navigate('release-history'); break;
+    case 'studio-toast': toast('ToastCapsule：操作状态已由正式通知组件展示。','info'); break;
+    case 'studio-dialog': await openModal({title:'正式共享弹窗',body:'<p>此面板由管理端实际 Dialog 实现，并通过 Overlay Root 管理焦点和滚动锁。</p>',actions:'<button type="button" class="button" data-modal-close>关闭</button>',label:'组件实验室弹窗'}); break;
+    case 'studio-motion': navigate('motion'); break;
+    case 'copy-text': {const value=target.dataset.value||'';try{await navigator.clipboard.writeText(value);toast('已复制到剪贴板。');}catch{toast('复制失败，请手动选择完整提交信息。','error');}break;}
     case 'display-reset-defaults': {
       if(!await confirmAction('恢复展示默认设置','将当前班级或已选择终端的主题、字号、时钟和翻页设置恢复为默认值。','恢复默认'))break;
-      await saveDisplayPatch({theme:'dark',display_transition_effect:'fade',display_motion_profile:'adaptive',display_transition_duration:.36,title_size:58,body_size:30,page_interval:12,show_clock:true,auto_page_turn:false},'默认展示设置已保存；在线终端仍需确认应用。');
+      await saveDisplayPatch({theme:'dark',display_transition_effect:'spatial-reflow',display_motion_profile:'adaptive',display_transition_duration:1.1,title_size:58,body_size:30,page_interval:12,show_clock:true,auto_page_turn:false},'默认展示设置已保存；在线终端仍需确认应用。');
       break;
     }
     case 'change-admin-password': {
@@ -1031,9 +1717,334 @@ async function handleAction(action, target) {
       const courses=await api('/api/admin/courses');
       openForm('新增临时调课',[field('日期','schedule_date',dateToday(),{type:'date',required:true}),field('类型','action','add',{type:'select',choices:[{value:'add',label:'新增临时课程'},{value:'cancel',label:'取消固定课程'}]}),field('取消的固定课程','course_id','',{type:'select',choices:courses.map(c=>({value:c.id,label:`星期${weekdays[c.weekday-1]} · ${c.title} ${c.start_time}–${c.end_time}`}))}),field('临时课程名称','title',''),field('开始时间','start_time','08:00',{type:'time'}),field('结束时间','end_time','08:45',{type:'time'}),field('备注','notes','',{type:'textarea',rows:2})],async d=>{const body=d.action==='cancel'?{schedule_date:d.schedule_date,action:'cancel',course_id:Number(d.course_id)}:{schedule_date:d.schedule_date,action:'add',title:d.title,start_time:d.start_time,end_time:d.end_time,notes:d.notes||''};try{await api('/api/admin/schedule-specials',{method:'POST',body});}catch(error){if(error.status!==409||!error.data?.confirmation_required||!await confirmAction('课程时间冲突',`${error.message}\n仍要保存这条临时课程吗？`,'仍然保存'))throw error;await api('/api/admin/schedule-specials',{method:'POST',body:{...body,allow_conflict:true}});}toast('临时调课已保存。');await renderCurrent({preserveScroll:true});});break;
     }
-    case 'refresh-display': await renderCurrent({preserveScroll:true}); break;
+    case 'snapshot-diff': {
+      if(!state.targetId){toast('请先选择要对比的目标终端。','error');break;}
+      try{
+        const diff=await api(`/api/admin/display-os/snapshots/${encodeURIComponent(id)}/diff?terminal_id=${encodeURIComponent(state.targetId)}`);
+        const settingRows=(diff.settings||[]).map(item=>`<div class="setting-row"><div><strong>${esc(item.key)}</strong><small>${esc(String(item.before))} → ${esc(String(item.after))}</small></div>${chip('将变更','orange')}</div>`).join('');
+        openModal({title:`差异预览 · ${diff.snapshot.name}`,wide:true,body:`<p class="helper-text">目标终端：${esc(diff.terminal.terminal_name)}。以下差异只表示应用后会写入的内容，不代表终端已经执行。</p><div class="grouped-list">${settingRows||'<div class="setting-row"><div><strong>服务端设置</strong><small>没有差异。</small></div></div>'}<div class="setting-row"><div><strong>教学场景</strong><small>快照包含 ${Number(diff.scenes.after||0)} 个场景。${esc(diff.scenes.note||'')}</small></div></div><div class="setting-row"><div><strong>自动化规则</strong><small>目标当前 ${Number(diff.automation.before||0)} 条；快照 ${Number(diff.automation.after||0)} 条，新增 ${(diff.automation.added||[]).length} 条（暂停），另外 ${(diff.automation.removed||[]).length} 条现有规则不在快照中但会保留。${esc(diff.automation.note||'')}</small></div></div><div class="setting-row"><div><strong>偏好</strong><small>阅读布局 ${esc(diff.preferences?.readingLayout||'full')} · 动效 ${esc(diff.preferences?.motionEffect||'spatial')}</small></div></div></div>`,actions:'<button type="button" class="button" data-modal-close>关闭</button>'});
+      }catch(error){toast(error.message,'error',5000);}
+      break;
+    }
+    case 'snapshot-apply': {
+      try{
+        const devices=state.devices.length?state.devices:await api('/api/admin/devices');
+        if(!devices.length){toast('当前班级没有可应用快照的终端。','error');break;}
+        openModal({title:'应用配置快照',wide:true,body:`<p class="helper-text">服务端设置会合并写入目标终端；教学场景由终端在下次同步时合并，规则以暂停状态导入。离线终端会保留请求，重连后才执行。</p><div class="class-picker-list">${devices.map(d=>`<label class="class-choice"><span><strong>${esc(d.terminal_name||'教室大屏')}</strong><small>${statusLabel(d.online_state)}</small></span><input type="checkbox" name="terminal_ids" value="${attr(d.terminal_id)}" ${d.terminal_id===state.targetId?'checked':''}></label>`).join('')}</div>`,actions:`<button type="button" class="button" data-modal-close>取消</button><button type="submit" class="button button--primary">应用到所选终端</button>`,onSubmit:async(form)=>{
+          const ids=form.getAll('terminal_ids');
+          if(!ids.length)throw new Error('至少选择一台终端。');
+          const result=await api(`/api/admin/display-os/snapshots/${encodeURIComponent(id)}/apply`,{method:'POST',body:{terminal_ids:ids}});
+          const ok=(result.results||[]).filter(item=>item.ok).length;
+          toast(`已分配给 ${ok} 台终端；终端应用后会回报结果。`,'info',5000);
+          closeModal(true);
+          await renderCurrent({preserveScroll:true});
+        }});
+      }catch(error){toast(error.message,'error',5000);}
+      break;
+    }
+    case 'snapshot-delete': {
+      if(await confirmAction('删除配置快照','删除后无法从管理端再次应用该快照；已下发但未应用的终端会保留其待应用记录。','删除快照')){
+        try{await api(`/api/admin/display-os/snapshots/${encodeURIComponent(id)}`,{method:'DELETE'});toast('配置快照已删除。');await renderCurrent({preserveScroll:true});}
+        catch(error){toast(error.message,'error',5000);}
+      }
+      break;
+    }
+    case 'automation-history': {
+      try{
+        const data=await api(`/api/admin/display-automation?terminal_id=${encodeURIComponent(id)}`);
+        const names=new Map((data.rules||[]).map(rule=>[rule.id,rule.name]));
+        const rows=(data.history||[]).slice(0,30);
+        openModal({title:`运行历史 · ${data.terminal?.terminal_name||'教室大屏'}`,wide:true,body:rows.length?`<div class="grouped-list">${rows.map(item=>`<div class="setting-row"><div><strong>${esc(names.get(item.ruleId)||item.ruleId)}</strong><small>${esc(item.triggerType||'触发')}${item.detail?` · ${esc(item.detail)}`:''}${item.actions?.length?` · ${Number(item.actions.length)} 个动作`:''}</small></div>${chip(displayOSRunStatusLabel(item.status),item.status==='applied'?'green':item.status==='failed'||item.status==='expired'?'red':item.status==='skipped'?'orange':'orange')}<time>${item.createdAt?esc(new Date(item.createdAt).toLocaleString('zh-CN')):'时间未知'}</time></div>`).join('')}</div>`:'<div class="empty-state"><strong>暂无执行记录</strong><span>规则触发后会在这里显示服务端下发的执行状态。</span></div>',actions:'<button type="button" class="button" data-modal-close>关闭</button>'});
+      }catch(error){toast(error.message,'error',5000);}
+      break;
+    }
+    case 'open-display-os-app': {
+      const appId=target?.dataset.appId||'';
+      const appButton=target?.closest('button');
+      const appNames={home:'桌面',knowledge:'知识展示',information:'综合信息',courses:'课程表',clock:'桌面时钟',whiteboard:'电子白板',media:'媒体播放器',timer:'课堂计时',announcements:'班级公告',scenes:'教学场景',diagnostics:'系统诊断',settings:'系统设置'};
+      if(!state.targetId){toast('请先选择目标终端。','error');break;}
+      if(!appId){toast('没有选择有效的 Display OS 应用。','error');break;}
+      const terminalId=state.targetId,classId=state.classId,appName=appNames[appId]||'应用';
+      if(appButton)appButton.disabled=true;
+      try{
+        const result=await api('/api/admin/display-os/apps',{method:'POST',body:{app_id:appId,request_id:crypto.randomUUID().replaceAll('-','')}});
+        if(result.status==='already-active'){toast(`${appName}已在目标终端运行。`);break;}
+        toast(`已向${result.terminal_name||'目标终端'}发送${appName}操作，等待实机回执。`,'info',3500);
+        if(result.execution_id)void monitorDisplayOSAppExecution(result.execution_id,terminalId,classId,appName);
+      }catch(error){toast(error.message,'error',5000);if(appButton)appButton.disabled=false;}
+      break;
+    }
+    case 'display-os-window-control':
+    case 'display-os-app-control': {
+      if(!state.targetId){toast('请先选择目标终端。','error');break;}
+      const category=action==='display-os-window-control'?'window':'app';
+      const operation=target.dataset.operation||'';
+      const appId=category==='app'?target.dataset.appId||'':operation==='open-secondary'?$('#display-os-secondary-app')?.value||'':'';
+      const payload={category,operation,request_id:crypto.randomUUID().replaceAll('-',''),...(appId?{app_id:appId}:{}),...(target.dataset.layout?{layout:target.dataset.layout}:{}),...(target.dataset.value?{value:target.dataset.value}:{})};
+      const name=category==='window'?({ 'open-secondary':'打开副窗口','close-secondary':'关闭副窗口','minimize':'最小化副窗口','restore':'恢复副窗口','focus':'副窗口置前','focus-main':'主窗口置前','promote-secondary':'副窗口升为主应用','layout':'调整窗口布局' })[operation]||'窗口控制':({knowledge:'知识展示',courses:'课程表',clock:'桌面时钟',timer:'课堂计时',media:'媒体播放器'})[appId]||'应用';
+      const terminalId=state.targetId,classId=state.classId;
+      target.disabled=true;
+      try{
+        const result=await api('/api/admin/display-os/control',{method:'POST',body:payload});
+        if(result.execution_id){toast(`已向目标终端发送${name}，等待执行回执。`,'info',3500);void monitorDisplayOSAppExecution(result.execution_id,terminalId,classId,name);}
+      }catch(error){toast(error.message,'error',5000);target.disabled=false;}
+      break;
+    }
+    case 'automation-copy': {
+      try{
+        const data=await api(`/api/admin/display-automation?terminal_id=${encodeURIComponent(id)}`);
+        if(!(data.rules||[]).length){toast('该终端还没有自动化规则。','info');break;}
+        const devices=(state.devices.length?state.devices:await api('/api/admin/devices')).filter(device=>device.terminal_id!==id);
+        if(!devices.length){toast('当前班级没有其它终端。','error');break;}
+        openModal({title:`复制自动化规则 · ${data.terminal?.terminal_name||'教室大屏'}`,wide:true,body:`<label class="field"><span>选择规则</span><select name="rule_id">${data.rules.map(rule=>option(rule.id,`${rule.name}${rule.enabled?'（启用）':'（已暂停）'}`)).join('')}</select></label><p class="helper-text">复制件默认暂停，不会自动执行；目标终端已有同标识规则不受影响，规则数量上限 100 条。</p><div class="class-picker-list">${devices.map(d=>`<label class="class-choice"><span><strong>${esc(d.terminal_name||'教室大屏')}</strong><small>${statusLabel(d.online_state)}</small></span><input type="checkbox" name="target_terminal_ids" value="${attr(d.terminal_id)}"></label>`).join('')}</div>`,actions:`<button type="button" class="button" data-modal-close>取消</button><button type="submit" class="button button--primary">复制到所选终端</button>`,onSubmit:async(form)=>{
+          const ruleId=form.get('rule_id'),targets=form.getAll('target_terminal_ids');
+          if(!ruleId)throw new Error('请选择要复制的规则。');
+          if(!targets.length)throw new Error('至少选择一台目标终端。');
+          const result=await api('/api/admin/display-automation/copy',{method:'POST',body:{terminal_id:id,rule_id:ruleId,target_terminal_ids:targets}});
+          const ok=(result.results||[]).filter(item=>item.ok).length;
+          toast(`规则已复制到 ${ok} 台终端，复制件处于暂停状态。`,'info',5000);
+          closeModal(true);
+          await renderCurrent({preserveScroll:true});
+        }});
+      }catch(error){toast(error.message,'error',5000);}
+      break;
+    }
+    case 'refresh-display': if(state.route==='display'&&state.data.get('display-preview-mode')!=='config')await fetchDisplayScreenFrame();else await renderCurrent({preserveScroll:true}); break;
+    case 'display-preview-source':
+      state.data.set('display-preview-mode',['config','live','last'].includes(target.dataset.source)?target.dataset.source:'config');
+      await renderCurrent({preserveScroll:true});break;
     case 'set-mode': await saveDisplayPatch({mode:target.dataset.value},'展示模式已保存；等待目标终端确认。'); break;
     case 'set-display-style': await saveDisplayPatch({display_style:target.dataset.value},'大屏视觉风格已保存；等待目标终端确认。'); break;
+    case 'set-display-system': {
+      const nextSystem = target.dataset.value;
+      if (!state.targetId) { toast('请先选择目标终端。', 'error'); return; }
+      if (isSystemSwitchInProgress()) return;
+      const currentSys = state.data.get('display-os-system') || {};
+      const selectedDev = (state.devices || []).find(d => d.terminal_id === state.targetId);
+      const terminalName = selectedDev?.terminal_name || '目标终端';
+      void runAdminSystemSwitch({
+        terminalName,
+        targetSystem: nextSystem,
+        submitSwitch: () => api('/api/admin/display-os/system', {
+          method: 'PUT',
+          body: { system_id: nextSystem, base_revision: Number(currentSys.system_revision || 0) }
+        }),
+        pollStatus: () => api('/api/admin/display-os/system'),
+        onComplete: async ({ ok, state: latest }) => {
+          if (latest) state.data.set('display-os-system', latest);
+          if (ok) toast(`已切换至 ${nextSystem === 'display-os' ? 'Display OS' : 'Classic OS'}`);
+          await renderCurrent({ preserveScroll: true });
+        }
+      });
+      return;
+    }
+    case 'go-display-settings': { navigate('display-settings'); return; }
+    case 'go-display-modules': { navigate('display-settings-group', { group: 'modules' }); return; }
+    case 'frame-zoom-in': {
+      frameZoomScale = Math.min(3, Number((frameZoomScale + 0.25).toFixed(2)));
+      const img = $('[data-live-frame-image]');
+      if (img) img.style.transform = `scale(${frameZoomScale})`;
+      return;
+    }
+    case 'frame-zoom-reset': {
+      frameZoomScale = 1;
+      const img = $('[data-live-frame-image]');
+      if (img) img.style.transform = 'scale(1)';
+      return;
+    }
+    case 'frame-fullscreen': {
+      const stage = $('[data-live-frame]') || $('.display-preview-frame-wrap');
+      if (stage) {
+        if (document.fullscreenElement) void document.exitFullscreen?.();
+        else void stage.requestFullscreen?.().catch(() => toast('当前浏览器不允许全屏查看。', 'info'));
+      }
+      return;
+    }
+    case 'desktop-editor-reset': {
+      const form = $('#display-os-partial-form');
+      if (form) {
+        form.querySelectorAll('input[name="desktop_app_ids"],input[name="dock_app_ids"]').forEach(cb => { cb.checked = true; });
+        toast('已恢复默认勾选，点击“保存编排”生效。', 'info');
+      }
+      return;
+    }
+    case 'exam-create': {
+      openForm('新建考试 / 自习专注场次', [
+        field('场次标题', 'title', '', { required: true, placeholder: '例如：高一数学期中考试' }),
+        field('科目名称', 'subject', '', { placeholder: '数学 / 晚自习' }),
+        field('开始时间（HH:MM）', 'start_time', '08:00', { placeholder: '08:00' }),
+        field('结束时间（HH:MM）', 'end_time', '10:00', { placeholder: '10:00' }),
+        field('交卷前温和提示（分钟）', 'reminder_minutes', '15', { type: 'number' }),
+        field('考场纪律提示', 'discipline_note', '请保持考场安静，独立作答，禁止交头接耳。')
+      ], async d => {
+        await api('/api/admin/exams', { method: 'POST', body: { ...d, reminder_minutes: Number(d.reminder_minutes || 15), lock_screen: true } });
+        toast('考试/自习场次已创建。', 'success');
+        await renderCurrent({ preserveScroll: true });
+      }, '创建场次');
+      return;
+    }
+    case 'exam-start': {
+      if (!id) return;
+      try { await api(`/api/admin/exams/${encodeURIComponent(id)}/start`, { method: 'POST', body: {} }); toast('已开启全屏考试专注模式。', 'success'); await renderCurrent({ preserveScroll: true }); }
+      catch (err) { toast(err.message, 'error', 5000); }
+      return;
+    }
+    case 'exam-end': {
+      if (!id) return;
+      try { await api(`/api/admin/exams/${encodeURIComponent(id)}/end`, { method: 'POST', body: {} }); toast('已结束考试模式，大屏恢复正常。', 'success'); await renderCurrent({ preserveScroll: true }); }
+      catch (err) { toast(err.message, 'error', 5000); }
+      return;
+    }
+    case 'exam-delete': {
+      if (!id) return;
+      try { await api(`/api/admin/exams/${encodeURIComponent(id)}`, { method: 'DELETE' }); toast('考试场次已删除。', 'success'); await renderCurrent({ preserveScroll: true }); }
+      catch (err) { toast(err.message, 'error', 5000); }
+      return;
+    }
+    case 'duty-create': {
+      openForm('添加值日小组', [
+        field('小组名称', 'group_name', '', { required: true, placeholder: '例如：第一组' }),
+        field('成员名单（逗号或空格分隔）', 'members', '', { required: true, placeholder: '张三, 李四, 王五' }),
+        field('值日备注', 'note', '', { placeholder: '擦黑板、倒垃圾、关窗' })
+      ], async d => {
+        await api('/api/admin/duty', { method: 'POST', body: d });
+        toast('值日小组已添加。', 'success');
+        await renderCurrent({ preserveScroll: true });
+      }, '添加');
+      return;
+    }
+    case 'duty-rotate': {
+      try { const res = await api('/api/admin/duty/rotate', { method: 'POST', body: {} }); toast(`已轮换至 ${res.group_name} 值日。`, 'success'); await renderCurrent({ preserveScroll: true }); }
+      catch (err) { toast(err.message, 'error', 5000); }
+      return;
+    }
+    case 'duty-delete': {
+      if (!id) return;
+      try { await api(`/api/admin/duty/${encodeURIComponent(id)}`, { method: 'DELETE' }); toast('值日小组已删除。', 'success'); await renderCurrent({ preserveScroll: true }); }
+      catch (err) { toast(err.message, 'error', 5000); }
+      return;
+    }
+    case 'countdown-create': {
+      openForm('添加重要倒数日', [
+        field('倒数日标题', 'title', '', { required: true, placeholder: '例如：期末考试' }),
+        field('目标日期', 'target_date', '', { type: 'date', required: true }),
+        field('主题色', 'color', '#0a84ff', { placeholder: '#0a84ff' })
+      ], async d => {
+        await api('/api/admin/countdowns', { method: 'POST', body: { ...d, pinned: true } });
+        toast('重要倒数日已添加。', 'success');
+        await renderCurrent({ preserveScroll: true });
+      }, '保存');
+      return;
+    }
+    case 'countdown-delete': {
+      if (!id) return;
+      try { await api(`/api/admin/countdowns/${encodeURIComponent(id)}`, { method: 'DELETE' }); toast('倒数日已删除。', 'success'); await renderCurrent({ preserveScroll: true }); }
+      catch (err) { toast(err.message, 'error', 5000); }
+      return;
+    }
+    case 'points-create': {
+      openForm('新建积分小组', [
+        field('小组名称', 'name', '', { required: true, placeholder: '例如：第一学习小组' }),
+        field('初始积分', 'score', '10', { type: 'number' })
+      ], async d => {
+        await api('/api/admin/points', { method: 'POST', body: { name: d.name, score: Number(d.score || 0) } });
+        toast('积分小组已创建。', 'success');
+        await renderCurrent({ preserveScroll: true });
+      }, '创建');
+      return;
+    }
+    case 'points-adjust': {
+      if (!id) return;
+      const delta = Number(target.dataset.delta || 0);
+      try { const res = await api(`/api/admin/points/${encodeURIComponent(id)}/adjust`, { method: 'POST', body: { delta } }); toast(`${res.name} 当前积分：${res.score} 分`, 'success'); await renderCurrent({ preserveScroll: true }); }
+      catch (err) { toast(err.message, 'error', 5000); }
+      return;
+    }
+    case 'points-delete': {
+      if (!id) return;
+      try { await api(`/api/admin/points/${encodeURIComponent(id)}`, { method: 'DELETE' }); toast('积分小组已删除。', 'success'); await renderCurrent({ preserveScroll: true }); }
+      catch (err) { toast(err.message, 'error', 5000); }
+      return;
+    }
+    case 'quick-upload-approve':
+    case 'quick-upload-approve-wb': {
+      if (!id) return;
+      const toWb = action === 'quick-upload-approve-wb';
+      try { await api(`/api/admin/quick-upload/${encodeURIComponent(id)}/approve`, { method: 'POST', body: { send_to_whiteboard: toWb } }); toast(toWb ? '已推送至大屏白板。' : '已审核上屏。', 'success'); await renderCurrent({ preserveScroll: true }); }
+      catch (err) { toast(err.message, 'error', 5000); }
+      return;
+    }
+    case 'quick-upload-delete': {
+      if (!id) return;
+      try { await api(`/api/admin/quick-upload/${encodeURIComponent(id)}`, { method: 'DELETE' }); toast('传图记录已删除。', 'success'); await renderCurrent({ preserveScroll: true }); }
+      catch (err) { toast(err.message, 'error', 5000); }
+      return;
+    }
+    case 'open-temp-interrupt': {
+      openForm('临时插播（结束后自动恢复原界面）', [
+        field('插播类型', 'type', 'notice', { type: 'select', choices: [{ value: 'notice', label: '临时通知横幅' }, { value: 'timer', label: '小组讨论倒计时' }] }),
+        field('插播标题', 'title', '', { required: true, placeholder: '例如：全班 10 分钟后操场集合' }),
+        field('补充说明', 'content', '', { placeholder: '可选：携带水杯与校服' }),
+        field('持续时长（秒）', 'duration_seconds', '180', { type: 'number', required: true })
+      ], async d => {
+        await api('/api/admin/display/interrupt', { method: 'POST', body: { ...d, duration_seconds: Number(d.duration_seconds || 180), auto_restore: true } });
+        toast('临时插播已下发，结束后自动恢复原界面。', 'success');
+        await renderCurrent({ preserveScroll: true });
+      }, '立即插播');
+      return;
+    }
+    case 'fleet-edit-tags': {
+      if (!id) return;
+      openForm('编辑终端分组标签', [
+        field('分组标签（逗号分隔）', 'tags', target.dataset.tags || '', { placeholder: '例如：高一年级, 3楼, 理科班' })
+      ], async d => {
+        await api(`/api/admin/devices/${encodeURIComponent(id)}/tags`, { method: 'PUT', body: { tags: d.tags } });
+        toast('终端分组标签已更新。', 'success');
+        await renderCurrent({ preserveScroll: true });
+      }, '保存标签');
+      return;
+    }
+    case 'classic-history-undo':
+    case 'classic-history-redo': {
+      const historyAction = action === 'classic-history-undo' ? 'undo' : 'redo';
+      try {
+        const result = await api('/api/admin/display-config/history/action', { method: 'POST', body: { action: historyAction } });
+        if (result?.settings) state.data.set('display-settings', result.settings);
+        toast(historyAction === 'undo' ? '已撤销上一步 Classic OS 配置。' : '已重做 Classic OS 配置。', 'success');
+        await renderCurrent({ preserveScroll: true });
+      } catch (error) { toast(error.message, 'error', 5000); }
+      return;
+    }
+    case 'classic-preset-create': {
+      openForm('保存 Classic OS 展示预设', [field('预设名称', 'name', '', { required: true, placeholder: '例如：早读大字模式' })], async d => {
+        const raw = state.data.get('display-settings') || {};
+        const current = raw.settings && typeof raw.settings === 'object' ? raw.settings : raw;
+        await api('/api/admin/display-config/presets', { method: 'POST', body: { name: String(d.name || '').trim(), settings: current } });
+        toast('Classic OS 展示预设已保存。', 'success');
+        await renderCurrent({ preserveScroll: true });
+      }, '保存预设');
+      return;
+    }
+    case 'classic-preset-apply': {
+      if (!id) return;
+      try {
+        const result = await api(`/api/admin/display-config/presets/${encodeURIComponent(id)}/apply`, { method: 'POST', body: {} });
+        if (result?.settings) state.data.set('display-settings', result.settings);
+        toast('已应用 Classic OS 展示预设。', 'success');
+        await renderCurrent({ preserveScroll: true });
+      } catch (error) { toast(error.message, 'error', 5000); }
+      return;
+    }
+    case 'classic-preset-delete': {
+      if (!id) return;
+      if (!await confirmAction('删除 Classic OS 预设', '删除后无法恢复，确定要删除该展示预设吗？', '删除')) return;
+      try {
+        await api(`/api/admin/display-config/presets/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        toast('Classic OS 展示预设已删除。', 'success');
+        await renderCurrent({ preserveScroll: true });
+      } catch (error) { toast(error.message, 'error', 5000); }
+      return;
+    }
     case 'batch-display-style': batchDisplayStyle(target.dataset.value); break;
     case 'switch-class': {
       const row=state.classes.find(x=>x.class_id===id);if(!row)return;
@@ -1113,16 +2124,44 @@ async function handleAction(action, target) {
     case 'whiteboard-new-page': await whiteboardOperation('page_create');break;
     case 'whiteboard-tool': {
       const input=$('#whiteboard-tool');if(!input)break;
-      input.value=target.dataset.value==='eraser'?'eraser':'ballpoint';
+      input.value=target.dataset.value||'ballpoint';
       localStorage.setItem(`classnote.admin-v2.${state.classId}.whiteboard-tool`,input.value);
-      document.querySelectorAll('.whiteboard-tool-button').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.value===input.value)));
+      document.querySelectorAll('.whiteboard-tool-button,.whiteboard-shape-menu [data-action="whiteboard-shape-set"]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.value===input.value)));
       break;
     }
+    case 'whiteboard-shape-set': {
+      const input=$('#whiteboard-tool');if(!input)break;
+      input.value=target.dataset.value||'ballpoint';localStorage.setItem(`classnote.admin-v2.${state.classId}.whiteboard-tool`,input.value);
+      document.querySelectorAll('.whiteboard-tool-button,.whiteboard-shape-menu [data-action="whiteboard-shape-set"]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.value===input.value)));
+      target.closest('details')?.removeAttribute('open');break;
+    }
+    case 'whiteboard-text':
+      openForm('插入白板文字',[field('文字内容','text','',{type:'textarea',rows:4,required:true,maxlength:200}),field('字号（大屏基准像素）','font_size',32,{type:'number',min:10,max:128,required:true})],async data=>{
+        whiteboardPendingInsertion={tool:'text',text:String(data.text||'').trim(),font_size:Math.max(10,Math.min(128,Number(data.font_size)||32)),color:$('#whiteboard-color')?.value||'#111111'};
+        toast('文字已准备好；点击白板画布选择放置位置。','info',3500);
+      },'选择位置');break;
+    case 'whiteboard-image':
+      openModal({title:'插入白板图片',body:`<label class="field"><span>选择图片</span><input id="whiteboard-image-input" name="file" type="file" accept="image/*" required><small class="helper-text">图片会保存到当前班级媒体库，再插入远程白板。</small></label>`,actions:`<button type="button" class="button" data-modal-close>取消</button><button type="submit" class="button button--primary">上传并放置</button>`,onSubmit:async form=>{
+        const file=form.get('file')||$('#whiteboard-image-input')?.files?.[0];if(!(file instanceof File)||!file.type.startsWith('image/'))throw new Error('请选择有效图片。');
+        const uploaded=await api('/api/admin/media',{method:'POST',headers:{'Content-Type':file.type,'X-Filename':encodeURIComponent(file.name)},body:file,timeoutMs:120000});
+        const mediaId=/\/api\/media\/image\/([A-Za-z0-9_-]{20,80})/.exec(uploaded.url||'')?.[1];if(!mediaId)throw new Error('图片已上传，但服务器没有返回可用资源标识。');
+        let aspect=1.5;try{const bitmap=await createImageBitmap(file);aspect=bitmap.width/Math.max(1,bitmap.height);bitmap.close?.();}catch{}
+        whiteboardPendingInsertion={tool:'image',media_id:mediaId,aspect};closeModal(true);toast('图片已保存到媒体库；点击画布放置。','info',3500);
+      }});break;
     case 'whiteboard-color-set': {
       const input=$('#whiteboard-color');if(!input)break;
       input.value=target.dataset.value||'#111111';
       localStorage.setItem(`classnote.admin-v2.${state.classId}.whiteboard-color`,input.value);
       document.querySelectorAll('.whiteboard-color-swatch').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.value.toLowerCase()===input.value.toLowerCase())));
+      const custom=document.querySelector('[data-action="whiteboard-color-picker"]');if(custom){custom.querySelector('.whiteboard-color-custom__swatch')?.style.setProperty('--swatch',input.value);custom.setAttribute('aria-pressed','false');}
+      break;
+    }
+    case 'whiteboard-color-picker': {
+      const input=$('#whiteboard-color');if(!input)break;
+      const value=await openColorPicker(input);if(value==null)break;
+      localStorage.setItem(`classnote.admin-v2.${state.classId}.whiteboard-color`,input.value);
+      document.querySelectorAll('.whiteboard-color-swatch').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.value.toLowerCase()===input.value.toLowerCase())));
+      const custom=document.querySelector('[data-action="whiteboard-color-picker"]');if(custom){custom.querySelector('.whiteboard-color-custom__swatch')?.style.setProperty('--swatch',input.value);custom.setAttribute('aria-pressed',String(![...document.querySelectorAll('.whiteboard-color-swatch')].some(button=>button.dataset.value.toLowerCase()===input.value.toLowerCase())));}
       break;
     }
     case 'whiteboard-width-set': {
@@ -1151,9 +2190,9 @@ async function handleAction(action, target) {
     case 'knowledge-filters': {
       const params=parseLocation().params;
       const metadata=state.data.get('knowledge-metadata')||{};
-      openForm('筛选知识点',[field('学科','subject_id',params.subject_id||'',{type:'select',choices:[{value:'',label:'全部学科'},...(metadata.subjects||[]).map(item=>({value:item.id,label:item.name}))]}),field('排序方式','sort',params.sort||'updated',{type:'select',choices:[{value:'updated',label:'最近更新'},{value:'date',label:'日期从新到旧'},{value:'oldest',label:'最早创建'},{value:'title',label:'标题'}]}),field('起始日期','from',params.from||'',{type:'date'}),field('结束日期','to',params.to||'',{type:'date'}),field('标签 ID','tag_id',params.tag_id||''),field('仅收藏','favorite',params.favorite==='1',{type:'checkbox'}),field('仅置顶','pinned',params.pinned==='1',{type:'checkbox'})],async d=>{navigate('knowledge',{...params,subject_id:d.subject_id||'',sort:d.sort||'updated',from:d.from||'',to:d.to||'',tag_id:d.tag_id||'',favorite:checkedModal(d,'favorite')?'1':'',pinned:checkedModal(d,'pinned')?'1':'',offset:''},{replace:true});});break;
+      openForm('筛选知识点',[field('学科','subject_id',params.subject_id||'',{type:'select',choices:[{value:'',label:'全部学科'},...(metadata.subjects||[]).map(item=>({value:item.id,label:item.name}))]}),field('排序方式','sort',params.sort||'updated',{type:'select',choices:[{value:'updated',label:'最近更新'},{value:'date',label:'日期从新到旧'},{value:'oldest',label:'最早创建'},{value:'title',label:'标题'}]}),field('起始日期','from',params.from||'',{type:'date',dateRangePart:'start'}),field('结束日期','to',params.to||'',{type:'date',dateRangePart:'end'}),field('标签 ID','tag_id',params.tag_id||''),field('仅收藏','favorite',params.favorite==='1',{type:'checkbox'}),field('仅置顶','pinned',params.pinned==='1',{type:'checkbox'})],async d=>{navigate('knowledge',{...params,view:'published',subject_id:d.subject_id||'',sort:d.sort||'updated',from:d.from||'',to:d.to||'',tag_id:d.tag_id||'',favorite:checkedModal(d,'favorite')?'1':'',pinned:checkedModal(d,'pinned')?'1':'',offset:''},{replace:true});});break;
     }
-    case 'knowledge-more': {const params=parseLocation().params;navigate('knowledge',{...params,offset:target.dataset.offset||'40'},{replace:true});break;}
+    case 'knowledge-more': {const params=parseLocation().params;navigate('knowledge',{...params,view:'published',offset:target.dataset.offset||'40'},{replace:true});break;}
     default: if(action.startsWith('go-')&&routes[action.slice(3)])navigate(action.slice(3));else if(routes[action])navigate(action);else toast('此操作暂未配置。','info');
   }
 }
